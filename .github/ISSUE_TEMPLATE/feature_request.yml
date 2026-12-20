@@ -1,0 +1,16 @@
+name: Feature request
+description: An idea for MaxDaw
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What would you like to do?
+      description: The musical or workflow goal, for a human, an agent, or both.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: How could it work?
+      description: Commands, parameters or UI you imagine. Every capability in MaxDaw is a command, so a sketch of the command helps.

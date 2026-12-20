@@ -8,6 +8,108 @@ accepts `gesture` (see docs/ARCHITECTURE.md, section 5).
 
 ## general
 
+### analyze
+
+Measure an audio file, or one track of the project, without listening. *(long-running, not allowed in batch)*
+
+Pass a file, or a track (rendered offline on its own, post-fader, for the range). Result: durationSec, peakDb, truePeakDb, rmsDb, crestDb, lufs, dcOffset, clipping, silent, silence{leadingSec,trailingSec,regions}, loudness{stepSec,lufs[]} over time, spectrum{subDb,bassDb,lowMidDb,midDb,highMidDb,highDb,centroidHz} (bands 20-60, 60-250, 250-500, 500-2k, 2k-6k, 6k-20k Hz; dB relative to the total), stereo{correlation,width,balanceDb}. The PNGs (1200x400, labelled axes) are for a vision model.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `end` | number |  | With track: end beat of the range (default: end of the last clip) |
+| `file` | path |  | Audio file to measure (WAV, AIFF, FLAC, OGG, MP3) |
+| `spectrogram` | path |  | Write a spectrogram to this PNG file |
+| `start` | number |  | With track: first beat of the range (default 0); min 0 |
+| `tailSec` | number |  | With track: fixed tail in seconds (default: until silence); min 0; max 600 |
+| `track` | string |  | Track id to render and measure instead of a file |
+| `waveform` | path |  | Write a waveform to this PNG file |
+
+```
+maxdaw analyze --file renders/Demo.wav --spectrogram demo.png
+maxdaw analyze --track t2 --start 0 --end 16
+```
+
+## audio
+
+### audio.import
+
+Copy an audio file into the project and place it as an audio clip. *(undoable)*
+
+The file is copied to <project>/audio (the project must have been saved once). The clip is as long as the file at the project tempo; it plays at its original speed and pitch, resampled to the engine rate when needed. Trim, fade and gain with clip.set.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `file` | path | required | Audio file to import (WAV, AIFF, FLAC, OGG, MP3) |
+| `name` | string |  | Clip name (default: the file name) |
+| `start` | number | `0` | Beat where the clip starts; min 0 |
+| `track` | string |  | Track to put the clip on (default: a new track named after the file) |
+
+```
+maxdaw audio.import --file C:/Samples/loop.wav --track t3 --start 8
+```
+
+## automation
+
+### automation.add
+
+Add points to an automation lane (a point at the same beat is replaced). *(undoable)*
+
+One lane per target and track. Values are interpolated linearly between points and held before the first and after the last; two points at the same beat make a jump. Targets: 'volume' in dB, 'pan' -1..1, and '<slotId>:<param>' for a parameter of a plugin on this track, with normalised values 0..1 (plugin.params lists them).
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `points` | array | required | [[beat, value], ...] in project beats |
+| `target` | string | required | 'volume' (dB), 'pan' (-1..1) or '<slotId>:<param>' (plugin parameter, 0..1) |
+| `track` | string | required | Track id, e.g. t1 |
+
+```
+maxdaw automation.add --track t1 --target pan --points '[[16,-0.5],[32,0.5]]'
+```
+
+### automation.clear
+
+Remove a track's automation lane for a target, or all of its lanes. *(undoable)*
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `track` | string | required | Track id, e.g. t1 |
+| `target` | string |  | 'volume' (dB), 'pan' (-1..1) or '<slotId>:<param>' (plugin parameter, 0..1) |
+
+```
+maxdaw automation.clear --track t1 --target volume
+maxdaw automation.clear --track t1
+```
+
+### automation.list
+
+List a track's automation lanes with their points.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `track` | string | required | Track id, e.g. t1 |
+
+```
+maxdaw automation.list --track t1
+```
+
+### automation.set
+
+Replace a track's automation lane for a target with the given points. *(undoable)*
+
+One lane per target and track. Values are interpolated linearly between points and held before the first and after the last; two points at the same beat make a jump. Targets: 'volume' in dB, 'pan' -1..1, and '<slotId>:<param>' for a parameter of a plugin on this track, with normalised values 0..1 (plugin.params lists them).
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `points` | array | required | [[beat, value], ...] in project beats |
+| `target` | string | required | 'volume' (dB), 'pan' (-1..1) or '<slotId>:<param>' (plugin parameter, 0..1) |
+| `track` | string | required | Track id, e.g. t1 |
+
+```
+maxdaw automation.set --track t1 --target volume --points '[[0,-60],[8,0]]'
+```
+
+## general
+
 ### batch
 
 Run several commands as one undo step (atomic by default). *(not allowed in batch)*
@@ -24,6 +126,384 @@ maxdaw batch --file cmds.jsonl
 echo track.add --name Bass | maxdaw batch
 ```
 
+## clip
+
+### clip.add
+
+Add a MIDI clip (optionally with notes) or an audio clip to a track. *(undoable)*
+
+Clips may overlap on a track. A MIDI clip without 'length' is one bar long, or as long as its notes rounded up to a bar line. 'notes' uses the notation described under clip.write. An audio clip needs 'file' and 'length'; audio.import is the easier way to bring audio in.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `track` | string | required | Track id, e.g. t1 |
+| `file` | path |  | Audio only: the audio file |
+| `length` | number |  | Length in beats |
+| `name` | string |  | Display name (default: the track name) |
+| `notes` | string |  | MIDI only: notes in notation, e.g. 'C4:q E4 G4 [C4 E4 G4]:h' |
+| `start` | number | `0` | Project beat where the clip starts; min 0 |
+| `type` | midi \| audio | `"midi"` | Kind of clip |
+
+```
+maxdaw clip.add --track t1 --start 0 --length 16 --name Verse
+maxdaw clip.add --track t1 --start 16 --notes "C4:q E4 G4 [C4 E4 G4]:h"
+```
+
+### clip.bend
+
+Write pitch-bend events. *(undoable)*
+
+events: [[beat, value], ...] with clip-relative beats and value -8192..8191 (0 = no bend). mode replace (default) discards the existing bend events; merge keeps them. Pass an empty list to clear.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `clip` | string | required | Clip id, e.g. c3 |
+| `events` | array | required | [[beat, value], ...] |
+| `mode` | replace \| merge | `"replace"` | replace or merge |
+
+```
+maxdaw clip.bend --clip c3 --events '[[0,0],[0.5,4096],[1,0]]'
+```
+
+### clip.cc
+
+Write MIDI controller events (sustain pedal, mod wheel, expression, ...). *(undoable)*
+
+events: [[beat, controller, value], ...] with clip-relative beats. mode replace (default) first removes the existing events of the controllers being written (of 'controller' when given; of every controller when 'events' is empty and no 'controller' is given). mode merge keeps them, replacing only events at the same beat. Common controllers: 1 mod wheel, 7 volume, 10 pan, 11 expression, 64 sustain pedal.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `clip` | string | required | Clip id, e.g. c3 |
+| `events` | array | required | [[beat, controller, value], ...] |
+| `controller` | integer |  | Limit the write (or the clearing) to this controller; min 0; max 127 |
+| `mode` | replace \| merge | `"replace"` | replace or merge |
+
+```
+maxdaw clip.cc --clip c3 --events '[[0,64,127],[3.75,64,0]]'
+maxdaw clip.cc --clip c3 --events '[]' --controller 64
+```
+
+### clip.duplicate
+
+Copy a clip, by default right after itself; 'count' makes back-to-back repeats. *(undoable)*
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `clip` | string | required | Clip id, e.g. c3 |
+| `count` | integer | `1` | Number of copies, placed one after another; min 1; max 1000 |
+| `start` | number |  | Project beat of the first copy (default: the end of the source); min 0 |
+| `track` | string |  | Put the copies on this track (default: the same track) |
+
+```
+maxdaw clip.duplicate --clip c3 --count 3
+maxdaw clip.duplicate --clip c3 --start 32 --track t2
+```
+
+### clip.get
+
+Read a clip as notation (default), raw JSON events or an ASCII piano roll.
+
+notation: {id, track, name, start, length, noteCount, notes} where 'notes' is text that clip.write accepts back unchanged (voices on separate lines, each starting with @beat). json: the stored clip, notes as [start, dur, pitch, vel] with clip-relative beats; the position of a note in that array is its index for note.* commands. pianoroll: {text}.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `clip` | string | required | Clip id, e.g. c3 |
+| `drums` | boolean |  | Show pitches as GM drum names (default: on when the track plays a drum kit) |
+| `format` | notation \| json \| pianoroll | `"notation"` | Output format |
+| `from` | number |  | Piano roll: first clip beat shown (default 0); min 0 |
+| `step` | number |  | Piano roll: beats per column (default 0.25, coarser for long ranges) |
+| `to` | number |  | Piano roll: last clip beat shown (default: the clip length) |
+
+```
+maxdaw clip.get --clip c3
+maxdaw clip.get --clip c3 --format json
+```
+
+### clip.humanize
+
+Add small random timing and velocity variation (repeatable with a seed). *(undoable)*
+
+Each note start moves by up to 'timing' beats and each velocity by up to 'velocity', either way. The same seed on the same notes gives the same result.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `clip` | string | required | Clip id, e.g. c3 |
+| `filter` | object |  | Select notes by {pitchMin, pitchMax, from, to (clip beats, start in [from,to)), velMin, velMax}; {} selects all |
+| `indices` | array |  | Note indices: positions in the clip's notes array (clip.get --format json) |
+| `seed` | integer | `0` | Random seed; min 0 |
+| `timing` | number | `0.02` | Largest start offset in beats; min 0; max 4 |
+| `velocity` | integer | `8` | Largest velocity offset; min 0; max 126 |
+
+```
+maxdaw clip.humanize --clip c3 --timing 0.01 --velocity 10 --seed 7
+```
+
+### clip.list
+
+List clips (all, or of one track): id, track, type, name, start, length.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `track` | string |  | Only the clips of this track |
+
+```
+maxdaw clip.list
+maxdaw clip.list --track t1
+```
+
+### clip.quantize
+
+Move note starts to a grid, with optional strength and swing. *(undoable)*
+
+grid is in beats (0.25 = sixteenth) or a duration name (s, e, e3, q). strength 0..1 moves notes only part of the way. swing 0..1 delays every second grid line by swing * grid / 2: 0 is straight, 0.667 is a triplet feel, 1 a dotted feel. 'lengths' also rounds note lengths to whole grid steps. 'indices' / 'filter' limit which notes are touched (default: all).
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `clip` | string | required | Clip id, e.g. c3 |
+| `grid` | any | required | Grid spacing: beats (0.25) or a duration name ("s", "e", "e3") |
+| `filter` | object |  | Select notes by {pitchMin, pitchMax, from, to (clip beats, start in [from,to)), velMin, velMax}; {} selects all |
+| `indices` | array |  | Note indices: positions in the clip's notes array (clip.get --format json) |
+| `lengths` | boolean | `false` | Also quantize note lengths |
+| `strength` | number | `1` | 0 = no change, 1 = fully on the grid; min 0; max 1 |
+| `swing` | number | `0` | 0 = straight, 0.667 = triplet swing, 1 = dotted; min 0; max 1 |
+
+```
+maxdaw clip.quantize --clip c3 --grid 0.25
+maxdaw clip.quantize --clip c3 --grid e --swing 0.667 --strength 0.8
+```
+
+### clip.remove
+
+Remove a clip. *(undoable)*
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `clip` | string | required | Clip id, e.g. c3 |
+
+```
+maxdaw clip.remove --clip c3
+```
+
+### clip.set
+
+Rename, move, resize a clip, move it to another track, or set audio gain/fades. *(undoable)*
+
+Only the params you pass are changed. Shortening a MIDI clip keeps the notes past the new end (they are not played) so lengthening it again brings them back. gainDb, fadeIn, fadeOut (beats) and offsetSec (where in the file the clip starts) apply to audio clips.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `clip` | string | required | Clip id, e.g. c3 |
+| `fadeIn` | number |  | Audio: fade-in length in beats; min 0 |
+| `fadeOut` | number |  | Audio: fade-out length in beats; min 0 |
+| `gainDb` | number |  | Audio: clip gain in dB; min -150; max 24 |
+| `length` | number |  | Length in beats |
+| `name` | string |  | Display name |
+| `offsetSec` | number |  | Audio: seconds into the file where the clip starts; min 0 |
+| `start` | number |  | Project beat where the clip starts; min 0 |
+| `track` | string |  | Move the clip to this track |
+
+```
+maxdaw clip.set --clip c3 --start 16
+maxdaw clip.set --clip c3 --track t2 --name Chorus
+```
+
+### clip.show
+
+Human/agent-readable picture of a clip: ASCII piano roll or notation text.
+
+Returns {text}: one headline (id, name, track, position, bars, counts) followed by the piano roll (one row per pitch used, highest first; one column per grid step; '|' at bar lines; O = note start, - = sustain) or by the notation. Use --text on the CLI to print it plainly.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `clip` | string | required | Clip id, e.g. c3 |
+| `drums` | boolean |  | Show pitches as GM drum names (default: on when the track plays a drum kit) |
+| `format` | pianoroll \| notation | `"pianoroll"` | What to draw |
+| `from` | number |  | Piano roll: first clip beat shown (default 0); min 0 |
+| `step` | number |  | Piano roll: beats per column (default 0.25, coarser for long ranges) |
+| `to` | number |  | Piano roll: last clip beat shown (default: the clip length) |
+
+```
+maxdaw clip.show --clip c3 --text
+maxdaw clip.show --clip c3 --format notation --text
+maxdaw clip.show --clip c3 --from 0 --to 8 --step 0.5 --text
+```
+
+### clip.split
+
+Cut a clip in two at a project beat. *(undoable)*
+
+Returns ids [left, right]; the left part keeps the original id. A note sounding across the cut is cut in two, and the right part starts with the controller and pitch-bend values in force at the cut. An audio clip's right part continues in the file where the left one stops.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `at` | number | required | Project beat of the cut, strictly inside the clip; min 0 |
+| `clip` | string | required | Clip id, e.g. c3 |
+
+```
+maxdaw clip.split --clip c3 --at 8
+```
+
+### clip.transpose
+
+Shift notes up or down by semitones. *(undoable)*
+
+Fails without changing anything when a note would leave the MIDI range 0..127.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `clip` | string | required | Clip id, e.g. c3 |
+| `semitones` | integer | required | Positive = up, negative = down; 12 is an octave; min -127; max 127 |
+| `filter` | object |  | Select notes by {pitchMin, pitchMax, from, to (clip beats, start in [from,to)), velMin, velMax}; {} selects all |
+| `indices` | array |  | Note indices: positions in the clip's notes array (clip.get --format json) |
+
+```
+maxdaw clip.transpose --clip c3 --semitones -12
+maxdaw clip.transpose --clip c3 --semitones 7 --filter '{"from":8,"to":16}'
+```
+
+### clip.velocity
+
+Set, scale or offset note velocities. *(undoable)*
+
+new = 'set', or old * scale + offset, clamped to 1..127. 'indices' / 'filter' limit the notes.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `clip` | string | required | Clip id, e.g. c3 |
+| `filter` | object |  | Select notes by {pitchMin, pitchMax, from, to (clip beats, start in [from,to)), velMin, velMax}; {} selects all |
+| `indices` | array |  | Note indices: positions in the clip's notes array (clip.get --format json) |
+| `offset` | number |  | Add this to velocities; min -127; max 127 |
+| `scale` | number |  | Multiply velocities by this; min 0; max 100 |
+| `set` | integer |  | Fixed velocity for all selected notes; min 1; max 127 |
+
+```
+maxdaw clip.velocity --clip c3 --scale 0.8
+maxdaw clip.velocity --clip c3 --set 100 --filter '{"pitchMax":47}'
+```
+
+### clip.write
+
+Write notes in notation into a MIDI clip (create, replace, merge or append). *(undoable)*
+
+Target: 'clip' writes into an existing MIDI clip; without it, 'track' (+ 'start', default 0) creates a new clip. Modes: replace (default) discards the clip's notes first; merge adds to them; append continues at the first bar line at or after the end of the last note. 'at' is the clip beat where the notation's beat 0 goes (replace and merge). The clip grows to the next bar line when the notes reach past its end and never shrinks; 'length' sets it explicitly. Bar lines in the notation follow the project's time signatures at the clip's position. Result: {clip, noteCount, length, written, warnings?}. On a notation error nothing is changed.
+
+NOTATION (tokens separated by whitespace; newlines are whitespace)
+
+    sequence = { item } ;
+    item     = note | chord | rest | cursor | bar | group ;
+    note     = pitch , suffixes ;
+    chord    = "[" , member , { ws , member } , "]" , suffixes ;
+    member   = pitch , [ "!" , velocity ] ;
+    rest     = "r" , [ [ ":" ] , duration ] , [ "*" , count ] ;
+    cursor   = "@" , number | "@+" , number | "@-" , number
+             | "@b" , integer , [ "+" , number ] ;
+    bar      = "|" ;
+    group    = "(" , sequence , ")" , [ "*" , count ] ;
+    suffixes = { ":" , duration | "!" , velocity } , [ "~" | "*" , count ] ;
+    pitch    = letter , { accidental } , octave | integer | drum ;
+    letter   = "A".."G" | "a".."g" ;
+    accidental = "#" | "b" | "x" | sharp sign | flat sign ;
+    octave   = [ "-" ] , digits ;
+    duration = atom , { "+" , atom } ;
+    atom     = ( "w" | "h" | "q" | "e" | "s" | "t" ) , [ "3" ] , { "." } | number ;
+    velocity = integer | "ppp" | "pp" | "p" | "mp" | "mf" | "f" | "ff" | "fff" ;
+    number   = digits , [ "." , digits ] | digits , "/" , digits ;
+    count    = integer ;
+
+* A cursor starts at beat 0 of the clip (beats are quarter notes). A note or chord is placed at the cursor, which then advances by its duration; a rest only advances.
+* Pitch: C4 = 60 (middle C), range C-1..G9; names are case-insensitive (c4, Db3, F#2, Bb-1); a bare integer is a MIDI note number; drum names are the GM kit: kick snare hh ohh phh crash ride tomh tomm toml tomf clap rim (music.drums lists all).
+* Duration: w h q e s t = 4, 2, 1, 0.5, 0.25, 0.125 beats; '3' makes a triplet (e3 = 1/3 beat), each '.' adds half (q. = 1.5); '+' ties (h+e = 2.5); or a number of beats (:1.5, :2/3). The ':' may be dropped before a letter (C4q, rq) but never before a number.
+* Velocity: !1..!127 or !ppp !pp !p !mp !mf !f !ff !fff (16 33 49 64 80 96 112 127).
+* Duration and velocity are STICKY: when omitted they are those of the previous note, chord or rest (a rest carries a duration only). They start at q and 100.
+* Chord: [C4 E4 G4]:h puts all notes at the cursor and advances once. A member may have its own velocity ([C4 E4!60 G4]) but not its own duration.
+* '~' after a note or chord: do not advance, so the next item starts at the same beat: C2:w~ E4:q G4 C5 E5 holds a bass note under four quarters.
+* '@8' moves the cursor to beat 8 of the clip, '@+2' / '@-1' move it relatively, '@b3' goes to the start of the clip's bar 3 ('@b3+1.5' = 1.5 beats later). Write a second voice by going back: ... @0 C2:w | G2.
+* '*N' repeats a note, chord or rest N times (hh:e*8); '( ... )*N' repeats a group as if it were written out N times.
+* '|' is a bar line. Mid-bar it advances to the next bar line (the rest of the bar is silent); on a bar line it does nothing, except right after another '|', where it skips one empty bar. It doubles as a check: when the notes since the previous bar line overflowed the bar, the result carries a 'warnings' entry naming the bar, because the jump to the following bar line then leaves a hole.
+* Errors name the token, its column, what was expected and how to fix it; nothing is written.
+
+Examples: 'C4:q!mf E4 G4 [C4 E4 G4]:h | r:q kick:e hh hh snare' ; '(kick:e hh snare hh)*2 | [kick crash]:q hh:e*6' ; 'E4:q G4 C5 E5 @0 C2:w'.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `notes` | string | required | The notes in notation, e.g. 'C4:q!mf E4 G4 [C4 E4 G4]:h \| r:q kick:e hh hh snare' |
+| `at` | number |  | Clip beat where the notation starts (default 0; not with append); min 0 |
+| `clip` | string |  | Existing MIDI clip to write into |
+| `length` | number |  | Clip length in beats (default: grows to fit, rounded up to a bar) |
+| `mode` | replace \| merge \| append | `"replace"` | What happens to the notes already in the clip |
+| `name` | string |  | New clip: display name (default: the track name) |
+| `start` | number |  | New clip: project beat where it starts (default 0); min 0 |
+| `track` | string |  | Create a new clip on this track (when 'clip' is not given) |
+
+```
+maxdaw clip.write --track t1 --start 0 --notes "C4:q!mf E4 G4 [C4 E4 G4]:h | r:q G3:e A3 B3:h"
+maxdaw clip.write --clip c3 --mode append --notes "(kick:e hh snare hh)*2"
+maxdaw clip.write --clip c3 --mode merge --at 8 --notes "C2:w | G2"
+```
+
+## device
+
+### device.audio.list
+
+Audio device types and their output devices, and what is open now.
+
+```
+maxdaw device.audio.list
+```
+
+### device.audio.set
+
+Choose the audio output device, sample rate and buffer size.
+
+Only the params you pass change; the choice is remembered in <data>/devices.json. output "none" closes the device: the transport then runs on a silent internal clock. When the device cannot be opened the previous one is restored. Offline render never needs a device.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `bufferSize` | integer |  | Buffer size in samples; min 16; max 16384 |
+| `output` | string |  | Output device name from device.audio.list, or 'none' |
+| `sampleRate` | number |  | Sample rate in Hz; min 8000; max 384000 |
+| `type` | string |  | Device type from device.audio.list, e.g. 'Windows Audio' |
+
+```
+maxdaw device.audio.set --output "Speakers (Realtek(R) Audio)" --bufferSize 256
+maxdaw device.audio.set --output none
+```
+
+### device.audio.status
+
+The open audio device: name, sample rate, buffer size, latency, dropouts.
+
+clock: device (audible), internal (no device, silent realtime clock) or idle (nothing has needed realtime audio yet; the device opens on the first transport.play or midi.send).
+
+```
+maxdaw device.audio.status
+```
+
+### device.midi.list
+
+MIDI inputs: connected or not, enabled or not, recent activity.
+
+Enabled inputs feed the instruments of armed tracks, whether or not the transport is running. Inputs are opened together with the audio device (first transport.play, midi.send or a visible window). lastMessageMsAgo: milliseconds since the open input last sent a note/controller (null: nothing yet); active: one arrived in the last 300 ms.
+
+```
+maxdaw device.midi.list
+```
+
+### device.midi.set
+
+Enable or disable a MIDI input (all inputs are enabled by default).
+
+The name is matched ignoring case; a unique part of it is enough. The choice is remembered, also for an input that is not plugged in right now.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `enabled` | boolean | required | Whether the input feeds armed tracks |
+| `input` | string | required | Input name from device.midi.list, e.g. 'MPK mini Plus' |
+
+```
+maxdaw device.midi.set --input "MPK mini Plus" --no-enabled
+```
+
 ## engine
 
 ### engine.status
@@ -34,6 +514,65 @@ A part that is false is not built into this host; its commands are missing from 
 
 ```
 maxdaw engine.status
+```
+
+## fx
+
+### fx.add
+
+Insert an effect plugin on a track or on the master. *(undoable)*
+
+The plugin is loaded before the edit is committed: one that cannot be loaded fails the command and changes nothing. Audio flows through the chain in order; index 0 is first.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `plugin` | string | required | Plugin id from plugin.list, e.g. builtin:reverb or "vst3:Solid EQ" |
+| `track` | string | required | Track id, or 'master' |
+| `bypass` | boolean | `false` | Insert it bypassed |
+| `index` | integer |  | Position in the chain (default: at the end); min 0 |
+
+```
+maxdaw fx.add --track t1 --plugin builtin:reverb
+maxdaw fx.add --track master --plugin builtin:limiter
+```
+
+### fx.move
+
+Move an effect to another position in its chain. *(undoable)*
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `index` | integer | required | New position in the chain (0 = first); min 0 |
+| `slot` | string | required | Effect slot id |
+
+```
+maxdaw fx.move --slot p4 --index 0
+```
+
+### fx.remove
+
+Remove an effect from its chain (undo brings it back with its settings). *(undoable)*
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `slot` | string | required | Effect slot id, e.g. p4 |
+
+```
+maxdaw fx.remove --slot p4
+```
+
+### fx.set
+
+Bypass or re-enable a plugin slot (effect or instrument). *(undoable)*
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `bypass` | boolean | required | true = audio passes through unprocessed |
+| `slot` | string | required | Plugin slot id |
+
+```
+maxdaw fx.set --slot p4 --bypass
+maxdaw fx.set --slot p4 --no-bypass
 ```
 
 ## general
@@ -100,6 +639,602 @@ Instance name, pid, port, version, uptime and the open project.
 
 ```
 maxdaw host status
+```
+
+## instrument
+
+### instrument.get
+
+Everything the library knows about one instrument.
+
+Includes articulations/keyswitches, the drum map and usage notes when the entry has them.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `name` | string | required | Instrument name (case-insensitive) |
+
+```
+maxdaw instrument.get --name "Standard Kit"
+```
+
+### instrument.list
+
+Library instruments: name, plugin, tags, description, range.
+
+Ready-to-play sounds for track.setInstrument --instrument. Built-in synth programs and drum kits are always there; sounds of third-party plugins appear once saved with instrument.save.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `query` | string |  | Words that must appear in the name, plugin, category, tags or description |
+| `tag` | string |  | Only instruments with this tag or category, e.g. bass, drums, strings |
+
+```
+maxdaw instrument.list
+maxdaw instrument.list --tag bass
+maxdaw instrument.list --query "legato violin"
+```
+
+### instrument.remove
+
+Delete an instrument from the library (tracks already using it keep their sound).
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `name` | string | required | Instrument name |
+
+```
+maxdaw instrument.remove --name "Phoenix Rhodes"
+```
+
+### instrument.save
+
+Save a slot's plugin and current sound to the library under a name.
+
+Captures the plugin id and its complete state (for a sample player: the loaded library and patch). Describe the sound for whoever chooses it later: what it is, how it is played, its range, keyswitches, the drum map. Example articulations: [{"name":"Legato","keyswitch":"C0"},{"name":"Staccato","keyswitch":"D0"}]; drumMap: {"36":"Kick","38":"Snare"}; range: {"low":"E1","high":"G4"}.
+Sample players (Kontakt, Komplete Kontrol, BBC Symphony Orchestra) cannot be told through the plugin API to load a library or patch, so a sound is set up once by hand: (1) track.setInstrument --track t1 --plugin "vst3:Kontakt 8"; (2) plugin.showEditor --slot <slot> and load the library/patch in the plugin's window (plugin.screenshot shows an agent what it displays); (3) instrument.save --slot <slot> --name ... with a description; (4) from then on track.setInstrument --instrument <name> recreates exactly that sound on any track (the plugin reloads its samples, which can take a few seconds). Saving the project keeps each slot's sound as well.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `name` | string | required | Library name, e.g. "Studio Drummer - Session Kit" |
+| `slot` | string | required | Plugin slot whose sound to save |
+| `articulations` | array |  | Keyswitches and articulations: [{"name", "keyswitch"?, "cc"?, "notes"?}] |
+| `category` | string |  | One word: drums, bass, keys, strings, brass, woodwinds, guitar, synth, vocal, fx, ... |
+| `description` | string |  | What it sounds like and what it suits, in a sentence or two |
+| `drumMap` | object |  | For kits: MIDI note number -> piece, {"36": "Kick"} |
+| `notes` | string |  | Anything else a player must know (CC assignments, velocity layers, tempo-synced loops) |
+| `overwrite` | boolean | `false` | Replace an existing entry of the same name |
+| `range` | object |  | Playable range, {"low": "E1", "high": "C6"} (note names or MIDI numbers) |
+| `tags` | array |  | Search tags, e.g. ["piano","upright","soft"] |
+
+```
+maxdaw instrument.save --slot p1 --name "Phoenix Rhodes" --category keys --tags '["rhodes","electric piano"]'
+```
+
+## loop
+
+### loop.set
+
+Set the loop region and switch looping on or off. *(undoable)*
+
+Only the params you pass are changed. The transport loops between start and end while enabled.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `enabled` | boolean |  | Loop playback on/off |
+| `end` | number |  | Loop end in project beats |
+| `start` | number |  | Loop start in project beats; min 0 |
+
+```
+maxdaw loop.set --start 0 --end 16 --enabled
+maxdaw loop.set --no-enabled
+```
+
+## marker
+
+### marker.add
+
+Add a marker, or a named region when 'length' is given. *(undoable)*
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `beat` | number | required | Project beat of the marker; min 0 |
+| `name` | string | required | Label, e.g. Verse 1 |
+| `length` | number |  | Region length in beats (0 = a point marker); min 0 |
+
+```
+maxdaw marker.add --beat 0 --name Intro --length 16
+maxdaw marker.add --beat 16 --name Verse
+```
+
+### marker.list
+
+List markers in timeline order: id, beat, bar, name, length.
+
+```
+maxdaw marker.list
+```
+
+### marker.remove
+
+Remove a marker. *(undoable)*
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `marker` | string | required | Marker id, e.g. m1 |
+
+```
+maxdaw marker.remove --marker m1
+```
+
+### marker.set
+
+Move, rename or resize a marker. *(undoable)*
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `marker` | string | required | Marker id, e.g. m1 |
+| `beat` | number |  | New project beat; min 0 |
+| `length` | number |  | New region length in beats (0 = a point marker); min 0 |
+| `name` | string |  | New label |
+
+```
+maxdaw marker.set --marker m1 --name Chorus --beat 32
+```
+
+## master
+
+### master.set
+
+Set the master fader level. *(undoable)*
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `volumeDb` | number | required | Master level in dB; min -150; max 24 |
+
+```
+maxdaw master.set --volumeDb -3
+```
+
+## metronome
+
+### metronome.set
+
+Turn the click on or off and set its level and the record count-in.
+
+The click is realtime only: it is never part of a render. Without params it reports the settings.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `countInBars` | integer |  | Bars of count-in before a recording starts; min 0; max 8 |
+| `enabled` | boolean |  | Click during playback |
+| `volumeDb` | number |  | Click level in dB; min -60; max 6 |
+
+```
+maxdaw metronome.set --enabled
+maxdaw metronome.set --no-enabled --countInBars 2
+```
+
+## midi
+
+### midi.export
+
+Export MIDI clips to a Standard MIDI File (type 1, 480 PPQ).
+
+One file track per project track with MIDI clips (or per id in 'tracks'), plus tempo, time signatures and markers. Notes are written as they play: cut at the clip end, clips merged per track. 'range' [start, end] in project beats exports that window only, starting at tick 0.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `file` | path | required | Where to write the .mid file |
+| `range` | array |  | [start, end] in project beats |
+| `tracks` | array |  | Track ids to export (default: every track with MIDI clips) |
+
+```
+maxdaw midi.export --file out/song.mid
+maxdaw midi.export --file verse.mid --tracks '["t1"]' --range '[0,16]'
+```
+
+### midi.import
+
+Import a Standard MIDI File (.mid) as new tracks, or into one track. *(undoable)*
+
+Without 'track' every MIDI track/channel of the file with events becomes a new track holding one clip at 'start' (names from the file; channel 10 is marked as drums, and the General MIDI program is reported so an instrument can be chosen). With 'track' all notes are merged into one new clip on that track. The file's tempo and time-signature maps replace the project's when the import is at beat 0 into a project without clips and without 'track'; 'tempo' forces that on or off. Notes, controllers and pitch bend are imported; lyrics, sysex and other meta events are ignored. Types 0 and 1.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `file` | path | required | The .mid file |
+| `start` | number | `0` | Project beat where the imported clips start; min 0 |
+| `tempo` | boolean |  | Take over the file's tempo and time signatures (default: see details) |
+| `track` | string |  | Merge everything into one new clip on this track instead of creating tracks |
+
+```
+maxdaw midi.import --file song.mid
+maxdaw midi.import --file riff.mid --track t2 --start 16
+```
+
+### midi.panic
+
+All notes off on every instrument (stuck notes).
+
+```
+maxdaw midi.panic
+```
+
+### midi.send
+
+Play one note on a track's instrument now (audition).
+
+Realtime, not recorded and not part of the project: the piano-roll keys use it, and an agent can use it to let a human hear a sound. Works with the transport stopped.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `pitch` | integer | required | MIDI note number, C4 = 60; min 0; max 127 |
+| `track` | string | required | Track id, e.g. t1 |
+| `durationMs` | number | `500` | How long the note is held; min 1; max 60000 |
+| `velocity` | integer | `100` | 1..127; min 1; max 127 |
+
+```
+maxdaw midi.send --track t1 --pitch 60
+maxdaw midi.send --track t1 --pitch 67 --durationMs 2000
+```
+
+## music
+
+### music.chord
+
+Notes of a chord symbol: names, MIDI pitches and ready-to-paste notation.
+
+name is a chord symbol: C, Am, Cmaj7, F#m7b5, Bb7/D (slash = bass note), Gsus4, Dadd9. Qualities: (none) m dim aug sus2 sus4 5 6 m6 6/9 7 maj7 m7 mMaj7 dim7 m7b5 aug7 7b5 7sus4 add9 madd9 9 maj9 m9 7b9 7#9 7#11 maj7#11 11 m11 13 maj13 m13. 'notation' is the chord as a bracket to paste into clip.write, e.g. [C4 E4 G4 B4].
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `name` | string | required | Chord symbol, e.g. Cmaj7 |
+| `inversion` | integer | `0` | Move this many of the lowest chord tones up an octave; min 0; max 6 |
+| `octave` | integer | `4` | Octave of the root (C4 = middle C = 60); min -1; max 9 |
+
+```
+maxdaw music.chord --name Cmaj7
+maxdaw music.chord --name F#m7b5 --octave 3 --inversion 1
+```
+
+### music.drums
+
+The drum names of the notation with their General MIDI keys.
+
+```
+maxdaw music.drums
+```
+
+### music.duration
+
+Beats of a notation duration: q. -> 1.5, e3 -> 0.333, h+e -> 2.5.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `value` | string | required | Duration as written in notation (q, e3, h+e, 1.5) |
+
+```
+maxdaw music.duration --value e3
+```
+
+### music.note
+
+Convert between a note name and its MIDI number (C4 = 60).
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `note` | any | required | Note name (C4, F#3, Bb2), MIDI number (60) or drum name (kick) |
+
+```
+maxdaw music.note --note F#3
+maxdaw music.note --note 60
+```
+
+### music.programs
+
+General MIDI program names (0-127), optionally filtered.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `query` | string |  | Only names containing this text |
+
+```
+maxdaw music.programs --query bass
+```
+
+### music.scale
+
+Notes of a scale or key: names, MIDI pitches and its diatonic chords.
+
+key is a root and a scale type: 'D minor', 'Dm', 'F# dorian', 'Bb' (major), 'A harmonic minor', 'C minor pentatonic'. Types: major, minor, dorian, phrygian, lydian, mixolydian, locrian, harmonic minor, melodic minor, phrygian dominant, double harmonic, hungarian minor, major pentatonic, minor pentatonic, blues, major blues, whole tone, diminished, half whole, chromatic. Returns the spelled notes, one octave of pitches from the root in 'octave' (as numbers and as notation text) and, for seven-note scales, the triads on each degree.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `key` | string | required | Root and scale type, e.g. 'D minor' |
+| `octave` | integer | `4` | Octave of the root (C4 = middle C = 60); min -1; max 9 |
+
+```
+maxdaw music.scale --key "D minor"
+maxdaw music.scale --key "F# dorian" --octave 3
+```
+
+## note
+
+### note.add
+
+Add notes to a MIDI clip as [start, dur, pitch, vel] rows. *(undoable)*
+
+Beats are clip-relative; vel defaults to 100. The new notes go to the end of the notes array and their indices are returned. The clip grows to the next bar line when a note ends past it. For writing music, clip.write with notation is shorter. A note's index is its position in the notes array of clip.get --format json. note.* commands never reorder that array, so an index stays valid until a note before it is removed.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `clip` | string | required | Clip id, e.g. c3 |
+| `notes` | array | required | [[start, dur, pitch, vel], ...] |
+
+```
+maxdaw note.add --clip c3 --notes '[[0,1,60,96],[1,0.5,64]]'
+```
+
+### note.move
+
+Move notes in time and/or pitch by an offset. *(undoable)*
+
+The selected notes move together. The offsets are reduced so that no note goes before the clip start or outside pitches 0..127; the result reports the dBeats and dPitch actually applied. Pass one 'gesture' key per drag to fold it into one undo step. A note's index is its position in the notes array of clip.get --format json. note.* commands never reorder that array, so an index stays valid until a note before it is removed.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `clip` | string | required | Clip id, e.g. c3 |
+| `dBeats` | number |  | Beats to move by (negative = earlier) |
+| `dPitch` | integer |  | Semitones to move by (negative = down) |
+| `filter` | object |  | Select notes by {pitchMin, pitchMax, from, to (clip beats, start in [from,to)), velMin, velMax}; {} selects all |
+| `indices` | array |  | Note indices: positions in the clip's notes array (clip.get --format json) |
+
+```
+maxdaw note.move --clip c3 --indices '[0,1,2]' --dBeats 0.5
+maxdaw note.move --clip c3 --indices '[3]' --dPitch 12
+```
+
+### note.remove
+
+Remove notes by index or by a pitch / beat / velocity filter. *(undoable)*
+
+Pass 'indices', 'filter', or both (the indices that also match). filter {} removes every note. Remaining notes keep their order, so later indices shift down. A note's index is its position in the notes array of clip.get --format json. note.* commands never reorder that array, so an index stays valid until a note before it is removed.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `clip` | string | required | Clip id, e.g. c3 |
+| `filter` | object |  | Select notes by {pitchMin, pitchMax, from, to (clip beats, start in [from,to)), velMin, velMax}; {} selects all |
+| `indices` | array |  | Note indices: positions in the clip's notes array (clip.get --format json) |
+
+```
+maxdaw note.remove --clip c3 --indices '[0,4]'
+maxdaw note.remove --clip c3 --filter '{"pitchMin":72,"from":4,"to":8}'
+```
+
+### note.resize
+
+Lengthen or shorten notes by an offset in beats. *(undoable)*
+
+Notes never get shorter than 1/128 beat. A note's index is its position in the notes array of clip.get --format json. note.* commands never reorder that array, so an index stays valid until a note before it is removed.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `clip` | string | required | Clip id, e.g. c3 |
+| `dDur` | number | required | Beats to add to the length (negative = shorter) |
+| `filter` | object |  | Select notes by {pitchMin, pitchMax, from, to (clip beats, start in [from,to)), velMin, velMax}; {} selects all |
+| `indices` | array |  | Note indices: positions in the clip's notes array (clip.get --format json) |
+
+```
+maxdaw note.resize --clip c3 --indices '[0,1]' --dDur -0.25
+```
+
+### note.set
+
+Change one note's start, length, pitch or velocity. *(undoable)*
+
+Only the params you pass are changed; the result echoes the note. A note's index is its position in the notes array of clip.get --format json. note.* commands never reorder that array, so an index stays valid until a note before it is removed.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `clip` | string | required | Clip id, e.g. c3 |
+| `index` | integer | required | Index of the note; min 0 |
+| `dur` | number |  | Length in beats |
+| `pitch` | integer |  | MIDI note number; min 0; max 127 |
+| `start` | number |  | Clip-relative start beat; min 0 |
+| `vel` | integer |  | Velocity; min 1; max 127 |
+
+```
+maxdaw note.set --clip c3 --index 2 --pitch 67 --vel 110
+```
+
+## plugin
+
+### plugin.closeEditor
+
+Close a plugin's editor window.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `slot` | string | required | Plugin slot id, e.g. p3 (see plugin.slots) |
+
+```
+maxdaw plugin.closeEditor --slot p1
+```
+
+### plugin.getParam
+
+One plugin parameter: index, id, name, value 0..1, display text.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `param` | any | required | Parameter index, id or name |
+| `slot` | string | required | Plugin slot id, e.g. p3 (see plugin.slots) |
+
+```
+maxdaw plugin.getParam --slot p1 --param cutoff
+```
+
+### plugin.list
+
+Known plugins: built-in devices and scanned VST plugins.
+
+Ids are what track.setInstrument and fx.add take: builtin:<name>, vst3:<name>, vst2:<name>.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `format` | builtin \| vst3 \| vst2 |  | Only one format |
+| `kind` | instrument \| effect |  | Only instruments or only effects |
+| `query` | string |  | Words that must appear in the id, name, vendor or category |
+
+```
+maxdaw plugin.list --kind instrument
+maxdaw plugin.list --query kontakt
+```
+
+### plugin.loadState
+
+Restore a plugin's state from a file written by plugin.saveState.
+
+The file must come from the same plugin. Not an undo step.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `file` | path | required | State file |
+| `slot` | string | required | Plugin slot id, e.g. p3 (see plugin.slots) |
+
+```
+maxdaw plugin.loadState --slot p1 --file C:/Music/pad.state
+```
+
+### plugin.params
+
+List a plugin's parameters (value 0..1 and display text); filter with query.
+
+Large plugins expose thousands of parameters: use query and limit/offset. 'properties' lists the text settings of built-in devices (the sampler's file and folder).
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `slot` | string | required | Plugin slot id, e.g. p3 (see plugin.slots) |
+| `limit` | integer | `50` | Maximum number of parameters returned; min 1; max 2000 |
+| `offset` | integer | `0` | Skip this many matches; min 0 |
+| `query` | string |  | Words that must appear in the parameter name or id |
+
+```
+maxdaw plugin.params --slot p1
+maxdaw plugin.params --slot p1 --query cutoff
+```
+
+### plugin.presets
+
+Factory programs of the plugin in a slot, and the current one.
+
+Sample players usually expose none: their sounds are chosen with instrument.list / track.setInstrument.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `slot` | string | required | Plugin slot id, e.g. p3 (see plugin.slots) |
+
+```
+maxdaw plugin.presets --slot p1
+```
+
+### plugin.saveState
+
+Write a plugin's complete state to a file.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `file` | path | required | Destination file |
+| `slot` | string | required | Plugin slot id, e.g. p3 (see plugin.slots) |
+
+```
+maxdaw plugin.saveState --slot p1 --file C:/Music/pad.state
+```
+
+### plugin.scan
+
+Find installed plugins (new or changed files only, each in a safe child process). *(long-running, not allowed in batch)*
+
+Scans the standard VST3 folders plus any extra paths (remembered for later scans). Every plugin file is loaded in a separate process with a timeout, so a plugin that crashes or hangs is blacklisted instead of taking the host down. Results are cached in <data>/plugin-cache.json by path, size and modification time, so a second scan is instant. Run it after installing plugins; then plugin.list.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `paths` | array |  | Extra directories to search (absolute) |
+| `rescan` | boolean | `false` | Scan every file again, ignoring the cache |
+| `retryFailed` | boolean | `false` | Scan blacklisted files again |
+| `timeoutSec` | integer | `90` | Seconds a single plugin file may take; min 5; max 600 |
+
+```
+maxdaw plugin.scan
+maxdaw plugin.scan --retryFailed --timeoutSec 180
+```
+
+### plugin.screenshot
+
+Save a PNG of a plugin's editor window, so an agent can see it. *(long-running, not allowed in batch)*
+
+Captures what the plugin draws, including OpenGL/Direct2D content. Opens the editor first when it is not open and waits waitMs for the plugin to paint. Needs an interactive desktop session.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `slot` | string | required | Plugin slot id, e.g. p3 (see plugin.slots) |
+| `file` | path |  | PNG file to write (default: a file in the temp directory) |
+| `waitMs` | integer |  | Time to let the editor paint before capturing (default: 1500 if just opened, else 150); min 0; max 60000 |
+
+```
+maxdaw plugin.screenshot --slot p1 --file C:/Music/kontakt.png
+```
+
+### plugin.setParam
+
+Set a plugin parameter by index or name, as 0..1 value or display text.
+
+param is an index, a parameter id or a (partial, case-insensitive) name. Pass value (normalised 0..1) or valueText in the plugin's own units ("-6 dB", "Saw", "440"). Parameter changes live in the plugin's state, which is saved with the project; they are not undo steps.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `param` | any | required | Parameter index, id or name |
+| `slot` | string | required | Plugin slot id, e.g. p3 (see plugin.slots) |
+| `value` | number |  | Normalised value; min 0; max 1 |
+| `valueText` | string |  | Value as the plugin displays it (or the text of a property such as the sampler's file) |
+
+```
+maxdaw plugin.setParam --slot p1 --param cutoff --valueText 800
+maxdaw plugin.setParam --slot p2 --param 3 --value 0.5
+```
+
+### plugin.setProgram
+
+Switch the plugin in a slot to a factory program (index or name).
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `program` | any | required | Program index or (part of) its name |
+| `slot` | string | required | Plugin slot id, e.g. p3 (see plugin.slots) |
+
+```
+maxdaw plugin.setProgram --slot p1 --program "Warm Pad"
+```
+
+### plugin.showEditor
+
+Open the plugin's own editor window (works on a headless host too).
+
+A plugin without an editor gets a generic parameter list. Look at it with plugin.screenshot.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `slot` | string | required | Plugin slot id, e.g. p3 (see plugin.slots) |
+
+```
+maxdaw plugin.showEditor --slot p1
+```
+
+### plugin.slots
+
+Every plugin slot of the project: owner, plugin, loaded or why not.
+
+```
+maxdaw plugin.slots
 ```
 
 ## project
@@ -219,6 +1354,202 @@ maxdaw project.undo
 maxdaw project.undo --steps 3
 ```
 
+## general
+
+### render
+
+Bounce the project to an audio file, offline, and measure the result. *(long-running, not allowed in batch)*
+
+Faster than realtime, deterministic, no audio device needed; realtime playback stops while it runs. Default range: project start to the end of the last clip, plus a tail that ends when the mix has gone silent (at most 30 s); tailSec fixes the tail instead. Plugin latency is compensated. Default file: <project>/renders/<name>.wav (a temp folder for an unsaved project); it is overwritten.
+Result: file, durationSec, peakDb, truePeakDb, rmsDb, crestDb, lufs (integrated, BS.1770), dcOffset, clipping, silent, silence{leadingSec,trailingSec,regions}, loudness{stepSec,lufs[]}, spectrum{subDb..highDb: share of the energy per band, centroidHz}, stereo{correlation,width,balanceDb}, perTrack{id:{peakDb,rmsDb,silent}} (post-fader), stems{id:file}, warnings (what could not be played).
+With third-party plugins the render waits settleSec (default 0.5) for samples to load before it starts.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `analyze` | boolean | `true` | Include the measurements (false: just durationSec, peakDb, perTrack) |
+| `bitDepth` | integer | `24` | 16 or 24; 32 = float (WAV only); min 16; max 32 |
+| `end` | number |  | End beat of the range (default: end of the last clip) |
+| `file` | path |  | Output file (default: <project>/renders/<name>.<format>) |
+| `format` | wav \| flac |  | File format (default: from the file extension, else wav) |
+| `normalize` | boolean | `false` | Scale the mix (and stems, by the same gain) to peak at normalizePeakDb |
+| `normalizePeakDb` | number | `-1` | Peak level for normalize, in dBFS; min -60; max 0 |
+| `sampleRate` | number |  | Render sample rate in Hz (default: the project's); min 8000; max 384000 |
+| `settleSec` | number |  | Wait and pre-roll before rendering, for sample players that load late; min 0; max 60 |
+| `spectrogram` | path |  | Also write a spectrogram of the mix to this PNG file (1200x400) |
+| `start` | number |  | First beat of the range (default 0); min 0 |
+| `tailSec` | number |  | Fixed tail after the range in seconds (default: until silence, at most 30); min 0; max 600 |
+| `tracks` | array |  | Also write these tracks as stems, one file each, post-fader; ["*"] = all |
+| `waveform` | path |  | Also write a waveform of the mix to this PNG file (1200x400) |
+
+```
+maxdaw render
+maxdaw render --file mix.wav --start 0 --end 32 --spectrogram mix.png
+maxdaw render --tracks '["*"]' --format flac --normalize
+```
+
+## selftest
+
+### selftest.plugins
+
+Load real plugins and check layout, parameters, state, audio and editor. *(long-running, not allowed in batch)*
+
+For every selected plugin: instantiate it (time reported), lay it out as stereo, count parameters and programs, save and restore its state, render notes (instruments) or a sine (effects) offline and measure the output, open its editor, take a screenshot, close it and unload it. Each plugin runs in its own child process by default, so one that crashes or hangs (e.g. on an activation dialog nobody answers) is reported with the step it reached; inProcess=true runs them inside this host instead. A sample player with nothing loaded is legitimately silent. Default selection: every scanned third-party plugin (run plugin.scan first). Give the CLI a long --timeout.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `audioWaitSec` | number | `10` | How long a silent plugin gets to finish loading its sound; min 0; max 120 |
+| `builtin` | boolean | `false` | Include the built-in devices |
+| `dir` | path |  | Directory for the screenshots (default: <temp>/maxdaw-selftest) |
+| `editor` | boolean | `true` | Open the editor and take a screenshot |
+| `editorWaitMs` | integer | `2500` | Time the editor gets to paint before the screenshot; min 0; max 60000 |
+| `inProcess` | boolean | `false` | Test inside this host instead of one child process per plugin |
+| `noteSec` | number | `1.0` | How long the test notes are held; min 0.1; max 30 |
+| `pluginTimeoutSec` | integer | `180` | Child process mode: seconds one plugin may take in total; min 10; max 3600 |
+| `plugins` | array |  | Plugin ids to test (default: all scanned plugins) |
+| `query` | string |  | Only plugins whose id contains these words |
+
+```
+maxdaw selftest.plugins --timeout 1800
+maxdaw selftest.plugins --plugins '["vst3:Kontakt 8"]' --dir C:/Temp/shots
+maxdaw selftest.plugins --builtin --query reverb --no-editor
+```
+
+## send
+
+### send.add
+
+Send a copy of a track's signal to another track (a bus), e.g. a reverb. *(undoable)*
+
+Any track can be the destination: put the effect on it with fx.add. A post-fader send (default) follows the track's fader; 'pre' taps the signal before it. Routing must not form a loop.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `to` | string | required | Destination track id |
+| `track` | string | required | Source track id |
+| `gainDb` | number | `0` | Send level in dB; min -150; max 24 |
+| `pre` | boolean | `false` | Pre-fader send |
+
+```
+maxdaw send.add --track t1 --to t5 --gainDb -12
+```
+
+### send.list
+
+List sends (all, or of one track): id, track, to, gainDb, pre.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `track` | string |  | Only the sends of this track |
+
+```
+maxdaw send.list
+```
+
+### send.remove
+
+Remove a send. *(undoable)*
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `send` | string | required | Send id, e.g. s1 |
+
+```
+maxdaw send.remove --send s1
+```
+
+### send.set
+
+Change a send's level, destination or pre/post-fader mode. *(undoable)*
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `send` | string | required | Send id, e.g. s1 |
+| `gainDb` | number |  | Send level in dB; min -150; max 24 |
+| `pre` | boolean |  | Pre-fader send |
+| `to` | string |  | New destination track id |
+
+```
+maxdaw send.set --send s1 --gainDb -6
+maxdaw send.set --send s1 --pre
+```
+
+## tempo
+
+### tempo.list
+
+List tempo points: beat, bpm, bar and time in seconds.
+
+```
+maxdaw tempo.list
+```
+
+### tempo.remove
+
+Remove the tempo change at a beat. *(undoable)*
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `beat` | number | required | Beat of the tempo change to remove (not 0); min 0 |
+
+```
+maxdaw tempo.remove --beat 64
+```
+
+### tempo.set
+
+Set the tempo, or add/change a tempo change at a beat. *(undoable)*
+
+Tempo is constant from each point to the next. Without 'beat' this sets the tempo at the start of the project.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `bpm` | number | required | Quarter notes per minute; min 10; max 999 |
+| `beat` | number | `0` | Project beat where this tempo starts; min 0 |
+
+```
+maxdaw tempo.set --bpm 96
+maxdaw tempo.set --bpm 140 --beat 64
+```
+
+## timesig
+
+### timesig.list
+
+List time signatures: bar, beat, num, den.
+
+```
+maxdaw timesig.list
+```
+
+### timesig.remove
+
+Remove the time-signature change at a bar. *(undoable)*
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `bar` | integer | required | Bar of the change to remove (not 1); min 1 |
+
+```
+maxdaw timesig.remove --bar 17
+```
+
+### timesig.set
+
+Set the time signature, from bar 1 or from a later bar on. *(undoable)*
+
+A signature holds until the next change. Existing clips and notes keep their beats; only the bar lines move. Changing an earlier signature shifts the bar numbers of later changes, which stay at their beats.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `den` | integer | required | Note value of a beat (the lower number): 2, 4, 8, 16; min 1; max 64 |
+| `num` | integer | required | Beats per bar (the upper number); min 1; max 64 |
+| `bar` | integer | `1` | First bar with this signature (1-based); min 1 |
+
+```
+maxdaw timesig.set --num 3 --den 4
+maxdaw timesig.set --num 6 --den 8 --bar 17
+```
+
 ## track
 
 ### track.add
@@ -326,6 +1657,131 @@ Only the params you pass are changed. The result echoes the new values.
 maxdaw track.set --id t1 --volumeDb -6 --pan 0.2
 maxdaw track.set --id t2 --mute
 maxdaw track.set --id t2 --no-mute --output t5
+```
+
+### track.setInstrument
+
+Give a track an instrument: a plugin, a library instrument, or none. *(undoable)*
+
+plugin: an instrument id from plugin.list (builtin:synth, "vst3:Kontakt 8"), loaded in its default state. instrument: a name from instrument.list, i.e. a plugin together with a saved sound; this is how a specific sample library or patch is selected. none: remove the instrument. The previous instrument is replaced; undo restores it with its settings.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `track` | string | required | Track id, e.g. t1 |
+| `instrument` | string |  | Name of a library instrument (instrument.list) |
+| `none` | boolean |  | Remove the track's instrument |
+| `plugin` | string |  | Plugin id (or bare name) of an instrument |
+
+```
+maxdaw track.setInstrument --track t1 --instrument "Warm Pad"
+maxdaw track.setInstrument --track t2 --plugin "vst3:Kontakt 8"
+maxdaw track.setInstrument --track t2 --none
+```
+
+## transport
+
+### transport.play
+
+Start realtime playback, from the current position or from a beat.
+
+Opens the audio device on first use. Without one (or with MAXDAW_AUDIO=off) the transport still runs, on an internal clock, and nothing is audible; device.audio.status tells which. With the loop enabled (loop.set) playback wraps at the loop end.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `from` | number |  | Beat to start at (default: where the transport is); min 0 |
+
+```
+maxdaw transport.play
+maxdaw transport.play --from 16
+```
+
+### transport.record
+
+Record live MIDI from the enabled inputs into the armed tracks.
+
+Plays from 'from' after a count-in (metronome forced on; the bars before the start are played). transport.stop ends the take and adds one MIDI clip per armed track, snapped out to bar lines, as ONE undo step. The loop is ignored while recording. Arm tracks with track.set --arm.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `countInBars` | integer |  | Bars of count-in before 'from' (default: the metronome.set value); min 0; max 8 |
+| `from` | number |  | Beat where recording starts (default: where the transport is); min 0 |
+
+```
+maxdaw transport.record --from 0 --countInBars 1
+```
+
+### transport.seek
+
+Move the playhead to a beat or to the start of a bar.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `bar` | integer |  | Bar number, 1-based; min 1 |
+| `beat` | number |  | Quarter-note beat from project start; min 0 |
+
+```
+maxdaw transport.seek --beat 8
+maxdaw transport.seek --bar 5
+```
+
+### transport.status
+
+Playing/recording state, position (beat, bar, seconds), tempo and loop.
+
+'audio' is device (audible), internal (no device: silent clock) or idle (not started yet). 'warnings' lists what the playback graph had to leave out (missing audio files, plugins).
+
+```
+maxdaw transport.status
+```
+
+### transport.stop
+
+Stop playback; a recording in progress becomes clips (one undo step).
+
+The position stays where it stopped. When a recording ends, 'recorded' lists the clips it created ([{track, clip, notes}]; empty when no MIDI arrived).
+
+```
+maxdaw transport.stop
+```
+
+## ui
+
+### ui.pianoroll.snapshot
+
+Write a PNG of the piano roll showing a MIDI clip (works without a window).
+
+Renders the clip editor off screen exactly as the window would paint it when the clip is opened: keyboard, grid, notes, ruler and velocity lane. For checking by eye what a clip looks like.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `clip` | string | required | MIDI clip id |
+| `file` | path | required | PNG file to write |
+| `height` | integer | `500` | Image height in pixels; min 200; max 4000 |
+| `width` | integer | `1400` | Image width in pixels; min 300; max 8000 |
+
+```
+maxdaw ui.pianoroll.snapshot --clip c1 --file roll.png
+maxdaw ui.pianoroll.snapshot --clip c1 --file roll.png --width 900 --height 300
+```
+
+### ui.screenshot
+
+Write a PNG of the MaxDaw window (or one pane) so an agent can see it.
+
+Works on a headless host too: the window is then created off screen (default 1600x900; width and height apply only while it is hidden). target=mixer and target=pianoroll switch the lower pane to that view first; 'clip' opens a MIDI clip in the piano roll. Read the PNG to check the result of your edits the way the human sees them.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `file` | path | required | PNG file to write |
+| `clip` | string |  | pianoroll: MIDI clip to open first, e.g. c3 |
+| `height` | integer |  | Window height in pixels (hidden window only); min 600; max 4096 |
+| `target` | window \| arrange \| mixer \| pianoroll | `"window"` | What to capture |
+| `width` | integer |  | Window width in pixels (hidden window only); min 960; max 4096 |
+
+```
+maxdaw ui.screenshot --file shot.png
+maxdaw ui.screenshot --file roll.png --target pianoroll --clip c3
+maxdaw ui.screenshot --file mixer.png --target mixer --width 1280 --height 720
 ```
 
 ## general

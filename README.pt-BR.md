@@ -1,0 +1,198 @@
+<p align="center">
+  <img src="assets/banner.svg" alt="MaxDaw — a DAW feita para agentes" width="100%">
+</p>
+
+<p align="center">
+  <a href="https://github.com/felipemmax/MaxDaw/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/felipemmax/MaxDaw/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="LICENSE"><img alt="Licença: AGPL-3.0" src="https://img.shields.io/badge/licen%C3%A7a-AGPL--3.0-4f9dde"></a>
+  <img alt="C++20" src="https://img.shields.io/badge/C%2B%2B-20-8f6cf2">
+  <img alt="JUCE 8" src="https://img.shields.io/badge/JUCE-8-72dcf7">
+  <img alt="Plataforma: Windows" src="https://img.shields.io/badge/plataforma-Windows-555">
+</p>
+
+<p align="center">
+  <a href="README.md">English</a> · <b>Português</b>
+</p>
+
+O **MaxDaw** é uma estação de trabalho de áudio digital (DAW) feita para agentes de IA e
+para as pessoas que trabalham com eles. Tudo o que a DAW faz é um **comando** de um único
+registro, e os mesmos comandos estão disponíveis na **linha de comando**, num **servidor MCP**
+e na **interface gráfica**. O agente compõe, arranja e mixa; você assiste, ajusta e toca
+junto — no mesmo projeto, ao mesmo tempo.
+
+![Tela de arranjo do MaxDaw com o mixer](docs/images/screenshot-mixer.png)
+
+## Por quê
+
+DAWs são feitas para mouse e ouvidos. Agentes não têm nenhum dos dois: têm texto e não
+escutam. O MaxDaw foi desenhado em torno disso:
+
+- **Um registro de comandos.** Nenhum recurso existe só na interface. Arrastar algo na
+  janela e uma linha enviada por um agente são o mesmo comando, com o mesmo desfazer.
+- **Econômico em tokens.** Ids curtos e estáveis (`t1`, `c4`, `p2`), uma notação de notas
+  compacta, respostas JSON enxutas e erros com uma `hint` do que tentar em seguida.
+- **Agentes não escutam, então o MaxDaw mede.** O render offline devolve pico, RMS, LUFS,
+  equilíbrio de espectro, largura estéreo, clipping e silêncio, por faixa; também desenha
+  formas de onda, espectrogramas, piano rolls e capturas da janela para o agente ler.
+- **Projeto em texto.** Um projeto é uma pasta com um `project.json` legível e versionável.
+- **Sem janela e determinístico.** Tudo funciona sem interface e sem placa de som; o mesmo
+  projeto sempre gera o mesmo áudio.
+
+## Recursos
+
+| | |
+|---|---|
+| **Composição** | Clipes MIDI, notação de texto para notas, acordes e bateria, quantização, humanização, transposição, edição de velocity e CC, ajudantes de teoria musical (escalas, acordes, bateria GM) |
+| **Som** | Sintetizador, bateria e sampler internos com biblioteca de timbres prontos; efeitos internos (EQ, compressor, limiter, reverb, delay, chorus, ganho); plugins VST3 com scan, parâmetros, presets e janelas de edição |
+| **Mixagem** | Volume, pan, mute/solo, sends, master, automação, marcadores, mapas de andamento e compasso |
+| **Áudio** | Reprodução e gravação em tempo real, escolha de dispositivos de áudio e MIDI, metrônomo, importação/exportação MIDI |
+| **Render e análise** | Exportação offline para WAV/FLAC com stems, loudness, espectro e estéreo |
+| **Interface** | Arranjo, piano roll com velocity, mixer — todos usando os mesmos comandos |
+| **Agentes** | CLI com entrada/saída JSON e códigos de saída claros, servidor MCP, `batch` atômico, desfazer/refazer, visão geral do projeto numa chamada |
+
+![Piano roll do MaxDaw](docs/images/screenshot-pianoroll.png)
+
+> **Estado: desenvolvimento inicial (0.1).** Modelo, registro de comandos, CLI, servidor MCP,
+> motor de áudio, instrumentos internos, plugins, render e as telas principais funcionam.
+> Espere arestas e mudanças incompatíveis. Por enquanto só Windows.
+
+## Instalação
+
+Ainda não há binários prontos; compile a partir do código.
+
+**Requisitos**
+
+- Windows 10/11, x64
+- [Visual Studio 2022](https://visualstudio.microsoft.com/pt-br/vs/) com a carga de trabalho
+  **Desenvolvimento para desktop com C++** (inclui CMake e Ninja)
+- Git e PowerShell 7 (`pwsh`) ou Windows PowerShell
+- Cerca de 2 GB de disco para dependências e build
+
+**Compilar**
+
+```powershell
+git clone https://github.com/felipemmax/MaxDaw.git
+cd MaxDaw
+scripts/build.ps1        # na primeira vez baixa JUCE, nlohmann_json e Catch2 para .deps/
+scripts/test.ps1         # opcional: roda os testes
+```
+
+Os executáveis ficam em `build/bin`:
+
+| Executável | O que é |
+|---|---|
+| `maxdaw-host.exe` | Dono do projeto, do motor de áudio, dos plugins e da janela. É iniciado sozinho quando preciso. |
+| `maxdaw.exe` | Cliente leve: a CLI e o servidor MCP. Conversa com o host por JSON-RPC local. |
+
+Coloque `build/bin` no `PATH` para usar `maxdaw` de qualquer pasta.
+
+## Sua primeira música em dois minutos
+
+```powershell
+maxdaw project.new --name Primeira --bpm 100 --dir C:/Musica/Primeira
+
+maxdaw track.add --name Teclas                                # -> {"id":"t1",...}
+maxdaw track.setInstrument --track t1 --instrument "Warm Pad"
+maxdaw clip.write --track t1 --notes "[C4 E4 G4]:w | [A3 C4 E4] | [F3 A3 C4] | [G3 B3 D4]"
+
+maxdaw track.add --name Bateria                               # use o id devolvido
+maxdaw track.setInstrument --track <id> --instrument "Deep 808"
+maxdaw clip.write --track <id> --notes "(kick:e hh snare hh)*8"
+
+maxdaw fx.add --track t1 --plugin builtin:reverb
+maxdaw project.overview --text      # o projeto inteiro em poucas linhas
+maxdaw render                       # -> renders/Primeira.wav, com loudness e equilíbrio
+maxdaw host start --gui             # abre a janela no mesmo projeto
+maxdaw project.save
+```
+
+Ids como `t1` ou `c4` voltam em toda resposta e nunca são reaproveitados; use sempre o id
+que o comando devolveu. `maxdaw instrument.list --tag bass` mostra os timbres,
+`maxdaw help` lista todos os comandos e [`docs/COMMANDS.md`](docs/COMMANDS.md) é a
+referência completa.
+
+### Notação de notas em um minuto
+
+```text
+C4:q E4 G4        notas: altura + duração (w h q e s t); a duração se mantém
+[C4 E4 G4]:h      um acorde
+r:e               uma pausa
+C4:q!mf           velocity (!1..!127 ou ppp..fff)
+(kick:e hh)*4     repete um grupo; bateria: kick snare hh ohh clap crash ride ...
+|                 barra de compasso (conferida com a fórmula de compasso)
+```
+
+`maxdaw help clip.write` tem a gramática completa.
+
+## Usando com um agente de IA (MCP)
+
+`maxdaw mcp` é um servidor MCP via stdio com cinco ferramentas: `maxdaw_help`,
+`maxdaw_run`, `maxdaw_overview`, `maxdaw_write_notes` e `maxdaw_render`.
+
+**Claude Code**
+
+```powershell
+claude mcp add maxdaw -- C:/caminho/para/MaxDaw/build/bin/maxdaw.exe mcp
+```
+
+**Claude Desktop, Cursor e outros clientes MCP** — na configuração MCP do cliente:
+
+```json
+{
+  "mcpServers": {
+    "maxdaw": {
+      "command": "C:/caminho/para/MaxDaw/build/bin/maxdaw.exe",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+Depois é só pedir: *"Faça um loop lo-fi de 16 compassos a 82 bpm com acordes de Rhodes,
+um sub grave e uma bateria empoeirada, renderize e me diga se a mixagem está equilibrada."*
+Rode `maxdaw host start --gui` para ver o agente trabalhando e editar junto.
+
+Agentes que preferem o terminal podem usar a CLI direto: o stdout é o resultado JSON, erros
+vão para o stderr como `{"error":{"code","message","hint"}}` e o código de saída é 0 ok,
+1 comando falhou, 2 uso incorreto, 3 host inacessível. `maxdaw batch` roda vários comandos
+como um único passo de desfazer.
+
+## Host e dados
+
+- Um host cuida de um projeto aberto. A CLI inicia um host sem janela quando nenhum está
+  rodando; `maxdaw host start --gui` mostra a janela desse mesmo host.
+- `maxdaw host stop --save` (ou `--discard`) encerra.
+- Os dados (cache de plugins, biblioteca de instrumentos, instâncias) ficam em
+  `%USERPROFILE%\.maxdaw`; defina `MAXDAW_DATA_DIR` para usar outra pasta.
+- Vários hosts podem rodar lado a lado com `--instance <nome>`.
+- `examples/demo` é um projeto pequeno: `maxdaw project.open --dir examples/demo`.
+
+## Documentação
+
+| Documento | Para quê |
+|---|---|
+| [`docs/COMMANDS.md`](docs/COMMANDS.md) | Todos os comandos, parâmetros e exemplos (gerado) |
+| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Processos, RPC, modelo, threads, desfazer — o contrato |
+| [`AGENTS.md`](AGENTS.md) | Compilar, testar e criar comandos; escrito para agentes de código |
+| [`CONTRIBUTING.md`](CONTRIBUTING.md) | Como contribuir |
+
+A documentação técnica está em inglês.
+
+## Próximos passos
+
+- Builds para macOS e Linux
+- Binários prontos e instalador
+- Edição de clipes de áudio (warp, fades, comping)
+- Mais instrumentos e efeitos internos
+- Suporte a plugins CLAP
+
+Ideias e bugs são bem-vindos nas [Issues](https://github.com/felipemmax/MaxDaw/issues).
+
+## Licença
+
+O MaxDaw é software livre sob a [GNU Affero General Public License v3.0](LICENSE).
+Usa o [JUCE](https://juce.com) sob a opção AGPLv3. Dependências:
+[nlohmann/json](https://github.com/nlohmann/json) (MIT) e
+[Catch2](https://github.com/catchorg/Catch2) (BSL-1.0, só nos testes).
+
+VST é marca registrada da Steinberg Media Technologies GmbH.

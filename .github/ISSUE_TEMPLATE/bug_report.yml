@@ -1,0 +1,36 @@
+name: Bug report
+description: Something does not work as it should
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you ran or did, what happened, and what you expected instead.
+      placeholder: |
+        maxdaw clip.write --track t1 --notes "C4:q E4"
+        stderr: {"error":{"code":"...","message":"...","hint":"..."}}
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: The smallest sequence of commands or clicks that shows the problem. Attach a project folder or project.json if you can.
+  - type: dropdown
+    id: frontend
+    attributes:
+      label: Where
+      multiple: true
+      options: [CLI, MCP / agent, GUI, Render / analysis, Plugins, Audio / MIDI devices, Build]
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of `maxdaw version`, or the commit you built.
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Windows version

@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2b3039"/>
+      <stop offset="1" stop-color="#131518"/>
+    </linearGradient>
+    <linearGradient id="bar" gradientUnits="userSpaceOnUse" x1="192" y1="250" x2="832" y2="780">
+      <stop offset="0" stop-color="#72dcf7"/>
+      <stop offset="0.5" stop-color="#4f9dde"/>
+      <stop offset="1" stop-color="#8f6cf2"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="512" cy="600" r="430" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#4f9dde" stop-opacity="0.30"/>
+      <stop offset="1" stop-color="#4f9dde" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="tile"><rect x="32" y="32" width="960" height="960" rx="216"/></clipPath>
+  </defs>
+  <rect x="32" y="32" width="960" height="960" rx="216" fill="url(#bg)"/>
+  <rect x="32" y="32" width="960" height="960" fill="url(#glow)" clip-path="url(#tile)"/>
+  <rect x="33.5" y="33.5" width="957" height="957" rx="214.5" fill="none" stroke="#ffffff" stroke-opacity="0.10" stroke-width="3"/>
+  <!-- five level-meter bars that also read as an "M" -->
+  <g fill="url(#bar)">
+    <rect x="192" y="262" width="96" height="510" rx="48"/>
+    <rect x="328" y="392" width="96" height="380" rx="48"/>
+    <rect x="464" y="532" width="96" height="240" rx="48"/>
+    <rect x="600" y="392" width="96" height="380" rx="48"/>
+    <rect x="736" y="262" width="96" height="510" rx="48"/>
+  </g>
+  <!-- the agent: a spark above the middle bar -->
+  <path d="M512 262 L534 342 L614 364 L534 386 L512 466 L490 386 L410 364 L490 342 Z" fill="#f4f6f9"/>
+  <circle cx="626" cy="262" r="14" fill="#f4f6f9" fill-opacity="0.5"/>
+</svg>

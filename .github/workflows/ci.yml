@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            .deps/*-src
+            .deps/*.stamp
+          key: deps-${{ runner.os }}-${{ hashFiles('cmake/MaxDawDependencies.cmake') }}
+
+      - name: Build
+        shell: pwsh
+        run: scripts/build.ps1 -Config Release
+
+      - name: Test
+        shell: pwsh
+        env:
+          MAXDAW_DATA_DIR: ${{ runner.temp }}\maxdaw-data
+        run: scripts/test.ps1
+
+      - name: Upload binaries
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@v4
+        with:
+          name: maxdaw-windows-x64
+          path: |
+            build/bin/maxdaw.exe
+            build/bin/maxdaw-host.exe
+          if-no-files-found: error

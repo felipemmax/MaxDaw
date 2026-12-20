@@ -5,7 +5,8 @@ juce_add_gui_app(maxdaw-host
   PRODUCT_NAME "maxdaw-host"
   VERSION "${PROJECT_VERSION}"
   COMPANY_NAME "MaxDaw"
-  BUNDLE_ID "org.maxdaw.host")
+  BUNDLE_ID "org.maxdaw.host"
+  ICON_BIG "${CMAKE_SOURCE_DIR}/assets/icon.png")
 
 target_sources(maxdaw-host PRIVATE ${MAXDAW_HOST_SOURCES})
 maxdaw_configure_target(maxdaw-host)
