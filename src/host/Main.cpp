@@ -18,7 +18,10 @@
 #include "core/rpc/RpcServer.h"
 #include "core/util/Files.h"
 #include "engine/Engine.h"
+#include "engine/plugins/PluginScanner.h"
 #include "ui/MainWindow.h"
+#include "ui/commands/UiCommands.h"
+#include "ui/pianoroll/PianoRollDebug.h"
 
 namespace maxdaw {
 
@@ -70,6 +73,9 @@ class HostApplication final : public juce::JUCEApplication {
   bool moreThanOneInstanceAllowed() override { return true; }
 
   void initialise(const juce::String&) override {
+    // Plugin scanner child (maxdaw-host --scan-plugin <file> ...): scans one plugin file and
+    // ends the process right there; nothing of the host is started. See PluginScanner.h.
+    if (runPluginScanChildIfRequested(getCommandLineParameterArray())) return;
     options_ = parseOptions(getCommandLineParameterArray());
     try {
       start();
@@ -120,7 +126,7 @@ class HostApplication final : public juce::JUCEApplication {
     std::filesystem::remove(startupErrorFile(options_.instance), ec);
 
     session_ = std::make_unique<Session>();
-    session_->setMainThreadDispatcher(dispatcher_.asFunction());
+    session_->setMainThreadDispatcher(remoteDispatcher());
     engine_ = std::make_unique<Engine>(*session_);
 
     registry_ = std::make_unique<CommandRegistry>();
@@ -128,10 +134,11 @@ class HostApplication final : public juce::JUCEApplication {
     engine_->registerCommands(*registry_);
     registerHostCommands();
     context_ = std::make_unique<CommandContext>(*session_, *registry_, engine_.get());
+    registerWindowCommands();
 
     if (!options_.projectDir.empty()) session_->load(files::fromUtf8(options_.projectDir));
 
-    server_ = std::make_unique<RpcServer>(token_, makeCommandHandler(*registry_, *context_, dispatcher_.asFunction()));
+    server_ = std::make_unique<RpcServer>(token_, makeCommandHandler(*registry_, *context_, remoteDispatcher()));
     server_->start();
     startedAt_ = std::chrono::steady_clock::now();
 
@@ -154,11 +161,21 @@ class HostApplication final : public juce::JUCEApplication {
   // not called until a window is wanted. Replace/extend createMainWindow in src/ui,
   // not this.
   // ---------------------------------------------------------------------------
+  UiContext uiContext() {
+    UiContext ui{*session_, *registry_, *context_, *engine_, [this] { windowCloseRequested(); }};
+    ui.remoteCommandRunning = [this] { return remoteDepth_ > 0; };
+    ui.closeEndsHost = !options_.headless;
+    return ui;
+  }
+
+  // Creates the window without showing it (ui.screenshot works on a headless host).
+  juce::DocumentWindow* ensureWindow() {
+    if (!window_) window_ = createMainWindow(uiContext());
+    return window_.get();
+  }
+
   void showWindow() {
-    if (!window_) {
-      UiContext ui{*session_, *registry_, *context_, *engine_, [this] { windowCloseRequested(); }};
-      window_ = createMainWindow(ui);
-    }
+    ensureWindow();
     window_->setVisible(true);
     window_->setMinimised(false);
     window_->toFront(true);
@@ -177,6 +194,29 @@ class HostApplication final : public juce::JUCEApplication {
       hideWindow();
     else
       quit();
+  }
+
+  // Jobs that reach the message thread through this dispatcher come from RPC clients
+  // (CLI / MCP) or from the worker commands they started: the window uses the flag
+  // to tell an agent's edit from the human's.
+  Session::MainThreadDispatcher remoteDispatcher() {
+    return [this, inner = dispatcher_.asFunction()](const std::function<void()>& job) {
+      inner([this, &job] {
+        ++remoteDepth_;
+        struct Leave {
+          int& depth;
+          ~Leave() { --depth; }
+        } leave{remoteDepth_};
+        job();
+      });
+    };
+  }
+
+  // The UI's own commands (ui.screenshot, ...): core and engine cannot depend on the
+  // UI, so they are not found by file name like the other families. Needs context_.
+  void registerWindowCommands() {
+    registerUiCommands(*registry_, UiCommandHooks{[this] { return ensureWindow(); }});
+    registerPianoRollDebugCommands(*registry_, uiContext());
   }
 
   void registerHostCommands() {
@@ -272,6 +312,7 @@ class HostApplication final : public juce::JUCEApplication {
   std::unique_ptr<juce::DocumentWindow> window_;
   std::chrono::steady_clock::time_point startedAt_ = std::chrono::steady_clock::now();
   bool ownsInstanceFile_ = false;
+  int remoteDepth_ = 0;  // message thread only
 };
 
 }  // namespace maxdaw

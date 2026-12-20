@@ -1,9 +1,16 @@
+#include "engine/Engine.h"
 #include "engine/EngineModules.h"
+#include "engine/io/Transport.h"
 
 namespace maxdaw {
 
-// Stub: the transport module is not built yet. Its owner replaces this function with one
-// that returns the module's TransportService implementation.
-std::unique_ptr<TransportService> createTransportModule(Engine&) { return nullptr; }
+std::unique_ptr<TransportService> createTransportModule(Engine& engine) {
+  // The plugin module's service object also implements PluginInstances (see
+  // PluginInstances.h); without a plugin module tracks play their audio clips only.
+  auto* instances = dynamic_cast<PluginInstances*>(engine.plugins());
+  // createDeviceModule is the only producer of Engine::devices(), so the type is known.
+  auto* devices = static_cast<DeviceHub*>(engine.devices());
+  return std::make_unique<Transport>(engine.session(), instances, devices);
+}
 
 }  // namespace maxdaw

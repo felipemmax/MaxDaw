@@ -1,0 +1,47 @@
+#include "core/commands/Schema.h"
+#include "engine/Engine.h"
+#include "engine/render/Renderer.h"
+
+namespace maxdaw {
+
+void registerRenderCommands(CommandRegistry& registry, Engine& engine) {
+  if (engine.renderer() == nullptr) return;
+
+  CommandSpec spec;
+  spec.name = "render";
+  spec.summary = "Bounce the project to an audio file, offline, and measure the result";
+  spec.details =
+      "Faster than realtime, deterministic, no audio device needed; realtime playback stops while it runs. "
+      "Default range: project start to the end of the last clip, plus a tail that ends when the mix has gone "
+      "silent (at most 30 s); tailSec fixes the tail instead. Plugin latency is compensated. Default file: "
+      "<project>/renders/<name>.wav (a temp folder for an unsaved project); it is overwritten.\n"
+      "Result: file, durationSec, peakDb, truePeakDb, rmsDb, crestDb, lufs (integrated, BS.1770), dcOffset, "
+      "clipping, silent, silence{leadingSec,trailingSec,regions}, loudness{stepSec,lufs[]}, "
+      "spectrum{subDb..highDb: share of the energy per band, centroidHz}, stereo{correlation,width,balanceDb}, "
+      "perTrack{id:{peakDb,rmsDb,silent}} (post-fader), stems{id:file}, warnings (what could not be played).\n"
+      "With third-party plugins the render waits settleSec (default 0.5) for samples to load before it starts.";
+  spec.params = schema::object({
+      schema::path("file", "Output file (default: <project>/renders/<name>.<format>)"),
+      schema::num("start", "First beat of the range (default 0)").min(0),
+      schema::num("end", "End beat of the range (default: end of the last clip)").moreThan(0),
+      schema::array("tracks", "Also write these tracks as stems, one file each, post-fader; [\"*\"] = all")
+          .items(json{{"type", "string"}}),
+      schema::num("tailSec", "Fixed tail after the range in seconds (default: until silence, at most 30)").min(0).max(600),
+      schema::str("format", "File format (default: from the file extension, else wav)").oneOf({"wav", "flac"}),
+      schema::integer("bitDepth", "16 or 24; 32 = float (WAV only)").min(16).max(32).def(24),
+      schema::num("sampleRate", "Render sample rate in Hz (default: the project's)").min(8000).max(384000),
+      schema::boolean("normalize", "Scale the mix so its peak is at normalizePeakDb").def(false),
+      schema::num("normalizePeakDb", "Peak level for normalize, in dBFS").min(-60).max(0).def(-1),
+      schema::boolean("analyze", "Include the measurements (false: just durationSec, peakDb, perTrack)").def(true),
+      schema::path("spectrogram", "Also write a spectrogram of the mix to this PNG file (1200x400)"),
+      schema::path("waveform", "Also write a waveform of the mix to this PNG file (1200x400)"),
+      schema::num("settleSec", "Wait and pre-roll before rendering, for sample players that load late").min(0).max(60),
+  });
+  spec.thread = CommandThread::Worker;
+  spec.examples = {"maxdaw render", "maxdaw render --file mix.wav --start 0 --end 32 --spectrogram mix.png",
+                   "maxdaw render --tracks '[\"*\"]' --format flac --normalize"};
+  registry.add(std::move(spec),
+               [&engine](CommandContext&, const json& params) { return rendererOf(engine).render(params); });
+}
+
+}  // namespace maxdaw

@@ -1,9 +1,15 @@
+#include "engine/Engine.h"
 #include "engine/EngineModules.h"
+#include "engine/io/Transport.h"
+#include "engine/render/Renderer.h"
 
 namespace maxdaw {
 
-// Stub: the render module is not built yet. Its owner replaces this function with one
-// that returns the module's RenderService implementation.
-std::unique_ptr<RenderService> createRenderModule(Engine&) { return nullptr; }
+std::unique_ptr<RenderService> createRenderModule(Engine& engine) {
+  auto* instances = dynamic_cast<PluginInstances*>(engine.plugins());
+  // createTransportModule is the only producer of Engine::transport(), so the type is known.
+  auto* transport = static_cast<Transport*>(engine.transport());
+  return std::make_unique<Renderer>(engine.session(), instances, transport);
+}
 
 }  // namespace maxdaw

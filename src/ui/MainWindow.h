@@ -21,6 +21,14 @@ struct UiContext {
   // What the window's close button does. The host decides: quit, or just hide the
   // window when it was opened on a host that an agent started headless.
   std::function<void()> requestClose;
+  // Optional. True while a command that arrived over RPC (CLI / MCP) is executing on
+  // the message thread: this is how the window tells an agent's edit from its own and
+  // flashes the agent-activity indicator. Unset: every change the window did not
+  // start through its own command runner is attributed to an agent.
+  std::function<bool()> remoteCommandRunning;
+  // False when requestClose only hides the window (host started headless by an
+  // agent): then closing asks nothing, since nothing is lost.
+  bool closeEndsHost = true;
 };
 
 // The one entry point the host calls to create the application window: at startup
