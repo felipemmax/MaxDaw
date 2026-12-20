@@ -1,0 +1,23 @@
+# build output (any build directory: build/, build-debug/, build-agent2/, ...)
+/build*/
+/out/
+/.deps/
+
+# IDE / tooling
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+*.sln.docstates
+CMakeUserPresets.json
+compile_commands.json
+/Testing/
+
+# OS noise
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# local agent state
+.claude/settings.local.json

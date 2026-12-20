@@ -1,0 +1,116 @@
+#include "core/rpc/RpcClient.h"
+
+#include <algorithm>
+#include <chrono>
+#include <vector>
+
+#include <juce_core/juce_core.h>
+
+#include "core/rpc/Protocol.h"
+#include "core/rpc/SocketIo.h"
+
+namespace maxdaw {
+
+namespace {
+constexpr int kPollMs = 100;
+constexpr std::size_t kReadChunk = 64 * 1024;
+}  // namespace
+
+struct RpcClient::Impl {
+  juce::StreamingSocket socket;
+  std::string buffer;
+  std::size_t scanned = 0;
+  long long nextId = 1;
+
+  [[noreturn]] void drop(const std::string& message) {
+    socket.close();
+    buffer.clear();
+    scanned = 0;
+    throw CommandError(errc::connection, message, "Check 'maxdaw host status'; 'maxdaw host start' starts a host.");
+  }
+
+  void send(const json& message) {
+    std::string line = rpc::encode(message);
+    line += '\n';
+    if (!rpc::sendAll(socket, line)) drop("Lost the connection to the host while sending");
+  }
+
+  // Next complete line from the host.
+  std::string readLine(int timeoutMs) {
+    using Clock = std::chrono::steady_clock;
+    const auto deadline = Clock::now() + std::chrono::milliseconds(timeoutMs);
+    std::vector<char> chunk(kReadChunk);
+    for (;;) {
+      const auto newline = buffer.find('\n', scanned);
+      if (newline != std::string::npos) {
+        std::string line = buffer.substr(0, newline);
+        buffer.erase(0, newline + 1);
+        scanned = 0;
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        return line;
+      }
+      scanned = buffer.size();
+
+      int wait = kPollMs;
+      if (timeoutMs > 0) {
+        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count();
+        if (remaining <= 0) drop("Timed out after " + std::to_string(timeoutMs) + " ms waiting for the host");
+        wait = static_cast<int>(std::min<long long>(remaining, kPollMs));
+      }
+      const int ready = socket.waitUntilReady(true, wait);
+      if (ready < 0) drop("Lost the connection to the host");
+      if (ready == 0) continue;
+      const int received = socket.read(chunk.data(), static_cast<int>(chunk.size()), false);
+      if (received <= 0) drop("The host closed the connection");
+      buffer.append(chunk.data(), static_cast<std::size_t>(received));
+    }
+  }
+};
+
+RpcClient::RpcClient() : impl_(std::make_unique<Impl>()) {}
+RpcClient::~RpcClient() { close(); }
+
+bool RpcClient::isConnected() const { return impl_->socket.isConnected(); }
+
+void RpcClient::close() {
+  impl_->socket.close();
+  impl_->buffer.clear();
+  impl_->scanned = 0;
+}
+
+void RpcClient::connect(int port, const std::string& token, int timeoutMs) {
+  close();
+  if (!impl_->socket.connect("127.0.0.1", port, timeoutMs))
+    throw CommandError(errc::connection, "No MaxDaw host is listening on 127.0.0.1:" + std::to_string(port),
+                       "Start one with 'maxdaw host start'.");
+  try {
+    call(rpc::kAuthMethod, json{{"token", token}}, timeoutMs);
+  } catch (...) {
+    close();
+    throw;
+  }
+}
+
+json RpcClient::call(const std::string& method, const json& params, int timeoutMs) {
+  if (!impl_->socket.isConnected())
+    throw CommandError(errc::connection, "Not connected to a MaxDaw host", "Start one with 'maxdaw host start'.");
+
+  const long long id = impl_->nextId++;
+  impl_->send(rpc::makeRequest(id, method, params));
+
+  for (;;) {
+    const std::string line = impl_->readLine(timeoutMs);
+    if (line.empty()) continue;
+    const json response = json::parse(line, nullptr, /*allow_exceptions=*/false);
+    if (response.is_discarded() || !response.is_object()) impl_->drop("The host sent a malformed response");
+    // An error without a usable id (parse error, failed auth) still answers us.
+    const bool idMatches = response.contains("id") && response["id"] == json(id);
+    const bool anonymousError = response.contains("error") && (!response.contains("id") || response["id"].is_null());
+    if (!idMatches && !anonymousError) continue;
+    if (response.contains("error")) throw rpc::errorFromJson(response["error"]);
+    if (!response.contains("result")) impl_->drop("The host sent a response without a result");
+    return response["result"];
+  }
+}
+
+}  // namespace maxdaw

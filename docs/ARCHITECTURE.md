@@ -1,0 +1,435 @@
+# MaxDaw Architecture
+
+MaxDaw is an agent-first DAW. Every capability is a **command** in one registry; the
+CLI, the MCP server and the GUI are three front-ends over that same registry. A human
+can do everything an agent can (and vice-versa), and both see each other's edits live.
+
+This document is the contract. If code and this document disagree, fix one of them in
+the same change.
+
+## 1. Design principles
+
+1. **One command registry.** No feature exists only in the GUI. GUI gestures call
+   commands; so do the CLI and MCP. Undo, logging and validation live in one place.
+2. **Token-efficient I/O.** Short stable ids (`t1`, `c4`, `p2`), compact note notation,
+   terse results, errors that carry a `hint`. Never make an agent read what it did not
+   ask for.
+3. **Text project format.** A project is a directory with a diffable `project.json`.
+   Agents may edit it directly and call `project.reload`.
+4. **Agents cannot hear.** Rendering returns measurements (peak, RMS, LUFS, silence,
+   clipping, per-track levels) and can emit ASCII piano rolls and PNG spectrograms.
+5. **Deterministic and headless.** Everything works with no window and no audio
+   device. Offline render of the same project gives the same result.
+6. **Beats are the time unit.** All musical positions are `double` quarter-note beats
+   from project start (beat 0). Seconds only appear in audio-file offsets and reports.
+
+## 2. Processes
+
+| Binary | Subsystem | Role |
+|---|---|---|
+| `maxdaw-host.exe` | GUI | Owns the session, audio engine, plugins, RPC server, and the (optional) window. `--headless` starts without a window; `host.showWindow` opens it later on the same host and project. |
+| `maxdaw.exe` | console | Thin client. CLI front-end and `maxdaw mcp` stdio MCP server. Links only `maxdaw_core`. Starts fast. Auto-starts the host when none is running. |
+
+One host = one open project. The host writes a discovery file
+`<data>/instances/<instance>.json` = `{ "pid", "port", "token", "version", "startedAt" }`
+(`<instance>` defaults to `default`; override with `--instance` / `MAXDAW_INSTANCE`).
+`startedAt` is the creation time of process `pid`, so a pid the OS has since given to
+another program is recognised as stale. The file is deleted on clean exit; clients treat
+a dead process as "not running", and a file nothing answers for is removed by the client
+that finds out (only if it still names that pid and token) so the next start is not blocked.
+One host per instance is enforced by a named inter-process lock; a host that loses the
+race exits with code 3 and its client waits for the winner's file.
+
+`<data>` is the per-user data root `<home>/.maxdaw` (`%USERPROFILE%\.maxdaw` on Windows):
+`instances/`, `plugin-cache.json`, `instruments/`. It is deliberately not under
+`%APPDATA%`, which Windows redirects per packaged (MSIX) app, so an agent running inside
+such an app and a host started from a normal shell would never find each other.
+`MAXDAW_DATA_DIR` replaces the data root (tests use it to stay away from the user's hosts
+and data); a host and its clients must use the same one.
+
+The CLI starts the host detached with the data root as its working directory: the host
+outlives the client and must not sit in (and on Windows lock) the caller's directory.
+Consequently **paths sent to the host must be absolute** (see `schema::path` in section 5).
+
+### RPC
+
+Newline-delimited JSON-RPC 2.0 over TCP on `127.0.0.1:<port>` (ephemeral port).
+First message from the client must be `{"jsonrpc":"2.0","id":0,"method":"auth","params":{"token":"..."}}`.
+Then `method` = command name, `params` = object. Errors use
+`{"code": <int>, "message": "...", "data": {"code": "E_NOT_FOUND", "hint": "..."}}`.
+A special method `batch` takes `{"commands":[{"cmd","params"}...], "atomic":true}` and
+runs them as one undo step, returning an array of results; with `atomic` any failure
+rolls back all of them. (`batch` is registered as an ordinary command, so every
+front-end gets it; with `atomic:false` a failed entry is `{"error":{...}}` in the array.)
+A request without `id` is a notification: executed, no response.
+
+## 3. Source layout
+
+```
+CMakeLists.txt            top-level; fetches JUCE + nlohmann_json + Catch2 into .deps/
+cmake/                    MaxDawDependencies.cmake (pinned versions), MaxDawTargets.cmake (helpers)
+scripts/build.ps1         configure+build with VS2022 toolchain (see AGENTS.md)
+scripts/test.ps1          run the tests through CTest
+scripts/gen-docs.ps1      regenerate docs/COMMANDS.md from the built host
+src/core/                 lib maxdaw_core   (juce_core, juce_audio_basics, juce_events, nlohmann_json)
+  util/                   text, file and app-data-path helpers
+  model/                  Project structs, JSON (de)serialisation, validation
+  notation/               compact note notation parser/printer
+  session/                Session: project + undo + change broadcast + load/save
+  commands/               CommandRegistry + all model-only commands (<Family>Commands.cpp)
+    services/             one header per engine-facing interface (PluginService.h, ...)
+  midi/                   Standard MIDI File import/export
+  rpc/                    protocol, RpcServer, RpcClient, instance discovery
+src/engine/               lib maxdaw_engine (juce_audio_processors, _devices, _formats, _utils, _dsp)
+  Engine.h, EngineModules.h   the frame: owns one object per module, built by its factory
+  plugins/                PluginHost: scan, cache, instantiate, state, params, editors  (PluginModule.cpp)
+  graph/                  PlaybackGraph: immutable compiled snapshot of the project
+  devices/                built-in instruments and effects (no third-party needed)
+  io/                     AudioDeviceIO, MidiInputHub, Recorder  (DeviceModule.cpp, TransportModule.cpp)
+  render/                 offline renderer + analysis (levels, LUFS, spectrogram)  (RenderModule.cpp)
+  commands/               engine commands (<Family>Commands.cpp: plugin.*, transport.*, render, device.*, ...)
+src/ui/                   lib maxdaw_ui     (juce_gui_basics, juce_gui_extra)
+src/host/                 exe maxdaw-host
+src/cli/                  exe maxdaw (CLI + MCP)
+tests/                    Catch2 tests: tests/core, tests/engine, tests/e2e
+docs/                     ARCHITECTURE.md, COMMANDS.md (generated), guides
+AGENTS.md                 how to build, test and extend MaxDaw (start here)
+```
+
+Each module directory has its own `CMakeLists.txt` that globs its sources with
+`CONFIGURE_DEPENDS`, so adding a file never requires a CMake edit.
+
+**No central lists.** Parallel contributors must not have to edit the same file to plug
+something in:
+
+* Command families register by file name. `src/core/commands/<Family>Commands.cpp` defines
+  `void register<Family>Commands(CommandRegistry&)`; `src/engine/commands/<Family>Commands.cpp`
+  defines `void register<Family>Commands(CommandRegistry&, Engine&)`. CMake
+  (`maxdaw_generate_command_list`) globs those files and generates the function that
+  declares and calls each one (`registerCoreCommands`, and the one behind
+  `Engine::registerCommands`). Static self-registration is not used: these are static
+  libraries, and the linker drops objects nothing refers to.
+* Each engine module is created by its own factory, defined in the module's directory and
+  declared in `engine/EngineModules.h`: `createPluginModule` (`plugins/PluginModule.cpp`),
+  `createDeviceModule` (`io/DeviceModule.cpp`), `createTransportModule`
+  (`io/TransportModule.cpp`), `createRenderModule` (`render/RenderModule.cpp`). A factory
+  that returns `nullptr` means "not built into this host" (`engine.status` reports it).
+  `Engine.h/.cpp` never need editing.
+* Each engine-facing interface has its own header under `core/commands/services/`.
+
+Dependency direction (never the reverse): `core <- engine <- ui <- host`, `core <- cli`.
+Headers are included from the `src` root: `#include "core/model/Project.h"`.
+
+JUCE modules are compiled once per build directory into two static libraries:
+`maxdaw_juce_base` (juce_core, juce_audio_basics, juce_events — linked by `maxdaw.exe`
+and the core tests) and `maxdaw_juce_full` (those plus all audio and GUI modules —
+linked through `maxdaw_engine`). An executable links exactly one of them; `maxdaw_core`
+itself only uses the base modules' headers.
+
+## 4. Threading
+
+* **Main (message) thread**: owns the `Session`. Every command runs here unless its
+  spec says `thread = Worker`. The RPC server reads on its own threads and marshals.
+* **Worker commands** (`render`, `plugin.scan`, `analyze`): over RPC they run on the
+  connection's thread so the UI stays live. Rules, enforced where possible:
+  * they read the model only through `Session::snapshotOnMainThread()` (a consistent copy);
+  * they can never be `mutates` (`CommandRegistry::add` throws). To change the project, a
+    worker finishes its slow part and then runs a separate Main command:
+    `session.callOnMainThread([&] { result = registry.run(context, "clip.addAudio", params); });`
+  * they cannot run inside `batch` (`E_STATE`): a batch is one transaction on the main thread;
+  * called through `CommandRegistry::run` directly they run on the caller's thread, so the
+    GUI starts them from a background thread, never from a mouse handler.
+* **Audio thread**: reads only a `PlaybackGraph` snapshot, swapped in atomically by
+  the main thread after each edit. It never locks, allocates or touches the model.
+  Plugin instances outlive snapshots; they are owned by `PluginHost`.
+
+## 5. Core contracts (namespace `maxdaw`)
+
+```cpp
+using json = nlohmann::json;
+
+struct CommandError : std::runtime_error {      // thrown by handlers
+  std::string code;   // "E_NOT_FOUND", "E_INVALID", "E_STATE", "E_IO", "E_PLUGIN", "E_UNSUPPORTED",
+                      // plus "E_INTERNAL" (bug), and client-side "E_USAGE", "E_CONNECTION", "E_UNAUTHORIZED"
+  std::string hint;   // one actionable sentence, may be empty
+};
+
+enum class CommandThread { Main, Worker };
+
+struct CommandSpec {
+  std::string name;        // "track.add" — lowerCamel segments separated by dots
+  std::string summary;     // one line, <= 80 chars, shown in listings
+  std::string details;     // optional longer help
+  json params;             // JSON Schema (type: object) — also drives CLI flags + MCP
+  bool mutates = false;    // changes the project (creates an undo step)
+  CommandThread thread = CommandThread::Main;
+  bool allowInBatch = true;  // false: project.new/open/save/undo/redo, host.quit, batch
+  std::vector<std::string> examples;  // CLI lines
+};
+
+class CommandContext;      // gives access to Session and (when present) engine services
+using CommandFn = std::function<json(CommandContext&, const json& params)>;
+
+class CommandRegistry {
+ public:
+  void add(CommandSpec, CommandFn);
+  const CommandSpec* find(std::string_view) const;
+  std::vector<const CommandSpec*> list(std::string_view prefix = {}) const;
+  json run(CommandContext&, std::string_view name, const json& params) const;  // validates params against schema
+  json runBatch(CommandContext&, const json& commands, bool atomic) const;
+};
+```
+
+`CommandRegistry::run` validates `params` against the schema (required keys, types,
+enums, unknown keys rejected with a "did you mean" hint) before calling the handler,
+wraps a mutating command in one `Session` transaction, and converts exceptions to
+`CommandError`. `CommandRegistry::add` throws `std::logic_error` (at startup, and in the
+tests) for a malformed spec, a duplicate name, a spec that is both `Worker` and `mutates`,
+and a top-level param with a reserved name (below).
+
+Schema rules every command follows (`core/commands/Schema.h`):
+
+* **Paths**: a param that names a file or directory is declared with `schema::path(...)`
+  (`"type": "string", "format": "path"`). The CLI and the MCP server make a relative value
+  absolute against *their* working directory before sending (`schema::absolutizePaths`);
+  the host rejects a relative one with `E_INVALID`.
+* **Reserved param names**: `json`, `pretty`, `text`, `instance`, `timeout`, `help`,
+  `autostart`, `noAutostart` (the CLI consumes those flags anywhere on the line) and
+  `gesture` (next point). `schema::kReservedParamNames` is the list.
+* **`gesture`**: every command accepts the extra string param `gesture`. Consecutive
+  outermost calls with the same key share ONE undo step: a fader, clip or note drag that
+  issues `track.set` per mouse move passes one fresh key for the whole drag and is undone
+  with a single Ctrl+Z. Listeners are still notified on every call. A step with another
+  key or none, and any undo/redo, ends the run. It is removed before validation.
+
+`runBatch` checks every entry before running anything: unknown commands (`E_NOT_FOUND`),
+Worker commands and `allowInBatch = false` commands (`E_STATE`). An atomic batch keeps no
+savepoint per command (the transaction's own snapshot gives all-or-nothing); a non-atomic
+one keeps one per command so a failure undoes only itself.
+
+```cpp
+class Session {
+ public:
+  const Project& project() const;
+  // All mutation goes through a transaction; nested calls join the outer one.
+  void transact(std::string_view label, const std::function<void(Project&)>&);
+  bool undo(); bool redo();
+  class MergeScope;        // gesture coalescing: same key as the top undo step = same step
+  class NoSavepointScope;  // nested transactions without savepoints (atomic batch)
+  // load/save/reloadFromDisk, isDirty, project directory
+  std::shared_ptr<const Project> snapshotOnMainThread() const;  // for Worker commands
+  struct Listener { virtual void projectChanged(const ChangeSet&, const Project& before) = 0; };
+  void addListener(Listener*); void removeListener(Listener*);
+};
+```
+
+`ChangeSet` says what changed coarsely (`reset`, `structure`, `tracks{ids}`, `clips{ids}`,
+`slots{ids}`, `tempo`, `settings`, `transport`, `transportOnly()`) so the engine can
+recompile and the UI can repaint only what is needed. `slots` lists plugin slots that were
+added, removed, moved to another owner or changed, which is what `PluginHost` needs to
+create and destroy instances; listeners also get the project as it was (`before`). It is
+computed by diffing the project before and after a transaction; commands never fill it
+in. A transaction that leaves the project invalid (`validateProject`) is rolled back.
+Inside a `mutates` command the handler edits through `CommandContext::edit()`. Undo is
+snapshot-based (copy of `Project` per step, capped).
+
+Session guarantees:
+
+* **Listeners must not throw.** They run after the edit is committed; an exception is
+  caught and logged, the other listeners are still told and the command still succeeds.
+  Engine failures are reported through engine state or the command's result.
+* **Ids are never reused.** `Project::nextId` only grows within a session: a rollback,
+  undo, redo or reload restores the model but keeps the highest counter seen, so a stale
+  id gets `E_NOT_FOUND` instead of silently naming a different object.
+* **`dirty` means "differs from disk".** It is tied to the history position: undoing back
+  to the saved state clears it, and `project.reload` leaves the project clean.
+
+Engine services are reached through an abstract interface declared in **core**
+(`core/commands/Services.h`) and implemented in **engine**, so core never includes
+engine headers:
+
+```cpp
+struct EngineServices {            // nullptr in pure-core tests
+  virtual ~EngineServices() = default;
+  virtual PluginService* plugins() = 0;      // each may return nullptr when that
+  virtual TransportService* transport() = 0; // part of the engine is unavailable
+  virtual RenderService* renderer() = 0;
+  virtual DeviceService* devices() = 0;
+};
+```
+
+`TransportService` is what the transport bar and the mixer use without engine headers:
+`play() / record() / stop()`, `isPlaying() / isRecording()`, `positionBeats()` (polled for
+the playhead), a `Listener { transportChanged() }` for state changes and jumps, and
+`meterLevels()` for polled peak/RMS meters. Loop on/off, the loop region and the tempo are
+project state changed through commands; the transport has no setters for them.
+
+## 6. Project model
+
+A project is a directory:
+
+```
+MySong/
+  project.json
+  plugin-state/<slotId>.bin     opaque plugin state, referenced from project.json
+  audio/                        imported / recorded audio
+  renders/                      default render output
+```
+
+`project.json` (version 1). The writer pretty-prints objects but keeps arrays of
+numbers on one line, so each note is one diffable line.
+
+```jsonc
+{
+  "format": "maxdaw-project", "version": 1,
+  "name": "My Song",
+  "sampleRate": 48000,
+  "key": "D minor",                         // free-text hint for agents, optional
+  "tempo":   [{"beat": 0, "bpm": 120}],
+  "timeSig": [{"beat": 0, "num": 4, "den": 4}],
+  "loop": {"start": 0, "end": 16, "enabled": false},
+  "markers": [{"id": "m1", "beat": 0, "name": "Intro", "length": 16}],
+  "master": {"volumeDb": 0, "fx": []},
+  "tracks": [{
+    "id": "t1", "name": "Piano", "color": "#4F9DDE",
+    "volumeDb": 0, "pan": 0, "mute": false, "solo": false, "arm": false,
+    "output": "master",                     // "master" or another track id (bus)
+    "sends": [{"id": "s1", "to": "t5", "gainDb": -6, "pre": false}],
+    "instrument": {"id": "p1", "plugin": "builtin:synth", "bypass": false,
+                   "state": "plugin-state/p1.bin", "preset": "Warm Pad"},
+    "fx": [{"id": "p2", "plugin": "vst3:Solid EQ", "bypass": false, "state": "plugin-state/p2.bin"}],
+    "automation": [{"id": "a1", "target": "volume", "points": [[0, -6], [16, 0]]}],
+    "clips": [{
+      "id": "c1", "type": "midi", "name": "Verse", "start": 0, "length": 16,
+      "notes": [[0, 1, 60, 96], [1, 1, 64, 90]],      // [startBeat(in clip), durBeats, pitch, velocity]
+      "cc":    [[0, 64, 127]],                        // [beat, controller, value]
+      "bend":  [[0, 0]]                               // [beat, -8192..8191]
+    }, {
+      "id": "c2", "type": "audio", "name": "Vox", "start": 16, "length": 8,
+      "file": "audio/vox.wav", "offsetSec": 0, "gainDb": 0, "fadeIn": 0, "fadeOut": 0
+    }]
+  }],
+  "nextId": 12                              // single counter shared by all id prefixes
+}
+```
+
+Rules: ids are `<prefix><n>` with prefixes `t` track, `c` clip, `p` plugin slot,
+`s` send, `a` automation lane, `m` marker; ids are never reused (the counter never goes
+back, not even on undo or a failed command, so gaps are normal). Any track can hold
+MIDI and audio clips and can act as a bus (`output` routing must be acyclic). Unknown
+JSON keys are preserved on load/save round-trips where practical and never fatal.
+Plugin ids are `builtin:<name>`, `vst3:<name>` or `vst2:<name>`; `<name>` is the scan
+name, disambiguated with `#<uid>` only when two plugins share a name.
+
+## 7. Note notation (agent I/O format, not the storage format)
+
+Whitespace-separated tokens, read left to right with a cursor that starts at 0:
+
+| Token | Meaning |
+|---|---|
+| `C4` `F#3` `Bb2` `60` | note (name or MIDI number; C4 = 60) at the cursor, then advance by its duration |
+| `:q` suffix | duration: `w h q e s t` = 4, 2, 1, 0.5, 0.25, 0.125 beats; `.` dotted; `3` suffix triplet (`e3`); or a number of beats (`:1.5`). Sticky: omitted = previous. |
+| `!96` / `!mf` suffix | velocity 1-127 or `ppp pp p mp mf f ff fff`. Sticky. |
+| `[C4 E4 G4]:h` | chord: all notes at the cursor, advance once |
+| `r:q` | rest |
+| `@8` | move cursor to beat 8 (relative to clip start); `@+2` / `@-1` relative |
+| `|` | advance cursor to the next bar line (no-op if already on one) |
+| `kick snare hh ohh crash ride tomh tomm toml clap rim` | GM drum names |
+| `~` after a note | do not advance (lets you layer voices) |
+
+Example: `C4:q!mf E4 G4 [C4 E4 G4]:h | r:q kick:e hh hh snare`
+
+The printer emits the same language, so `clip.show` output can be edited and fed back
+to `clip.write`.
+
+## 8. Engine
+
+* `PluginHost` scans VST3 (and VST2 where the build enables it) into a cache at
+  `<data>/plugin-cache.json`, out-of-process-safe (a crashing plugin is
+  blacklisted, not fatal). It instantiates plugins, owns instances keyed by slot id,
+  saves/restores opaque state, exposes parameters, and opens native editor windows.
+* `PlaybackGraph` is compiled from the `Project`: per track, MIDI events merged from
+  clips (pre-sorted, tempo-mapped to samples), audio clip readers, instrument, FX
+  chain, gain/pan, automation, sends; tracks ordered topologically by routing.
+* One `process(block)` function serves both realtime playback and offline render.
+* Built-in devices (`builtin:synth`, `builtin:drums`, `builtin:gain`, `builtin:eq`,
+  `builtin:compressor`, `builtin:reverb`, `builtin:delay`) exist so sketches and tests
+  need no third-party plugin and are deterministic.
+* **Instrument presets**: sample players such as Kontakt cannot be told "load this
+  library" through the plugin API; the loaded instrument lives in the plugin state.
+  MaxDaw therefore keeps an instrument library at `<data>/instruments/` —
+  each entry is `{name, plugin, state file, tags, range, articulations/keyswitches,
+  notes}`. A human (or an agent via the editor window) loads the sound once and runs
+  `instrument.save`; from then on any agent can `instrument.list` and assign it by name.
+* Live MIDI input (e.g. the MPK mini Plus) is routed to armed tracks for monitoring
+  and recording; `transport.record` writes a new MIDI clip when stopped.
+
+## 9. Front-ends
+
+### CLI (`maxdaw`)
+
+```
+maxdaw <command> [--key value ...] [--json '{...}']    run one command
+maxdaw batch [--file cmds.jsonl] [--no-atomic]         many commands, one undo step (stdin by default)
+maxdaw help [prefix|command]                           terse listing / full help with schema + examples
+maxdaw mcp                                             stdio MCP server
+maxdaw host start [--gui] [--project dir]              start the host; on a running host --gui opens its window
+maxdaw host stop [--save|--discard]                    a modified project needs one of the two
+maxdaw host status
+```
+
+Flags are derived from the JSON schema (`--volumeDb -6`, booleans as `--mute` /
+`--no-mute`, arrays/objects as JSON). Relative `format: path` values are resolved against
+the CLI's working directory. stdout is the JSON result only (compact; `--pretty` to
+indent; `--text` for commands that have a human rendering). Errors go to stderr as
+`{"error":{"code","message","hint"}}` with exit code 1 (2 = usage, 3 = host unreachable).
+The client's own flags (`--json --pretty --text --instance --timeout --help
+--no-autostart`) are taken wherever they appear, which is why no command may declare a
+param with one of those names.
+
+A human and an agent share one host: the agent's commands auto-start it headless, and
+`maxdaw host start --gui` (or `host.showWindow`) opens the window on that same host.
+Closing that window only hides it; a host started with a window quits when it is closed.
+`host.quit` refuses to drop unsaved changes without `save` or `discard`.
+
+### MCP (`maxdaw mcp`)
+
+To keep an agent's context small the server exposes a handful of tools by default:
+
+| Tool | Purpose |
+|---|---|
+| `maxdaw_help` | search/list commands; full schema + examples for one command |
+| `maxdaw_run` | run one command or a batch (atomic, one undo step) |
+| `maxdaw_overview` | compact text outline of the project (tracks, clips, instruments, tempo) |
+| `maxdaw_write_notes` | write notation into a clip (create/replace/merge) |
+| `maxdaw_render` | render + measurements; optional spectrogram image |
+
+`maxdaw_write_notes` forwards its arguments unchanged to the `clip.write` command and
+`maxdaw_render` to `render`; when `render` returns `"spectrogram": "<png path>"` the image
+is attached to the tool result. `MAXDAW_MCP_TOOLS=all` additionally exposes every command
+as its own tool (`track_add`, ...; this needs the host at `tools/list`). Tool results are
+the same JSON the CLI prints, as one text content item; a failed command is a result with
+`isError: true` and `{"error":{"code","message","hint"}}`. Protocol: newline-delimited
+JSON-RPC 2.0 on stdin/stdout (`initialize`, `ping`, `tools/list`, `tools/call`). The host
+is contacted, and started if needed, on the first tool call, not when the server starts;
+the server reconnects when the host was restarted in between. Relative paths in arguments
+are resolved against the MCP server's working directory.
+
+### GUI
+
+JUCE components in `src/ui`: transport bar, track headers, arrange timeline, piano
+roll, mixer, plugin browser, device settings. The UI listens to `Session` changes and
+repaints; every edit gesture calls a command through the registry (so it is undoable,
+logged and reproducible). The UI holds no project state of its own.
+
+## 10. Testing
+
+* `tests/core` — model round-trip, notation, every model command, undo, RPC.
+* `tests/engine` — sample-accurate render with built-in devices, routing, automation.
+* `tests/e2e` — start a headless host, drive it through `maxdaw.exe` and through MCP.
+* Tests never require third-party plugins or an audio device. Checks against the real
+  plugins on a machine are run with `maxdaw selftest plugins`.
+
+`docs/COMMANDS.md` is generated from the registry of the built host
+(`maxdaw help --markdown --text`, wrapped by `scripts/gen-docs.ps1`); the e2e test
+"docs/COMMANDS.md is up to date" fails when it is stale.

@@ -1,0 +1,741 @@
+// End-to-end: the real maxdaw.exe driving a real headless maxdaw-host.exe.
+//
+// Every test case gets its own instance name and its own MAXDAW_DATA_DIR, so the
+// tests never touch the user's hosts or data and can run in parallel. The host is
+// always stopped (and killed if it will not stop) when a test case ends, pass or fail.
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <memory>
+#include <sstream>
+#include <thread>
+
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
+#include <juce_core/juce_core.h>
+
+#include "core/Json.h"
+#include "core/commands/CommandError.h"
+#include "core/rpc/InstanceDiscovery.h"
+#include "core/util/Files.h"
+
+#if defined(_WIN32)
+#include <windows.h>
+#else
+#include <signal.h>
+#endif
+
+using namespace maxdaw;
+using Catch::Matchers::ContainsSubstring;
+
+namespace {
+
+#if defined(_WIN32)
+constexpr const char* kExeSuffix = ".exe";
+#else
+constexpr const char* kExeSuffix = "";
+#endif
+
+struct CliResult {
+  int exitCode = -1;
+  std::string output;  // stdout, or stdout+stderr when requested
+  json parsed() const { return json::parse(output); }
+};
+
+void setEnvironment(const std::string& name, const std::string& value) {
+#if defined(_WIN32)
+  _putenv_s(name.c_str(), value.c_str());
+#else
+  setenv(name.c_str(), value.c_str(), 1);
+#endif
+}
+
+void killProcess(long long pid) {
+#if defined(_WIN32)
+  if (const HANDLE process = OpenProcess(PROCESS_TERMINATE, FALSE, static_cast<DWORD>(pid))) {
+    TerminateProcess(process, 1);
+    CloseHandle(process);
+  }
+#else
+  kill(static_cast<pid_t>(pid), SIGKILL);
+#endif
+}
+
+// Quotes an argument so the C runtime's argv parser gives it back unchanged.
+std::string quoteArgument(const std::string& arg) {
+  std::string out = "\"";
+  std::size_t backslashes = 0;
+  for (const char c : arg) {
+    if (c == '\\') {
+      ++backslashes;
+      continue;
+    }
+    out.append(c == '"' ? backslashes * 2 + 1 : backslashes, '\\');
+    backslashes = 0;
+    out += c;
+  }
+  out.append(backslashes * 2, '\\');
+  return out + "\"";
+}
+
+// One isolated MaxDaw world: private data dir, unique instance, guaranteed cleanup.
+class Sandbox {
+ public:
+  Sandbox() {
+    static std::atomic<int> counter{0};
+    const std::string unique = std::to_string(currentProcessId()) + "-" + std::to_string(counter++);
+    instance_ = "e2e-" + unique;
+    root_ = std::filesystem::temp_directory_path() / ("maxdaw-e2e-" + unique);
+    std::filesystem::create_directories(root_);
+    // Inherited by maxdaw.exe and, through it, by the host it starts.
+    setEnvironment("MAXDAW_DATA_DIR", files::toUtf8(root_ / "data"));
+    setEnvironment("MAXDAW_INSTANCE", "");
+  }
+
+  ~Sandbox() {
+    // Polite first; then make sure, whatever state the test left behind.
+    const auto before = readInstanceFile(instance_, instancesDir());
+    if (before) {
+      run({"host", "stop", "--discard"});
+      const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+      while (isProcessAlive(before->pid) && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+      if (isProcessAlive(before->pid)) killProcess(before->pid);
+    }
+    std::error_code ec;
+    std::filesystem::remove_all(root_, ec);
+  }
+
+  // "maxdaw.exe" --instance <ours> <args...>, quoted by us: juce::ChildProcess does
+  // not escape quotes inside arguments, which would mangle --json values.
+  std::string commandLine(const std::vector<std::string>& args) const {
+    std::string line = quoteArgument(std::string(MAXDAW_BIN_DIR) + "/maxdaw" + kExeSuffix);
+    line += " --instance " + quoteArgument(instance_);
+    for (const auto& arg : args) line += " " + quoteArgument(arg);
+    return line;
+  }
+
+  // Runs maxdaw.exe --instance <ours> <args...> and waits for it.
+  CliResult run(const std::vector<std::string>& args, bool captureStderr = false) const {
+    return runLine(commandLine(args), captureStderr);
+  }
+
+  // Same, with the content of `inputFile` as its standard input (for `maxdaw mcp`).
+  CliResult runWithInput(const std::vector<std::string>& args, const std::filesystem::path& inputFile) const {
+    const std::string redirected = commandLine(args) + " < " + quoteArgument(files::toUtf8(inputFile));
+#if defined(_WIN32)
+    // /s: cmd strips the outer pair of quotes and takes the rest literally.
+    return runLine("cmd.exe /d /s /c \"" + redirected + "\"", false);
+#else
+    return runLine("/bin/sh -c " + quoteArgument(redirected), false);
+#endif
+  }
+
+  // Starts the CLI without waiting, to run several at the same moment.
+  std::unique_ptr<juce::ChildProcess> launch(const std::vector<std::string>& args) const {
+    auto process = std::make_unique<juce::ChildProcess>();
+    process->start(juce::String::fromUTF8(commandLine(args).c_str()), juce::ChildProcess::wantStdOut);
+    return process;
+  }
+
+  const std::string& instance() const { return instance_; }
+  const std::filesystem::path& root() const { return root_; }
+  std::filesystem::path instancesDir() const { return root_ / "data" / "instances"; }
+
+ private:
+  static CliResult runLine(const std::string& line, bool captureStderr) {
+    const juce::String command = juce::String::fromUTF8(line.c_str());
+
+    juce::ChildProcess process;
+    const int streams = captureStderr ? (juce::ChildProcess::wantStdOut | juce::ChildProcess::wantStdErr)
+                                      : juce::ChildProcess::wantStdOut;
+    CliResult result;
+    if (!process.start(command, streams)) return result;
+    // Returns at end-of-file on the pipe: this also proves the detached host does
+    // not hold the CLI's stdout open (the call would hang until the host exits).
+    result.output = process.readAllProcessOutput().toStdString();
+    process.waitForProcessToFinish(30000);
+    result.exitCode = static_cast<int>(process.getExitCode());
+    return result;
+  }
+
+  std::string instance_;
+  std::filesystem::path root_;
+};
+
+}  // namespace
+
+TEST_CASE("CLI drives a headless host end to end", "[e2e]") {
+  Sandbox sandbox;
+
+  // --- host start ----------------------------------------------------------
+  CliResult result = sandbox.run({"host", "status"});
+  REQUIRE(result.exitCode == 0);
+  CHECK(result.parsed() == json{{"instance", sandbox.instance()}, {"running", false}});
+
+  result = sandbox.run({"host", "start"});
+  INFO(result.output);
+  REQUIRE(result.exitCode == 0);
+  const json started = result.parsed();
+  CHECK(started["started"] == true);
+  CHECK(started["headless"] == true);
+  const long long hostPid = started["pid"].get<long long>();
+  REQUIRE(isProcessAlive(hostPid));
+  REQUIRE(std::filesystem::is_regular_file(sandbox.instancesDir() / (sandbox.instance() + ".json")));
+
+  result = sandbox.run({"host", "start"});
+  CHECK(result.exitCode == 0);
+  CHECK(result.parsed()["started"] == false);
+  CHECK(result.parsed()["pid"] == hostPid);
+
+  // --- commands --------------------------------------------------------------
+  result = sandbox.run({"project.new", "--name", "Demo"});
+  CHECK(result.exitCode == 0);
+  CHECK(result.output == "{\"name\":\"Demo\"}\n");
+
+  result = sandbox.run({"track.add", "--name", "Piano"});
+  CHECK(result.exitCode == 0);
+  CHECK(result.parsed() == json{{"id", "t1"}, {"index", 0}, {"name", "Piano"}});
+
+  result = sandbox.run({"track.add", "--name", "Baixo elétrico", "--volumeDb", "-6", "--mute"});
+  CHECK(result.exitCode == 0);
+  CHECK(result.parsed()["name"] == "Baixo elétrico");
+
+  result = sandbox.run({"track.set", "--id", "t2", "--no-mute", "--pan=0.25"});
+  CHECK(result.parsed() == json{{"id", "t2"}, {"mute", false}, {"pan", 0.25}});
+
+  result = sandbox.run({"track.set", "--json", R"({"id":"t1","volumeDb":-3})", "--pretty"});
+  CHECK(result.output == "{\n  \"id\": \"t1\",\n  \"volumeDb\": -3.0\n}\n");
+
+  result = sandbox.run({"project.overview"});
+  CHECK(result.exitCode == 0);
+  CHECK_THAT(result.parsed()["text"].get<std::string>(), ContainsSubstring("t1 \"Piano\" [no instrument] vol -3 pan 0 -> master"));
+
+  result = sandbox.run({"project.overview", "--text"});
+  CHECK(result.exitCode == 0);
+  CHECK_THAT(result.output, ContainsSubstring("\"Demo\" | 120 bpm | 4/4"));
+  CHECK_THAT(result.output, ContainsSubstring("\nt1 \"Piano\" [no instrument] vol -3 pan 0 -> master\n"));
+  CHECK_THAT(result.output, ContainsSubstring("\nt2 \"Baixo elétrico\" [no instrument] vol -6 pan 0.25 -> master\n"));
+
+  // --- help ----------------------------------------------------------------------
+  result = sandbox.run({"help", "track"});
+  CHECK(result.exitCode == 0);
+  CHECK(result.parsed()["commands"].contains("track.add"));
+  result = sandbox.run({"help", "track.add"});
+  CHECK(result.parsed()["params"]["properties"].contains("volumeDb"));
+  CHECK(sandbox.run({"track.add", "--help"}).parsed()["name"] == "track.add");
+  result = sandbox.run({"help"});
+  CHECK(result.parsed()["groups"]["host"] == json::array({"hideWindow", "quit", "showWindow", "status"}));
+
+  // --- errors: JSON on stderr, meaningful exit codes --------------------------------
+  result = sandbox.run({"track.set", "--id", "t9", "--mute"}, /*captureStderr=*/true);
+  CHECK(result.exitCode == 1);
+  json error = result.parsed()["error"];
+  CHECK(error["code"] == "E_NOT_FOUND");
+  // Just the list: every short id is one edit away from every other, so a
+  // "did you mean" would only repeat part of it.
+  CHECK(error["hint"] == "Valid track ids: t1, t2.");
+
+  result = sandbox.run({"track.set", "--id", "t1", "--volme", "3"}, true);
+  CHECK(result.exitCode == 1);
+  CHECK_THAT(result.parsed()["error"]["hint"].get<std::string>(), ContainsSubstring("Did you mean 'volumeDb'?"));
+
+  result = sandbox.run({"trak.add"}, true);
+  CHECK(result.exitCode == 1);
+  CHECK_THAT(result.parsed()["error"]["hint"].get<std::string>(), ContainsSubstring("Did you mean 'track.add'?"));
+
+  result = sandbox.run({"track.set", "--id", "t1", "--volumeDb", "loud"}, true);
+  CHECK(result.exitCode == 2);
+  CHECK(result.parsed()["error"]["code"] == "E_USAGE");
+  CHECK(sandbox.run({"track.add", "Piano"}, true).exitCode == 2);
+  CHECK(sandbox.run({}, true).exitCode == 2);
+  CHECK(sandbox.run({"host", "restart"}, true).exitCode == 2);
+
+  // Errors leave stdout empty.
+  result = sandbox.run({"track.remove", "--id", "t9"});
+  CHECK(result.exitCode == 1);
+  CHECK(result.output.empty());
+
+  // --- batch ---------------------------------------------------------------------
+  const auto batchFile = sandbox.root() / "cmds.jsonl";
+  {
+    std::ofstream out(batchFile, std::ios::binary);
+    out << "# comments and blank lines are skipped\n\n"
+        << "track.add --name \"Lead Synth\" --pan -0.3\n"
+        << R"({"cmd":"track.add","params":{"name":"Pad"}})" << "\n"
+        << "track.set --id t1 --solo\n";
+  }
+  result = sandbox.run({"batch", "--file", files::toUtf8(batchFile)});
+  INFO(result.output);
+  CHECK(result.exitCode == 0);
+  json results = result.parsed();
+  REQUIRE(results.size() == 3);
+  CHECK(results[0]["name"] == "Lead Synth");
+  CHECK(results[1]["id"] == "t4");
+  CHECK(results[2] == json{{"id", "t1"}, {"solo", true}});
+
+  // One undo step for the whole batch.
+  result = sandbox.run({"project.undo"});
+  CHECK(result.parsed()["undone"] == json::array({"batch: track.add +2"}));
+  CHECK(sandbox.run({"track.list"}).parsed()["tracks"].size() == 2);
+
+  // Atomic: the failing last line cancels the first.
+  {
+    std::ofstream out(batchFile, std::ios::binary);
+    out << "track.add --name Ghost\ntrack.remove --id t77\n";
+  }
+  result = sandbox.run({"batch", "--file", files::toUtf8(batchFile)}, true);
+  CHECK(result.exitCode == 1);
+  CHECK_THAT(result.parsed()["error"]["message"].get<std::string>(), ContainsSubstring("batch command #2 failed"));
+  CHECK(sandbox.run({"track.list"}).parsed()["tracks"].size() == 2);
+
+  result = sandbox.run({"batch", "--file", files::toUtf8(batchFile), "--no-atomic"});
+  CHECK(result.exitCode == 1);  // something failed...
+  results = result.parsed();    // ...but stdout still carries every result
+  CHECK(results[0]["name"] == "Ghost");
+  CHECK(results[1]["error"]["code"] == "E_NOT_FOUND");
+  CHECK(sandbox.run({"track.list"}).parsed()["tracks"].size() == 3);
+
+  // --- save, then stop --------------------------------------------------------------
+  const std::string projectDir = files::toUtf8(sandbox.root() / "Demo Song");
+  result = sandbox.run({"project.save", "--dir", projectDir});
+  CHECK(result.exitCode == 0);
+  CHECK(std::filesystem::is_regular_file(sandbox.root() / "Demo Song" / "project.json"));
+
+  result = sandbox.run({"host", "status"});
+  json status = result.parsed();
+  CHECK(status["running"] == true);
+  CHECK(status["pid"] == hostPid);
+  CHECK(status["headless"] == true);
+  CHECK(status["project"]["name"] == "Demo");
+  CHECK(status["project"]["dirty"] == false);
+
+  result = sandbox.run({"host", "stop"});
+  INFO(result.output);
+  CHECK(result.exitCode == 0);
+  CHECK(result.parsed()["stopped"] == true);
+  CHECK_FALSE(isProcessAlive(hostPid));
+  // A clean exit removes the discovery file.
+  CHECK_FALSE(std::filesystem::exists(sandbox.instancesDir() / (sandbox.instance() + ".json")));
+
+  CHECK(sandbox.run({"host", "stop"}).parsed()["stopped"] == false);
+  result = sandbox.run({"--no-autostart", "project.info"}, true);
+  CHECK(result.exitCode == 3);
+  CHECK(result.parsed()["error"]["code"] == "E_CONNECTION");
+}
+
+TEST_CASE("CLI starts a host on demand and can open a project at startup", "[e2e]") {
+  Sandbox sandbox;
+
+  // No `host start`: the first command brings up a headless host by itself.
+  CliResult result = sandbox.run({"project.new", "--name", "Auto", "--dir", files::toUtf8(sandbox.root() / "auto")});
+  INFO(result.output);
+  REQUIRE(result.exitCode == 0);
+  CHECK(result.parsed()["name"] == "Auto");
+  CHECK(sandbox.run({"track.add", "--name", "Keys"}).parsed()["id"] == "t1");
+  CHECK(sandbox.run({"project.save"}).exitCode == 0);
+
+  const json status = sandbox.run({"host", "status"}).parsed();
+  REQUIRE(status["running"] == true);
+  const long long firstPid = status["pid"].get<long long>();
+  CHECK(sandbox.run({"host", "stop"}).parsed()["stopped"] == true);
+  CHECK_FALSE(isProcessAlive(firstPid));
+
+  // Start again with --project: the saved project is back.
+  result = sandbox.run({"host", "start", "--project", files::toUtf8(sandbox.root() / "auto")});
+  REQUIRE(result.exitCode == 0);
+  CHECK(result.parsed()["pid"] != firstPid);
+  const json tracks = sandbox.run({"track.list"}).parsed()["tracks"];
+  REQUIRE(tracks.size() == 1);
+  CHECK(tracks[0]["name"] == "Keys");
+  CHECK(sandbox.run({"project.info"}).parsed()["name"] == "Auto");
+  CHECK(sandbox.run({"host", "stop"}).exitCode == 0);
+
+  // A host that cannot start reports why (the project directory does not exist).
+  result = sandbox.run({"host", "start", "--project", files::toUtf8(sandbox.root() / "missing")}, true);
+  CHECK(result.exitCode == 3);
+  CHECK_THAT(result.parsed()["error"]["message"].get<std::string>(), ContainsSubstring("No project at"));
+  CHECK(sandbox.run({"host", "status"}).parsed()["running"] == false);
+}
+
+TEST_CASE("CLI local options need no host", "[e2e]") {
+  Sandbox sandbox;
+  CliResult result = sandbox.run({"--version"});
+  CHECK(result.exitCode == 0);
+  CHECK(result.parsed().contains("version"));
+
+  result = sandbox.run({"--help"});
+  CHECK(result.exitCode == 0);
+  CHECK_THAT(result.output, ContainsSubstring("maxdaw <command>"));
+  CHECK_THAT(result.output, ContainsSubstring("Exit codes"));
+
+  // Neither started a host.
+  CHECK(sandbox.run({"host", "status"}).parsed()["running"] == false);
+}
+
+TEST_CASE("unsaved work is never dropped silently", "[e2e]") {
+  Sandbox sandbox;
+  REQUIRE(sandbox.run({"track.add", "--name", "Idea"}).exitCode == 0);
+
+  // host.quit cannot hide inside a batch...
+  const auto batchFile = sandbox.root() / "quit.jsonl";
+  {
+    std::ofstream out(batchFile, std::ios::binary);
+    out << "track.add --name More\n" << R"({"cmd":"host.quit"})" << "\n";
+  }
+  CliResult result = sandbox.run({"batch", "--file", files::toUtf8(batchFile)}, true);
+  CHECK(result.exitCode == 1);
+  CHECK(result.parsed()["error"]["code"] == "E_STATE");
+  CHECK_THAT(result.parsed()["error"]["message"].get<std::string>(), ContainsSubstring("host.quit cannot run inside a batch"));
+  CHECK(sandbox.run({"track.list"}).parsed()["tracks"].size() == 1);
+
+  // ...and stopping a host with a modified project needs a decision.
+  result = sandbox.run({"host", "stop"}, true);
+  CHECK(result.exitCode == 1);
+  CHECK(result.parsed()["error"]["code"] == "E_STATE");
+  CHECK_THAT(result.parsed()["error"]["hint"].get<std::string>(), ContainsSubstring("--discard"));
+  json status = sandbox.run({"host", "status"}).parsed();
+  REQUIRE(status["running"] == true);
+  CHECK(status["project"]["dirty"] == true);
+
+  // Undoing back to the last saved (here: initial) state makes it clean again.
+  CHECK(sandbox.run({"project.undo"}).exitCode == 0);
+  CHECK(sandbox.run({"host", "status"}).parsed()["project"]["dirty"] == false);
+  CHECK(sandbox.run({"project.redo"}).exitCode == 0);
+
+  result = sandbox.run({"host", "stop", "--discard"});
+  CHECK(result.exitCode == 0);
+  CHECK(result.parsed()["stopped"] == true);
+  CHECK(result.parsed()["discardedUnsavedChanges"] == true);
+
+  // --save writes the project first.
+  const auto dir = sandbox.root() / "kept";
+  REQUIRE(sandbox.run({"project.new", "--name", "Kept", "--dir", files::toUtf8(dir)}).exitCode == 0);
+  REQUIRE(sandbox.run({"track.add", "--name", "Keys"}).exitCode == 0);
+  result = sandbox.run({"host", "stop", "--save"});
+  CHECK(result.exitCode == 0);
+  CHECK_FALSE(result.parsed().contains("discardedUnsavedChanges"));
+  CHECK_THAT(files::readText(dir / "project.json"), ContainsSubstring("\"Keys\""));
+}
+
+TEST_CASE("ids are not reused after undo, also across processes", "[e2e]") {
+  Sandbox sandbox;
+  CHECK(sandbox.run({"track.add", "--name", "B1"}).parsed()["id"] == "t1");
+  CHECK(sandbox.run({"project.undo"}).exitCode == 0);
+  // A different track must not get the id an agent may still be holding.
+  const json added = sandbox.run({"track.add", "--name", "G 1"}).parsed();
+  CHECK(added["id"] == "t2");
+  CliResult stale = sandbox.run({"track.set", "--id", "t1", "--mute"}, true);
+  CHECK(stale.exitCode == 1);
+  CHECK(stale.parsed()["error"]["code"] == "E_NOT_FOUND");
+}
+
+TEST_CASE("relative paths mean the caller's directory, not the host's", "[e2e]") {
+  Sandbox sandbox;
+  const auto home = std::filesystem::current_path();
+  const auto work = sandbox.root() / "work dir";
+  std::filesystem::create_directories(work / "sub");
+
+  // The host is started from inside `work` and outlives that CLI run.
+  std::filesystem::current_path(work);
+  CliResult result = sandbox.run({"project.new", "--name", "Rel", "--dir", "Song"});
+  std::filesystem::current_path(work / "sub");
+  const CliResult saved = sandbox.run({"project.save", "--dir", "../Copy"});
+  const CliResult viaJson = sandbox.run({"project.save", "--json", R"({"dir":"Deep/Er"})"});
+  const CliResult opened = sandbox.run({"project.open", "--dir", "../Song"});
+  std::filesystem::current_path(home);
+
+  INFO(result.output);
+  REQUIRE(result.exitCode == 0);
+  CHECK(std::filesystem::is_regular_file(work / "Song" / "project.json"));
+  CHECK(saved.exitCode == 0);
+  CHECK(std::filesystem::is_regular_file(work / "Copy" / "project.json"));
+  CHECK(viaJson.exitCode == 0);
+  CHECK(std::filesystem::is_regular_file(work / "sub" / "Deep" / "Er" / "project.json"));
+  CHECK(opened.exitCode == 0);
+  CHECK(opened.parsed()["name"] == "Rel");
+  CHECK(opened.parsed()["dir"] == files::toUtf8(work / "Song"));
+
+  // The host did not make the caller's directory its own (which on Windows would
+  // also keep it locked for as long as the host lives).
+  REQUIRE(sandbox.run({"host", "status"}).parsed()["running"] == true);
+  std::error_code ec;
+  std::filesystem::remove_all(work, ec);
+  CHECK_FALSE(ec);
+  CHECK_FALSE(std::filesystem::exists(work));
+}
+
+TEST_CASE("a stale discovery file does not block the instance", "[e2e]") {
+  Sandbox sandbox;
+  const auto file = sandbox.instancesDir() / (sandbox.instance() + ".json");
+  // What a crashed host leaves behind once its pid has been given to another
+  // program: a live pid (ours) with nothing of MaxDaw behind the port.
+  const auto writeStale = [&](long long startedAt) {
+    InstanceInfo stale;
+    stale.name = sandbox.instance();
+    stale.pid = currentProcessId();
+    stale.port = 9;  // discard port: nothing listens
+    stale.token = "left-over";
+    stale.startedAt = startedAt;
+    writeInstanceFile(stale, sandbox.instancesDir());
+  };
+
+  SECTION("recognised by the process start time without even connecting") {
+    writeStale(processStartTime(currentProcessId()) - 1000);
+    CHECK(sandbox.run({"host", "status"}).parsed() == json{{"instance", sandbox.instance()}, {"running", false}});
+  }
+  SECTION("an old-style file is found out by connecting, and cleaned up") {
+    writeStale(0);
+    CHECK(sandbox.run({"host", "status"}).parsed() == json{{"instance", sandbox.instance()}, {"running", false}});
+    CHECK_FALSE(std::filesystem::exists(file));
+    writeStale(0);
+    CHECK(sandbox.run({"host", "stop"}).parsed()["stopped"] == false);
+    writeStale(0);
+    CliResult refused = sandbox.run({"--no-autostart", "track.list"}, true);
+    CHECK(refused.exitCode == 3);
+  }
+  writeStale(0);
+
+  // Any command recovers by starting a real host.
+  CliResult result = sandbox.run({"track.add", "--name", "Alive"});
+  INFO(result.output);
+  REQUIRE(result.exitCode == 0);
+  CHECK(result.parsed()["id"] == "t1");
+  const json status = sandbox.run({"host", "status"}).parsed();
+  CHECK(status["running"] == true);
+  CHECK(status["pid"] != currentProcessId());
+  CHECK(json::parse(files::readText(file))["startedAt"].get<long long>() == processStartTime(status["pid"].get<long long>()));
+
+  // `host start` on a stale file starts one too, instead of claiming it runs.
+  REQUIRE(sandbox.run({"host", "stop", "--discard"}).exitCode == 0);
+  writeStale(0);
+  result = sandbox.run({"host", "start"});
+  REQUIRE(result.exitCode == 0);
+  CHECK(result.parsed()["started"] == true);
+}
+
+TEST_CASE("a host that cannot be found is reported quickly and accurately", "[e2e]") {
+  Sandbox sandbox;
+  const json started = sandbox.run({"host", "start"}).parsed();
+  const long long pid = started["pid"].get<long long>();
+  // The host is alive and holds the instance, but clients cannot see its discovery
+  // file: what happens when host and client look at different data directories.
+  std::filesystem::remove(sandbox.instancesDir() / (sandbox.instance() + ".json"));
+
+  const auto before = std::chrono::steady_clock::now();
+  const CliResult result = sandbox.run({"track.list"}, true);
+  const auto elapsed = std::chrono::steady_clock::now() - before;
+  killProcess(pid);  // the sandbox can no longer find it either
+
+  INFO(result.output);
+  CHECK(result.exitCode == 3);
+  const json error = result.parsed()["error"];
+  CHECK(error["code"] == "E_CONNECTION");
+  CHECK_THAT(error["message"].get<std::string>(), ContainsSubstring("is already running, but it has no discovery file in"));
+  CHECK_THAT(error["message"].get<std::string>(), ContainsSubstring(files::toUtf8(sandbox.instancesDir())));
+  CHECK_THAT(error["hint"].get<std::string>(), ContainsSubstring("MAXDAW_DATA_DIR"));
+  CHECK(elapsed < std::chrono::seconds(15));  // not the 30 s start timeout
+  // The hosts that could not get the instance left no error file behind.
+  CHECK_FALSE(std::filesystem::exists(sandbox.instancesDir() / (sandbox.instance() + ".error.txt")));
+}
+
+TEST_CASE("clients racing to start the same instance share one host and leave no litter", "[e2e]") {
+  Sandbox sandbox;
+  std::vector<std::unique_ptr<juce::ChildProcess>> clients;
+  for (const char* name : {"A", "B", "C", "D"}) clients.push_back(sandbox.launch({"track.add", "--name", name}));
+  for (auto& client : clients) {
+    const std::string output = client->readAllProcessOutput().toStdString();
+    client->waitForProcessToFinish(60000);
+    INFO(output);
+    CHECK(client->getExitCode() == 0);
+  }
+  CHECK(sandbox.run({"track.list"}).parsed()["tracks"].size() == 4);
+
+  REQUIRE(sandbox.run({"host", "stop", "--discard"}).exitCode == 0);
+  // No discovery file and no <instance>.error.txt from the hosts that lost the race.
+  std::vector<std::string> left;
+  for (const auto& entry : std::filesystem::directory_iterator(sandbox.instancesDir())) left.push_back(entry.path().filename().string());
+  INFO(json(left).dump());
+  CHECK(left.empty());
+}
+
+TEST_CASE("a human can open the window on the host an agent started", "[e2e]") {
+  Sandbox sandbox;
+  REQUIRE(sandbox.run({"track.add", "--name", "By the agent"}).exitCode == 0);  // auto-started, headless
+  json status = sandbox.run({"host", "status"}).parsed();
+  CHECK(status["headless"] == true);
+  CHECK(status["window"] == false);
+  const long long pid = status["pid"].get<long long>();
+
+  CliResult result = sandbox.run({"host", "start", "--gui"});
+  INFO(result.output);
+  REQUIRE(result.exitCode == 0);
+  CHECK(result.parsed()["started"] == false);  // same host, same project...
+  CHECK(result.parsed()["pid"] == pid);
+  CHECK(result.parsed()["window"] == true);    // ...now with its window open
+  CHECK(sandbox.run({"host", "status"}).parsed()["window"] == true);
+  CHECK(sandbox.run({"track.list"}).parsed()["tracks"].size() == 1);
+
+  CHECK(sandbox.run({"host.hideWindow"}).parsed() == json{{"window", false}});
+  status = sandbox.run({"host", "status"}).parsed();
+  CHECK(status["window"] == false);
+  CHECK(status["pid"] == pid);  // hiding is not quitting
+  CHECK(sandbox.run({"host.showWindow"}).parsed() == json{{"window", true}});
+  CHECK(sandbox.run({"host.hideWindow"}).exitCode == 0);
+}
+
+TEST_CASE("MCP server speaks JSON-RPC over stdio and drives the host", "[e2e][mcp]") {
+  Sandbox sandbox;
+  const auto input = sandbox.root() / "mcp-input.jsonl";
+  const auto call = [](int id, const char* tool, const json& arguments) {
+    return json{{"jsonrpc", "2.0"}, {"id", id}, {"method", "tools/call"}, {"params", {{"name", tool}, {"arguments", arguments}}}}.dump() + "\n";
+  };
+  {
+    std::ofstream out(input, std::ios::binary);
+    out << R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"1"}}})" << "\n"
+        << R"({"jsonrpc":"2.0","method":"notifications/initialized"})" << "\r\n"
+        << R"({"jsonrpc":"2.0","id":2,"method":"tools/list"})" << "\n"
+        << call(3, "maxdaw_run", {{"command", "project.new"}, {"params", {{"name", "Via MCP"}}}})
+        << call(4, "maxdaw_run", {{"commands", json::array({{{"cmd", "track.add"}, {"params", {{"name", "Piano"}}}},
+                                                             {{"cmd", "track.add"}, {"params", {{"name", "Bass"}, {"volumeDb", -6}}}}})}})
+        << call(5, "maxdaw_overview", json::object())
+        << call(6, "maxdaw_help", {{"topic", "track.add"}})
+        << call(7, "maxdaw_run", {{"command", "track.set"}, {"params", {{"id", "t9"}, {"mute", true}}}})
+        << call(8, "maxdaw_run", {{"command", "project.save"}, {"params", {{"dir", "Saved by MCP"}}}})
+        << call(9, "track_set", {{"id", "t1"}, {"pan", -0.5}})
+        << call(10, "no_such_tool_x", json::object())
+        << "this is not json\n"
+        << R"({"jsonrpc":"2.0","id":11,"method":"resources/list"})" << "\n"
+        << R"({"jsonrpc":"2.0","id":12,"method":"ping"})" << "\n"
+        << call(13, "maxdaw_run", json::object())
+        << call(14, "maxdaw_run", {{"commands", json::array({{{"cmd", "track.add"}}, {{"cmd", "track.remove"}, {"params", {{"id", "t77"}}}}})}});
+  }
+
+  // Relative paths in tool arguments are relative to where the MCP server runs.
+  const auto home = std::filesystem::current_path();
+  std::filesystem::current_path(sandbox.root());
+  const CliResult result = sandbox.runWithInput({"mcp"}, input);
+  std::filesystem::current_path(home);
+  INFO(result.output);
+  REQUIRE(result.exitCode == 0);
+
+  // stdout carries nothing but one JSON-RPC message per line.
+  std::map<int, json> replies;
+  json parseError;
+  std::istringstream lines(result.output);
+  std::string line;
+  int count = 0;
+  while (std::getline(lines, line)) {
+    if (line.empty()) continue;
+    const json message = json::parse(line);
+    ++count;
+    REQUIRE(message["jsonrpc"] == "2.0");
+    if (message["id"].is_null())
+      parseError = message;
+    else
+      replies[message["id"].get<int>()] = message;
+  }
+  CHECK(count == 15);  // 14 requests + the parse error; the notification gets no reply
+  const auto text = [&](int id) { return replies.at(id)["result"]["content"][0]["text"].get<std::string>(); };
+  const auto isError = [&](int id) { return replies.at(id)["result"]["isError"].get<bool>(); };
+
+  CHECK(replies.at(1)["result"]["protocolVersion"] == "2025-03-26");
+  CHECK(replies.at(1)["result"]["serverInfo"]["name"] == "maxdaw");
+  CHECK(replies.at(1)["result"]["capabilities"].contains("tools"));
+  CHECK_FALSE(replies.at(1)["result"]["instructions"].get<std::string>().empty());
+
+  std::vector<std::string> tools;
+  for (const auto& tool : replies.at(2)["result"]["tools"]) {
+    tools.push_back(tool["name"].get<std::string>());
+    CHECK(tool["inputSchema"]["type"] == "object");
+    CHECK_FALSE(tool["description"].get<std::string>().empty());
+  }
+  CHECK(tools == std::vector<std::string>{"maxdaw_help", "maxdaw_run", "maxdaw_overview", "maxdaw_write_notes", "maxdaw_render"});
+
+  CHECK_FALSE(isError(3));
+  CHECK(json::parse(text(3)) == json{{"name", "Via MCP"}});
+  const json batch = json::parse(text(4));
+  REQUIRE(batch.size() == 2);
+  CHECK(batch[0]["id"] == "t1");
+  CHECK(batch[1]["name"] == "Bass");
+  CHECK_THAT(text(5), ContainsSubstring("\"Via MCP\" | 120 bpm"));
+  CHECK_THAT(text(5), ContainsSubstring("t2 \"Bass\" [no instrument] vol -6"));
+  CHECK(json::parse(text(6))["params"]["properties"].contains("volumeDb"));
+
+  // A failed command is a tool result with isError and the same error JSON as the CLI.
+  CHECK(isError(7));
+  CHECK(json::parse(text(7))["error"]["code"] == "E_NOT_FOUND");
+  CHECK(json::parse(text(7))["error"]["hint"] == "Valid track ids: t1, t2.");
+
+  CHECK_FALSE(isError(8));
+  CHECK(std::filesystem::is_regular_file(sandbox.root() / "Saved by MCP" / "project.json"));
+  CHECK(json::parse(text(9)) == json{{"id", "t1"}, {"pan", -0.5}});  // per-command tool name
+
+  CHECK(replies.at(10)["error"]["code"] == -32602);
+  CHECK(parseError["error"]["code"] == -32700);
+  CHECK(replies.at(11)["error"]["code"] == -32601);
+  CHECK(replies.at(12)["result"] == json::object());
+  CHECK(isError(13));
+  CHECK(json::parse(text(13))["error"]["code"] == "E_INVALID");
+  CHECK(isError(14));
+  CHECK_THAT(json::parse(text(14))["error"]["message"].get<std::string>(), ContainsSubstring("batch command #2 failed"));
+
+  // The MCP server and the CLI talk to the same host and project.
+  const json tracks = sandbox.run({"track.list"}).parsed()["tracks"];
+  REQUIRE(tracks.size() == 2);
+  CHECK(tracks[0]["pan"] == -0.5);
+}
+
+TEST_CASE("MAXDAW_MCP_TOOLS=all lists every command as a tool", "[e2e][mcp]") {
+  Sandbox sandbox;
+  const auto input = sandbox.root() / "mcp-all.jsonl";
+  {
+    std::ofstream out(input, std::ios::binary);
+    out << R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"1999-01-01"}})" << "\n"
+        << R"({"jsonrpc":"2.0","id":2,"method":"tools/list"})" << "\n";
+  }
+  setEnvironment("MAXDAW_MCP_TOOLS", "all");
+  const CliResult result = sandbox.runWithInput({"mcp"}, input);
+  setEnvironment("MAXDAW_MCP_TOOLS", "");
+  INFO(result.output);
+  REQUIRE(result.exitCode == 0);
+
+  std::istringstream lines(result.output);
+  std::string first, second;
+  std::getline(lines, first);
+  std::getline(lines, second);
+  // An unknown protocol version is answered with the newest one we speak.
+  CHECK(json::parse(first)["result"]["protocolVersion"] == "2025-06-18");
+  std::map<std::string, json> tools;
+  const json listed = json::parse(second);
+  for (const auto& tool : listed["result"]["tools"]) tools[tool["name"].get<std::string>()] = tool;
+  REQUIRE(tools.count("maxdaw_run") == 1);
+  REQUIRE(tools.count("track_add") == 1);
+  CHECK(tools["track_add"]["inputSchema"]["properties"].contains("volumeDb"));
+  CHECK(tools.count("project_overview") == 1);
+  CHECK(tools.count("host_status") == 1);
+}
+
+TEST_CASE("docs/COMMANDS.md is up to date", "[e2e][docs]") {
+  Sandbox sandbox;
+  const CliResult generated = sandbox.run({"help", "--markdown", "--text"});
+  REQUIRE(generated.exitCode == 0);
+
+  const auto normalise = [](std::string text) {
+    text.erase(std::remove(text.begin(), text.end(), '\r'), text.end());
+    return text;
+  };
+  std::string checkedIn;
+  try {
+    checkedIn = files::readText(files::fromUtf8(std::string(MAXDAW_SOURCE_DIR) + "/docs/COMMANDS.md"));
+  } catch (const CommandError&) {
+    FAIL("docs/COMMANDS.md is missing. Generate it with scripts/gen-docs.ps1.");
+  }
+  // A command was added or changed: run scripts/gen-docs.ps1 and commit the result.
+  CHECK(normalise(checkedIn) == normalise(generated.output));
+}

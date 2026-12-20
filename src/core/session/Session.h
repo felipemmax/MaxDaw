@@ -1,0 +1,209 @@
+#pragma once
+
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "core/model/Project.h"
+#include "core/session/ChangeSet.h"
+
+namespace maxdaw {
+
+// Implemented by the engine so plugin state travels with the project without core
+// knowing anything about plugins. State is an opaque blob per slot, stored at
+// <projectDir>/plugin-state/<slotId>.bin and referenced by PluginSlot::state.
+class PluginStateStore {
+ public:
+  virtual ~PluginStateStore() = default;
+
+  // Called by Session::save for every slot. Return the live plugin's state, or
+  // nullopt when there is no live instance (an existing state file is then kept).
+  virtual std::optional<std::vector<std::uint8_t>> captureState(const PluginSlot& slot) = 0;
+
+  // Called by Session::load, after listeners saw the new project, once for every
+  // slot whose state file could be read.
+  virtual void restoreState(const PluginSlot& slot, const std::vector<std::uint8_t>& state) = 0;
+};
+
+// Owns the one open Project together with its undo history, its directory on disk
+// and the change broadcast. Lives on the main (message) thread; it is not
+// thread-safe. Other threads go through callOnMainThread.
+class Session {
+ public:
+  struct Listener {
+    virtual ~Listener() = default;
+    // Called on the main thread after every committed change (edit, undo, redo,
+    // new, load). The session already holds the new state; `before` is the project
+    // as it was, valid only during the call (diff against it instead of keeping a
+    // private copy of the last project).
+    //
+    // Must not throw: the edit is already committed when listeners run. An exception
+    // is caught and logged and the remaining listeners are still told; report engine
+    // failures through engine state or the command's result instead.
+    virtual void projectChanged(const ChangeSet& changes, const Project& before) = 0;
+  };
+
+  // Runs a job on the main thread and returns when it has finished.
+  using MainThreadDispatcher = std::function<void(const std::function<void()>&)>;
+
+  static constexpr std::size_t kDefaultUndoLimit = 100;
+  static constexpr const char* kPluginStateDir = "plugin-state";
+  static constexpr const char* kAudioDir = "audio";
+  static constexpr const char* kRendersDir = "renders";
+
+  Session();
+  ~Session();
+  Session(const Session&) = delete;
+  Session& operator=(const Session&) = delete;
+
+  const Project& project() const { return project_; }
+
+  // --- editing -------------------------------------------------------------
+  // All mutation goes through a transaction. The outermost call makes ONE undo
+  // step labelled `label`; nested calls join it. If `fn` throws, or leaves the
+  // project invalid (validateProject), everything that call did is rolled back and
+  // the exception propagates (a nested call rolls back only its own part, so a
+  // caller may catch and carry on). A transaction that changes nothing leaves no
+  // undo step and notifies nobody.
+  //
+  // Ids are never reused: Project::nextId only ever grows, also across a rollback,
+  // undo, redo and reload, so a stale id can never come to name a different object.
+  void transact(std::string_view label, const std::function<void(Project&)>& fn);
+  bool inTransaction() const { return depth_ > 0; }
+
+  // Gesture coalescing. While a MergeScope with a non-empty key is alive, an
+  // outermost transaction whose key equals the key of the step on top of the undo
+  // stack is folded into that step instead of adding a new one: listeners are still
+  // notified every time, but one Ctrl+Z reverts the whole gesture. Use one fresh key
+  // per gesture (a fader drag, a note drag). Any step with a different or empty key,
+  // and any undo/redo, ends the run. Front-ends normally do not touch this: they pass
+  // the reserved `gesture` param to a command and CommandRegistry::run opens the scope.
+  class MergeScope {
+   public:
+    MergeScope(Session& session, std::string key) : session_(session), previous_(std::move(session.mergeKey_)) {
+      session_.mergeKey_ = std::move(key);
+    }
+    ~MergeScope() { session_.mergeKey_ = std::move(previous_); }
+    MergeScope(const MergeScope&) = delete;
+    MergeScope& operator=(const MergeScope&) = delete;
+
+   private:
+    Session& session_;
+    std::string previous_;
+  };
+
+  // While alive, nested transactions keep no savepoint of their own (no copy of the
+  // project per nested call). Only for callers that turn ANY nested failure into a
+  // failure of the outer transaction, which then rolls everything back: an atomic
+  // batch. Catching a nested failure and carrying on is not allowed under this scope.
+  class NoSavepointScope {
+   public:
+    explicit NoSavepointScope(Session& session) : session_(session) { ++session_.savepointsSuspended_; }
+    ~NoSavepointScope() { --session_.savepointsSuspended_; }
+    NoSavepointScope(const NoSavepointScope&) = delete;
+    NoSavepointScope& operator=(const NoSavepointScope&) = delete;
+
+   private:
+    Session& session_;
+  };
+
+  // The project being edited. Only valid inside transact (throws E_INTERNAL otherwise).
+  Project& edit();
+
+  // --- undo ------------------------------------------------------------------
+  // Snapshot-based: one copy of the Project per step, oldest dropped past the limit.
+  // undo/redo return false when there is nothing to do and throw E_STATE when
+  // called inside a transaction.
+  bool undo();
+  bool redo();
+  bool canUndo() const { return !undoStack_.empty(); }
+  bool canRedo() const { return !redoStack_.empty(); }
+  std::vector<std::string> undoLabels() const;  // most recent first
+  std::vector<std::string> redoLabels() const;  // next to redo first
+  std::size_t undoLimit() const { return undoLimit_; }
+  void setUndoLimit(std::size_t limit);
+
+  // --- project lifecycle (all throw E_STATE inside a transaction) --------------
+  // Replaces the project with `initial`, forgets the directory and the history.
+  void newProject(Project initial = {});
+  // Reads <dir>/project.json (also accepts the path of the json file itself),
+  // validates it and makes it the current project. History is cleared.
+  // Throws E_NOT_FOUND / E_INVALID / E_IO and leaves the session untouched on failure.
+  void load(const std::filesystem::path& directory);
+  // Parses and validates <directory>/project.json without touching the session.
+  Project readProjectFile() const;
+  // Writes project.json (atomically) and plugin state, creating the directory layout
+  // (plugin-state/, audio/, renders/). With an empty `directory` saves in place;
+  // saving to a new directory also copies the files the project references.
+  void save(const std::filesystem::path& directory = {});
+  // Replaces the model with <directory>/project.json as ONE undoable step (it joins
+  // the outer transaction when called inside one). Returns false when the file
+  // matched the model already. Outside a transaction the reloaded state counts as
+  // saved. Throws like readProjectFile and leaves the session untouched on failure.
+  bool reloadFromDisk();
+
+  // True when the project differs from what was last saved or loaded. Tied to the
+  // history position, so undoing back to the saved state clears it.
+  bool isDirty() const { return revision_ != savedRevision_; }
+  bool hasDirectory() const { return !directory_.empty(); }
+  const std::filesystem::path& directory() const { return directory_; }
+  // Absolute path of a project-relative file ("audio/vox.wav"). Absolute input is
+  // returned unchanged; throws E_STATE when the project has no directory yet.
+  std::filesystem::path resolvePath(std::string_view projectRelative) const;
+  // Contents of the slot's state file; nullopt when it has none or it cannot be read.
+  std::optional<std::vector<std::uint8_t>> readPluginState(const PluginSlot& slot) const;
+
+  // --- collaborators -------------------------------------------------------------
+  void addListener(Listener* listener);
+  void removeListener(Listener* listener);
+  // Not owned; pass nullptr to detach. Must outlive its registration.
+  void setPluginStateStore(PluginStateStore* store) { stateStore_ = store; }
+
+  // Worker-thread commands use this to read or edit the session. Without a
+  // dispatcher (unit tests, single-threaded tools) the job runs inline.
+  void setMainThreadDispatcher(MainThreadDispatcher dispatcher) { dispatcher_ = std::move(dispatcher); }
+  void callOnMainThread(const std::function<void()>& job) const;
+  // A consistent copy of the project, taken on the main thread. This is how a Worker
+  // command reads the model: it works on the snapshot and never on project().
+  std::shared_ptr<const Project> snapshotOnMainThread() const;
+
+ private:
+  // `state` is the project to return to, `revision` identifies that state.
+  struct Step {
+    std::string label;
+    std::shared_ptr<const Project> state;
+    std::uint64_t revision = 0;
+    std::string mergeKey;
+  };
+
+  void requireNoTransaction(const char* operation) const;
+  void replaceProject(Project next, bool reset);
+  void notify(const ChangeSet& changes, const Project& before);
+  bool applyHistoryStep(std::vector<Step>& from, std::vector<Step>& to);
+  void restore(const Project& state);
+  void trimUndoStack();
+
+  Project project_;
+  int depth_ = 0;
+  int savepointsSuspended_ = 0;
+  std::vector<Step> undoStack_;
+  std::vector<Step> redoStack_;
+  std::size_t undoLimit_ = kDefaultUndoLimit;
+  // Every committed state gets a fresh revision; undo/redo bring the old one back.
+  std::uint64_t revision_ = 1;
+  std::uint64_t savedRevision_ = 1;
+  std::uint64_t lastRevision_ = 1;
+  std::string mergeKey_;     // key of the open MergeScope, empty = none
+  std::string topMergeKey_;  // key the newest undo step was committed with
+  std::filesystem::path directory_;
+  std::vector<Listener*> listeners_;
+  PluginStateStore* stateStore_ = nullptr;
+  MainThreadDispatcher dispatcher_;
+};
+
+}  // namespace maxdaw

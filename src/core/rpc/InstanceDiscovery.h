@@ -1,0 +1,70 @@
+#pragma once
+
+#include <filesystem>
+#include <optional>
+#include <string>
+#include <vector>
+
+// How clients find a running host: the host writes
+//   <dataDir>/instances/<instance>.json = {"pid", "port", "token", "version", "startedAt"}
+// when its RPC server is up and deletes it on clean exit. A file whose process is
+// gone is stale (the host crashed) and is treated as "not running". `startedAt` is
+// the creation time of process `pid`, so a pid that the OS has since given to
+// another program is recognised as stale too.
+//
+// Only the host that owns an instance (it holds the instance lock) writes or
+// deletes its file. Clients never delete on the strength of a read alone, since a
+// new host may have replaced the file in the meantime; see removeInstanceFileIfMatches.
+//
+// Every function takes the instances directory explicitly so tests can use a
+// temporary one; pass instancesDirectory() for the real location.
+
+namespace maxdaw {
+
+inline constexpr const char* kDefaultInstanceName = "default";
+
+struct InstanceInfo {
+  std::string name;
+  long long pid = 0;
+  int port = 0;
+  std::string token;
+  std::string version;
+  long long startedAt = 0;  // processStartTime(pid) when written; 0 = unknown, pid check only
+};
+
+// Exit code of a maxdaw-host that found its instance already running. Not an error
+// for the client that spawned it: the other host is the one to talk to.
+inline constexpr int kExitInstanceAlreadyRunning = 3;
+
+// <appDataDirectory()>/instances
+std::filesystem::path instancesDirectory();
+
+// Instance names become file names: 1-64 chars of [A-Za-z0-9_.-], not starting with '.'.
+bool isValidInstanceName(const std::string& name);
+// "--instance" value, else $MAXDAW_INSTANCE, else "default".
+std::string resolveInstanceName(const std::string& explicitName);
+
+// Writes the file atomically, creating the directory. Throws CommandError E_IO.
+void writeInstanceFile(const InstanceInfo& info, const std::filesystem::path& directory);
+// nullopt when there is no file, it is unreadable, or its process is gone. Never
+// deletes anything.
+std::optional<InstanceInfo> readInstanceFile(const std::string& name, const std::filesystem::path& directory);
+// Removes the file if it exists; never throws. For the host that owns the instance.
+void removeInstanceFile(const std::string& name, const std::filesystem::path& directory);
+// For a client that found `seen` to be dead (nothing answers on its port): removes
+// the file only if it still describes that same pid and token, so a file a new host
+// has just written is left alone. Never throws.
+void removeInstanceFileIfMatches(const InstanceInfo& seen, const std::filesystem::path& directory);
+// All live instances in the directory, sorted by name.
+std::vector<InstanceInfo> listInstances(const std::filesystem::path& directory);
+
+long long currentProcessId();
+bool isProcessAlive(long long pid);
+// Opaque creation time of a running process; 0 when it cannot be told (no such
+// process, not ours to inspect, or a platform without the information).
+long long processStartTime(long long pid);
+// True when `pid` is running and, if `startedAt` is known, is still the process that
+// was started then (not an unrelated one that inherited the pid).
+bool isSameProcess(long long pid, long long startedAt);
+
+}  // namespace maxdaw

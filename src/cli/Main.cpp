@@ -1,0 +1,443 @@
+// maxdaw: the command-line front-end. A thin client: it finds (or starts) a
+// maxdaw-host, sends one command over RPC and prints the JSON result.
+//
+//   stdout  the result, JSON only (compact; --pretty indents; --text prints a
+//           result's "text" member raw)
+//   stderr  {"error":{"code","message","hint"}}
+//   exit    0 ok | 1 command failed | 2 usage | 3 host unreachable
+
+#include <cstdio>
+#include <filesystem>
+#include <iostream>
+#include <map>
+#include <sstream>
+
+#include <juce_core/juce_core.h>
+
+#include "cli/HostConnection.h"
+#include "cli/mcp/McpServer.h"
+#include "core/Version.h"
+#include "core/commands/ArgParser.h"
+#include "core/commands/CommandError.h"
+#include "core/commands/Schema.h"
+#include "core/util/Files.h"
+
+#if defined(_WIN32)
+#include <fcntl.h>
+#include <io.h>
+#include <windows.h>
+#endif
+
+namespace maxdaw {
+
+namespace {
+
+constexpr int kExitOk = 0;
+constexpr int kExitCommandFailed = 1;
+constexpr int kExitUsage = 2;
+constexpr int kExitHostUnreachable = 3;
+
+constexpr const char* kUsage = R"(maxdaw - agent-first DAW, command-line client
+
+  maxdaw <command> [--param value ...] [--json '{...}']   run one command
+  maxdaw batch [--file cmds.jsonl] [--no-atomic]           many commands, one undo step (stdin by default)
+  maxdaw help [group|command]                              list commands / show params and examples
+  maxdaw host start [--gui] [--project <dir>]              start the host (or show its window: --gui)
+  maxdaw host stop [--save|--discard]                      stop it; unsaved changes need one of the two
+  maxdaw host status                                       is it running, which project is open
+  maxdaw mcp                                               stdio MCP server (tools: maxdaw_run, maxdaw_help, ...)
+
+Params come from each command's schema: --volumeDb -6, booleans as --mute / --no-mute,
+arrays and objects as JSON. Relative paths are resolved against the current directory.
+A headless host is started automatically when none is running; 'maxdaw host start --gui'
+opens the window on it so a human can watch and edit the same project.
+
+Options (anywhere on the line):
+  --instance <name>   talk to this host instance (default: $MAXDAW_INSTANCE or "default")
+  --pretty            indent the JSON result
+  --text              print the result's "text" member raw (e.g. project.overview)
+  --timeout <sec>     give up waiting for the result after this long (default: no limit)
+  --no-autostart      fail (exit 3) instead of starting a host
+  --version           print the client version
+
+Batch lines are either JSON ({"cmd":"track.add","params":{"name":"Bass"}}) or CLI style
+(track.add --name Bass); blank lines and lines starting with # are skipped.
+
+Output: stdout = JSON result. stderr = {"error":{"code","message","hint"}}.
+Exit codes: 0 ok, 1 command failed, 2 usage error, 3 host unreachable.
+)";
+
+struct GlobalOptions {
+  HostOptions host;
+  bool pretty = false;
+  bool text = false;
+  int timeoutMs = 0;
+};
+
+// ---------------------------------------------------------------------------
+// Output
+// ---------------------------------------------------------------------------
+
+void writeStdout(const std::string& text) {
+  std::fwrite(text.data(), 1, text.size(), stdout);
+  std::fflush(stdout);
+}
+
+void printResult(const json& result, const GlobalOptions& options) {
+  if (options.text && result.is_object() && result.contains("text") && result["text"].is_string()) {
+    std::string text = result["text"].get<std::string>();
+    if (text.empty() || text.back() != '\n') text += '\n';
+    writeStdout(text);
+    return;
+  }
+  writeStdout(result.dump(options.pretty ? 2 : -1, ' ', false, json::error_handler_t::replace) + "\n");
+}
+
+int exitCodeFor(const CommandError& error) {
+  if (error.code == errc::usage) return kExitUsage;
+  if (error.code == errc::connection) return kExitHostUnreachable;
+  return kExitCommandFailed;
+}
+
+int reportError(const CommandError& error) {
+  const std::string line = json{{"error", error.toJson()}}.dump(-1, ' ', false, json::error_handler_t::replace) + "\n";
+  std::fwrite(line.data(), 1, line.size(), stderr);
+  std::fflush(stderr);
+  return exitCodeFor(error);
+}
+
+// ---------------------------------------------------------------------------
+// Arguments
+// ---------------------------------------------------------------------------
+
+[[noreturn]] void usageError(const std::string& message, const std::string& hint = "Run 'maxdaw --help'.") {
+  throw CommandError(errc::usage, message, hint);
+}
+
+// Pulls the client's own options out of the argument list, wherever they are.
+// What remains is the command and its params.
+std::vector<std::string> extractGlobalOptions(const std::vector<std::string>& args, GlobalOptions& options,
+                                              bool& wantsVersion, bool& wantsHelp) {
+  std::vector<std::string> rest;
+  std::string instance;
+  for (std::size_t i = 0; i < args.size(); ++i) {
+    const std::string& arg = args[i];
+    const auto valueOf = [&](const std::string& flag, std::string& out) {
+      if (arg == flag) {
+        if (i + 1 >= args.size()) usageError(flag + " needs a value");
+        out = args[++i];
+        return true;
+      }
+      if (arg.rfind(flag + "=", 0) == 0) {
+        out = arg.substr(flag.size() + 1);
+        return true;
+      }
+      return false;
+    };
+    std::string value;
+    if (valueOf("--instance", value)) {
+      instance = value;
+    } else if (valueOf("--timeout", value)) {
+      try {
+        options.timeoutMs = static_cast<int>(std::stod(value) * 1000.0);
+      } catch (const std::exception&) {
+        usageError("--timeout needs a number of seconds, got '" + value + "'");
+      }
+    } else if (arg == "--pretty") {
+      options.pretty = true;
+    } else if (arg == "--text") {
+      options.text = true;
+    } else if (arg == "--no-autostart") {
+      options.host.autoStart = false;
+    } else if (arg == "--version" && rest.empty()) {
+      wantsVersion = true;
+    } else if ((arg == "--help" || arg == "-h") && rest.empty()) {
+      wantsHelp = true;
+    } else {
+      rest.push_back(arg);
+    }
+  }
+  options.host.instance = resolveInstanceName(instance);
+  if (!isValidInstanceName(options.host.instance))
+    usageError("Invalid instance name '" + options.host.instance + "'", "Use 1-64 characters from A-Z a-z 0-9 _ - .");
+  return rest;
+}
+
+std::string readAllStdin() {
+#if defined(_WIN32)
+  _setmode(_fileno(stdin), _O_BINARY);
+#endif
+  std::ostringstream buffer;
+  buffer << std::cin.rdbuf();
+  return buffer.str();
+}
+
+// ---------------------------------------------------------------------------
+// Commands
+// ---------------------------------------------------------------------------
+
+// Fetches (and caches) a command's params schema from the host, so flags are
+// typed by the same schema the host validates against.
+class SchemaCache {
+ public:
+  explicit SchemaCache(RpcClient& client) : client_(client) {}
+
+  const json& paramsSchema(const std::string& command) {
+    const auto cached = cache_.find(command);
+    if (cached != cache_.end()) return cached->second;
+    json schema = json::object();
+    try {
+      const json spec = client_.call("help", json{{"topic", command}});
+      // A group name answers with a listing instead of a spec; leave the schema
+      // empty and let the host report the unknown command.
+      if (spec.is_object() && spec.value("name", "") == command && spec.contains("params")) schema = spec["params"];
+    } catch (const CommandError& e) {
+      if (e.code == errc::connection) throw;
+    }
+    return cache_.emplace(command, std::move(schema)).first->second;
+  }
+
+ private:
+  RpcClient& client_;
+  std::map<std::string, json> cache_;
+};
+
+// The host has its own working directory, so relative paths are made absolute
+// here, against ours, before they are sent (params the schema marks format=path).
+json withAbsolutePaths(const json& paramsSchema, json params) {
+  std::error_code ec;
+  const std::filesystem::path here = std::filesystem::current_path(ec);
+  if (ec) return params;
+  return schema::absolutizePaths(paramsSchema, std::move(params), here);
+}
+
+int runCommand(const std::string& command, std::vector<std::string> args, const GlobalOptions& options) {
+  // `maxdaw help track` — the one positional argument the CLI accepts.
+  if (command == "help" && !args.empty() && args.front().rfind("--", 0) != 0) {
+    const std::string topic = args.front();
+    args.erase(args.begin());
+    args.insert(args.begin(), {"--topic", topic});
+  }
+
+  RpcClient client;
+  connectToHost(client, options.host);
+  SchemaCache schemas(client);
+  json params = json::object();
+  if (!args.empty()) {
+    const json& paramsSchema = schemas.paramsSchema(command);
+    params = withAbsolutePaths(paramsSchema, parseFlagArgs(paramsSchema, args, command));
+  }
+  printResult(client.call(command, params, options.timeoutMs), options);
+  return kExitOk;
+}
+
+int runBatch(const std::vector<std::string>& args, const GlobalOptions& options) {
+  std::string file;
+  bool atomic = true;
+  for (std::size_t i = 0; i < args.size(); ++i) {
+    if (args[i] == "--no-atomic") {
+      atomic = false;
+    } else if (args[i] == "--atomic") {
+      atomic = true;
+    } else if (args[i] == "--file") {
+      if (i + 1 >= args.size()) usageError("--file needs a path");
+      file = args[++i];
+    } else if (args[i].rfind("--file=", 0) == 0) {
+      file = args[i].substr(7);
+    } else {
+      usageError("Unexpected argument '" + args[i] + "' for batch", "Usage: maxdaw batch [--file cmds.jsonl] [--no-atomic]");
+    }
+  }
+
+  std::string input = file.empty() || file == "-" ? readAllStdin() : files::readText(files::fromUtf8(file));
+  if (input.rfind("\xEF\xBB\xBF", 0) == 0) input.erase(0, 3);  // UTF-8 BOM
+
+  RpcClient client;
+  connectToHost(client, options.host);
+  SchemaCache schemas(client);
+
+  json commands = json::array();
+  std::istringstream lines(input);
+  std::string line;
+  int lineNumber = 0;
+  while (std::getline(lines, line)) {
+    ++lineNumber;
+    const auto first = line.find_first_not_of(" \t\r");
+    if (first == std::string::npos || line[first] == '#') continue;
+    const std::string where = "batch line " + std::to_string(lineNumber);
+    if (line[first] == '{') {
+      json entry = json::parse(line, nullptr, /*allow_exceptions=*/false);
+      if (entry.is_discarded() || !entry.is_object())
+        usageError(where + " is not a valid JSON object", R"(Example: {"cmd":"track.add","params":{"name":"Bass"}})");
+      if (entry.contains("cmd") && entry["cmd"].is_string() && entry.contains("params") && entry["params"].is_object())
+        entry["params"] = withAbsolutePaths(schemas.paramsSchema(entry["cmd"].get<std::string>()), entry["params"]);
+      commands.push_back(std::move(entry));
+      continue;
+    }
+    try {
+      std::vector<std::string> tokens = splitCommandLine(line);
+      if (tokens.empty()) continue;
+      const std::string command = tokens.front();
+      tokens.erase(tokens.begin());
+      const json& paramsSchema = schemas.paramsSchema(command);
+      commands.push_back(
+          json{{"cmd", command}, {"params", withAbsolutePaths(paramsSchema, parseFlagArgs(paramsSchema, tokens, command))}});
+    } catch (const CommandError& e) {
+      if (e.code != errc::usage) throw;
+      throw CommandError(errc::usage, where + ": " + e.what(), e.hint);
+    }
+  }
+
+  const json results = client.call("batch", json{{"commands", commands}, {"atomic", atomic}}, options.timeoutMs);
+  printResult(results, options);
+  for (const auto& result : results)
+    if (result.is_object() && result.contains("error")) return kExitCommandFailed;
+  return kExitOk;
+}
+
+int runHost(const std::vector<std::string>& args, GlobalOptions options) {
+  constexpr const char* usage = "Usage: maxdaw host start [--gui] [--project <dir>] | stop [--save|--discard] | status";
+  if (args.empty()) usageError("host needs an action", usage);
+  const std::string action = args.front();
+  bool save = false;
+  bool discard = false;
+  for (std::size_t i = 1; i < args.size(); ++i) {
+    if (args[i] == "--gui" && action == "start") {
+      options.host.gui = true;
+    } else if (args[i] == "--headless" && action == "start") {
+      options.host.gui = false;
+    } else if (args[i] == "--project" && action == "start") {
+      if (i + 1 >= args.size()) usageError("--project needs a directory");
+      options.host.projectDir = args[++i];
+    } else if (args[i].rfind("--project=", 0) == 0 && action == "start") {
+      options.host.projectDir = args[i].substr(10);
+    } else if (args[i] == "--save" && action == "stop") {
+      save = true;
+    } else if (args[i] == "--discard" && action == "stop") {
+      discard = true;
+    } else {
+      usageError("Unexpected argument '" + args[i] + "' for host " + action, usage);
+    }
+  }
+  const std::string& instance = options.host.instance;
+  RpcClient client;
+
+  if (action == "start") {
+    if (const auto running = connectToRunningHost(client, instance)) {
+      if (!options.host.projectDir.empty())
+        throw CommandError(errc::state, "Instance '" + instance + "' is already running, so --project was not applied",
+                           "Open the project with 'maxdaw project.open --dir <dir>'.");
+      json result = {{"instance", instance}, {"running", true}, {"started", false}, {"pid", running->pid}, {"port", running->port}};
+      // An agent's headless host is already up: --gui opens the window on it.
+      if (options.host.gui) result["window"] = client.call("host.showWindow", json::object(), 10000).value("window", false);
+      printResult(result, options);
+      return kExitOk;
+    }
+    const InstanceInfo info = startHost(options.host);
+    json result = {{"instance", instance}, {"running", true}, {"started", true}, {"pid", info.pid}, {"port", info.port}, {"headless", !options.host.gui}};
+    if (options.host.gui) result["window"] = true;
+    printResult(result, options);
+    return kExitOk;
+  }
+
+  if (action == "stop") {
+    const auto running = connectToRunningHost(client, instance);
+    if (!running) {
+      printResult(json{{"instance", instance}, {"running", false}, {"stopped", false}}, options);
+      return kExitOk;
+    }
+    const json reply = client.call("host.quit", json{{"save", save}, {"discard", discard}}, 10000);
+    client.close();
+    if (!waitForExit(running->pid, 15000))
+      throw CommandError(errc::state, "The host (pid " + std::to_string(running->pid) + ") did not exit within 15 s",
+                         "It may be busy; end the process manually if it stays.");
+    json result = {{"instance", instance}, {"running", false}, {"stopped", true}, {"pid", running->pid}};
+    if (reply.is_object() && reply.value("discardedUnsavedChanges", false)) result["discardedUnsavedChanges"] = true;
+    printResult(result, options);
+    return kExitOk;
+  }
+
+  if (action == "status") {
+    if (!connectToRunningHost(client, instance)) {
+      printResult(json{{"instance", instance}, {"running", false}}, options);
+      return kExitOk;
+    }
+    json status = client.call("host.status", json::object(), 10000);
+    status["running"] = true;
+    printResult(status, options);
+    return kExitOk;
+  }
+
+  usageError("Unknown host action '" + action + "'", usage);
+}
+
+int run(const std::vector<std::string>& rawArgs) {
+  GlobalOptions options;
+  bool wantsVersion = false;
+  bool wantsHelp = false;
+  std::vector<std::string> args = extractGlobalOptions(rawArgs, options, wantsVersion, wantsHelp);
+
+  if (wantsHelp) {
+    writeStdout(kUsage);
+    return kExitOk;
+  }
+  if (wantsVersion) {
+    printResult(json{{"version", kVersion}}, options);
+    return kExitOk;
+  }
+  if (args.empty()) usageError("No command given", "Run 'maxdaw --help' for usage or 'maxdaw help' to list commands.");
+
+  const std::string command = args.front();
+  args.erase(args.begin());
+  if (command.rfind("--", 0) == 0) usageError("Unknown option '" + command + "'");
+
+  // `maxdaw track.add --help` == `maxdaw help track.add`
+  for (const auto& arg : args)
+    if (arg == "--help" || arg == "-h") return runCommand("help", {"--topic", command}, options);
+
+  if (command == "mcp") return runMcpServer(options.host);
+  if (command == "host") return runHost(args, options);
+  if (command == "batch") return runBatch(args, options);
+  return runCommand(command, std::move(args), options);
+}
+
+int runGuarded(const std::vector<std::string>& args) {
+  try {
+    return run(args);
+  } catch (const CommandError& e) {
+    return reportError(e);
+  } catch (const std::exception& e) {
+    return reportError(CommandError(errc::internal, std::string("maxdaw failed unexpectedly: ") + e.what()));
+  }
+}
+
+}  // namespace
+
+}  // namespace maxdaw
+
+#if defined(_WIN32)
+
+// wmain: argv arrives as UTF-16, so names with accents survive whatever the
+// console code page is. Output is UTF-8 bytes with no CRLF translation.
+int wmain(int argc, wchar_t* argv[]) {
+  _setmode(_fileno(stdout), _O_BINARY);
+  _setmode(_fileno(stderr), _O_BINARY);
+  const UINT previousCodePage = GetConsoleOutputCP();
+  SetConsoleOutputCP(CP_UTF8);
+
+  std::vector<std::string> args;
+  for (int i = 1; i < argc; ++i) args.push_back(juce::String(argv[i]).toStdString());
+  const int exitCode = maxdaw::runGuarded(args);
+
+  if (previousCodePage != 0) SetConsoleOutputCP(previousCodePage);
+  return exitCode;
+}
+
+#else
+
+int main(int argc, char* argv[]) {
+  std::vector<std::string> args(argv + (argc > 0 ? 1 : 0), argv + argc);
+  return maxdaw::runGuarded(args);
+}
+
+#endif

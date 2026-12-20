@@ -1,0 +1,17 @@
+#pragma once
+
+#include <filesystem>
+#include <string>
+
+namespace maxdaw {
+
+// Per-user MaxDaw data root: <home>/.maxdaw, i.e. %USERPROFILE%\.maxdaw on Windows
+// (instances/, plugin-cache.json, instruments/). The environment variable
+// MAXDAW_DATA_DIR overrides it, which is how tests keep away from the user's real
+// data. A host and its clients must agree on this directory to find each other.
+std::filesystem::path appDataDirectory();
+
+// Value of an environment variable as UTF-8, or `fallback` when unset/empty.
+std::string environmentVariable(const std::string& name, const std::string& fallback = {});
+
+}  // namespace maxdaw
