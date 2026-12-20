@@ -159,24 +159,24 @@ void Editor::paneMouseMove(Pane which, const juce::MouseEvent& e) {
 }
 
 void Editor::paneMouseExit(Pane) {
-  if (hoverPitch_ != -1) {
-    hoverPitch_ = -1;
-    pane(Pane::Keys).repaint();
-    pane(Pane::Grid).repaint();
-  }
-  if (errorUntil_ == 0) showStatus({});
+  setHoverPitch(-1);
+  showStatus({});
 }
 
+// JUCE reports a double-click after the second button release, so both presses have
+// already been handled as single clicks by then.
 void Editor::paneDoubleClick(Pane which, const juce::MouseEvent& e) {
   const ConstClipRef ref = clip();
-  if (!ref || which != Pane::Grid || e.mods.isRightButtonDown()) return;
-  // The second press of the double-click already started a gesture: drop it.
-  gesture_ = {};
-  rebuildHidden();
+  if (!ref || which != Pane::Grid || e.mods.isRightButtonDown() || gesture_.mode != Mode::None) return;
   const int index = noteAt(e.position, nullptr);
   if (index >= 0) {
+    const Note note = ref.clip->notes[static_cast<std::size_t>(index)];
+    const bool drawnByFirstClick =
+        justDrawn_ && keyOf(*justDrawn_) == keyOf(note) &&
+        juce::Time::getMillisecondCounter() - justDrawnAt_ <= static_cast<juce::uint32>(juce::MouseEvent::getDoubleClickTimeout()) + 100;
+    if (drawnByFirstClick) return;
     Gesture erase;
-    erase.originals.push_back(ref.clip->notes[static_cast<std::size_t>(index)]);
+    erase.originals.push_back(note);
     commitErase(erase);
   } else if (tool_ == Tool::Select) {
     Gesture draw;
@@ -340,7 +340,7 @@ void Editor::gridMouseDrag(const juce::MouseEvent& e) {
       }
       // The note under the mouse snaps to the grid; the others keep their offset to it.
       const double anchorStart = clipData.start + gesture_.anchor.start;
-      gesture_.dBeats = std::max(snapped(anchorStart + dragBeats, bypass) - anchorStart, -earliest);
+      gesture_.dBeats = std::max(snappedOffset(anchorStart, dragBeats, bypass), -earliest);
       const int dPitch = juce::jlimit(-lowest, 127 - highest, yToPitch(e.position.y) - gesture_.downPitch);
       if (dPitch != gesture_.dPitch) {
         gesture_.dPitch = dPitch;
@@ -349,13 +349,15 @@ void Editor::gridMouseDrag(const juce::MouseEvent& e) {
       break;
     }
     case Mode::ResizeRight: {
+      if (!gesture_.moved) break;
       const double anchorEnd = clipData.start + gesture_.anchor.start + gesture_.anchor.length;
-      gesture_.dLength = std::max(snapped(anchorEnd + dragBeats, bypass) - anchorEnd, minimum - shortest);
+      gesture_.dLength = std::max(snappedOffset(anchorEnd, dragBeats, bypass), minimum - shortest);
       break;
     }
     case Mode::ResizeLeft: {
+      if (!gesture_.moved) break;
       const double anchorStart = clipData.start + gesture_.anchor.start;
-      const double delta = snapped(anchorStart + dragBeats, bypass) - anchorStart;
+      const double delta = snappedOffset(anchorStart, dragBeats, bypass);
       gesture_.dBeats = std::max(std::min(delta, shortest - minimum), -earliest);
       break;
     }
@@ -642,7 +644,7 @@ void Editor::drawControllerTo(juce::Point<float> position) {
   }
   gesture_.lastSlot = slot;
   gesture_.lastValue = value;
-  showStatus(laneBox_.getText() + " " + juce::String(value));
+  showStatus(laneName() + " " + juce::String(value));
 }
 
 // --- finishing ---------------------------------------------------------------------------
@@ -681,10 +683,12 @@ void Editor::finishGesture() {
       break;
     case Mode::ResizeLeft:
     case Mode::ResizeRight:
-      commitResize(gesture);
+      if (gesture.moved) commitResize(gesture);
       break;
     case Mode::Draw:
       commitDraw(gesture);
+      justDrawn_ = gesture.anchor;
+      justDrawnAt_ = juce::Time::getMillisecondCounter();
       break;
     case Mode::Erase:
       commitErase(gesture);
@@ -779,6 +783,14 @@ bool Editor::keyPressed(const juce::KeyPress& key) {
   if (key.isKeyCode(juce::KeyPress::upKey) || key.isKeyCode(juce::KeyPress::downKey)) {
     const int step = mods.isShiftDown() ? 12 : 1;
     nudge(0, key.isKeyCode(juce::KeyPress::upKey) ? step : -step);
+    return true;
+  }
+  const bool zoomIn = letter == '+' || letter == '=' || key.isKeyCode(juce::KeyPress::numberPadAdd);
+  if (zoomIn || letter == '-' || key.isKeyCode(juce::KeyPress::numberPadSubtract)) {
+    // Around the edit cursor when it is on screen, otherwise around the middle.
+    const float width = static_cast<float>(gridPane().getWidth());
+    const float cursorX = beatToX(editCursor_);
+    zoomTime(zoomIn ? 1.25 : 0.8, cursorX >= 0.0f && cursorX <= width ? cursorX : width * 0.5f);
     return true;
   }
   switch (letter) {

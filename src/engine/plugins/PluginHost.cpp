@@ -281,6 +281,11 @@ json PluginHost::scan(const ScanOptions& options) {
 // --- instances ---------------------------------------------------------------------
 
 std::unique_ptr<juce::AudioProcessor> PluginHost::instantiate(const PluginInfo& plugin, double sampleRate, int blockSize) const {
+  return instantiatePlugin(formats_, plugin, sampleRate, blockSize);
+}
+
+std::unique_ptr<juce::AudioProcessor> instantiatePlugin(juce::AudioPluginFormatManager& formats, const PluginInfo& plugin,
+                                                        double sampleRate, int blockSize) {
   if (plugin.format == "builtin") {
     auto device = devices::createBuiltinDevice(plugin.id.substr(std::string(kBuiltinPrefix).size()));
     if (device == nullptr) throw CommandError(errc::plugin, "Built-in device " + plugin.id + " is missing from this build");
@@ -293,7 +298,7 @@ std::unique_ptr<juce::AudioProcessor> PluginHost::instantiate(const PluginInfo& 
   if (xml == nullptr || !description.loadFromXml(*xml))
     throw CommandError(errc::plugin, "The scan record of " + plugin.id + " is unreadable", "Run plugin.scan --rescan.");
   juce::String error;
-  std::unique_ptr<juce::AudioPluginInstance> instance = formats_.createPluginInstance(description, sampleRate, blockSize, error);
+  std::unique_ptr<juce::AudioPluginInstance> instance = formats.createPluginInstance(description, sampleRate, blockSize, error);
   if (instance == nullptr)
     throw CommandError(errc::plugin, "Could not load " + plugin.id + ": " + (error.isEmpty() ? std::string("the plugin gave no reason") : utf8(error)),
                        "Check that " + plugin.file + " still exists and is licensed; plugin.scan --rescan refreshes the catalogue.");

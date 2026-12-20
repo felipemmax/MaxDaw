@@ -57,8 +57,12 @@ void registerDeviceCommands(CommandRegistry& registry, Engine& engine) {
   {
     CommandSpec spec;
     spec.name = "device.midi.list";
-    spec.summary = "MIDI inputs: connected or not, enabled or not";
-    spec.details = "Enabled inputs feed the instruments of armed tracks, whether or not the transport is running.";
+    spec.summary = "MIDI inputs: connected or not, enabled or not, recent activity";
+    spec.details =
+        "Enabled inputs feed the instruments of armed tracks, whether or not the transport is running. Inputs "
+        "are opened together with the audio device (first transport.play, midi.send or a visible window). "
+        "lastMessageMsAgo: milliseconds since the open input last sent a note/controller (null: nothing yet); "
+        "active: one arrived in the last 300 ms.";
     spec.params = schema::none();
     spec.examples = {"maxdaw device.midi.list"};
     registry.add(std::move(spec), [&engine](CommandContext&, const json&) {

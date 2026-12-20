@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -55,6 +56,11 @@ struct LevelAccumulator {
   std::int64_t samples = 0;
 
   void add(const float* left, const float* right, int numSamples);
+  // As if every sample added so far had been multiplied by `gain`.
+  void applyGain(double gain) {
+    peak *= std::abs(gain);
+    sumSquares *= gain * gain;
+  }
   // {"peakDb", "rmsDb", "silent"}
   json toJson() const;
 };

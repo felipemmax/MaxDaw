@@ -37,9 +37,12 @@ ScanResult scanPluginInChildProcess(const juce::File& scannerExecutable, const P
 // Scans in THIS process (what the child does; also used by tests of the plumbing).
 ScanResult scanPluginInProcess(const PluginCandidate& candidate);
 
-// Child side. Call first thing in the host's initialise(): when the command line
-// asks for a scan it runs it, writes the result and ends the process (it does not
-// return, and nothing of the host is started). Returns false for a normal host start.
+// Child side of the scan and of the plugin self-test (PluginSelftest.h). Call first
+// thing in the host's initialise(): when the command line asks for a child job,
+// nothing of the host may be started. A scan runs right here, writes its result and
+// ends the process; a self-test starts on a background thread and this returns
+// true, so the caller returns into the message loop the test needs (the process
+// ends itself when the test is done). Returns false for a normal host start.
 bool runPluginScanChildIfRequested(const juce::StringArray& commandLine);
 
 }  // namespace maxdaw

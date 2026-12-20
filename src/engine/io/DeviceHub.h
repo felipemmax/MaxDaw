@@ -51,7 +51,6 @@ class AudioClient {
 // Message thread only, except the callbacks JUCE makes.
 class DeviceHub final : public DeviceService,
                         private juce::AudioIODeviceCallback,
-                        private juce::MidiInputCallback,
                         private juce::Thread {
  public:
   // An empty `settingsFile` keeps the settings in memory.
@@ -80,14 +79,30 @@ class DeviceHub final : public DeviceService,
   // closes the device and runs the internal clock. Persists. Throws E_IO / E_NOT_FOUND.
   json configureAudio(const json& params);
 
-  // [{"name", "enabled", "connected"}] — known inputs, connected or remembered as disabled.
+  // [{"name", "enabled", "connected", "open", "lastMessageMsAgo", "active"}] — known
+  // inputs, connected or remembered as disabled. lastMessageMsAgo is null until the open
+  // input delivered a channel message; active means one arrived in the last 300 ms.
   json listMidi();
   // Enables or disables an input by name (case-insensitive, unique substring allowed).
   json setMidiInputEnabled(const std::string& name, bool enabled);
 
  private:
+  // Receives one input's messages (on its MIDI thread) and remembers when the last
+  // one arrived, for the activity LED.
+  class PortListener final : public juce::MidiInputCallback {
+   public:
+    explicit PortListener(DeviceHub& hub) : hub_(hub) {}
+    void handleIncomingMidiMessage(juce::MidiInput* source, const juce::MidiMessage& message) override;
+    // Milliseconds on juce::Time::getMillisecondCounterHiRes; negative = never.
+    double lastMessageMs() const { return lastMs_.load(std::memory_order_relaxed); }
+
+   private:
+    DeviceHub& hub_;
+    std::atomic<double> lastMs_{-1.0};
+  };
   struct MidiPort {
     juce::MidiDeviceInfo info;
+    std::unique_ptr<PortListener> listener;  // declared first: outlives `input`
     std::unique_ptr<juce::MidiInput> input;
   };
 
@@ -96,7 +111,7 @@ class DeviceHub final : public DeviceService,
                                         const juce::AudioIODeviceCallbackContext& context) override;
   void audioDeviceAboutToStart(juce::AudioIODevice* device) override;
   void audioDeviceStopped() override;
-  void handleIncomingMidiMessage(juce::MidiInput* source, const juce::MidiMessage& message) override;
+  void forwardMidi(const juce::MidiMessage& message, double timeSeconds);
   void run() override;
 
   bool hardwareAllowed() const;

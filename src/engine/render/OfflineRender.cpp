@@ -183,7 +183,11 @@ void writeAudioFile(const juce::AudioBuffer<float>& audio, double sampleRate, co
     throw CommandError(errc::io, "Could not write " + format + " at " + text::formatNumber(sampleRate) + " Hz, " +
                                      std::to_string(bitDepth) + " bit",
                        "Try --format wav --bitDepth 24 and a standard sample rate.");
-  if (!writer->writeFromAudioSampleBuffer(audio, 0, audio.getNumSamples()) || !writer->flush())
+  const bool written = writer->writeFromAudioSampleBuffer(audio, 0, audio.getNumSamples());
+  // The writer finishes the file (headers, FLAC frames) when it is destroyed; flush()
+  // is not an indication, most formats do not implement it.
+  writer.reset();
+  if (!written || !target.existsAsFile())
     throw CommandError(errc::io, "Writing " + files::toUtf8(file) + " failed", "Check the free disk space.");
 }
 

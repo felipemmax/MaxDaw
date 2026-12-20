@@ -1,5 +1,6 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "GraphTestSupport.h"
 #include "core/commands/CoreCommands.h"
@@ -27,6 +28,8 @@ struct RenderRig {
   }
 
   std::string file(const std::string& name) const { return files::toUtf8(dir.path() / name); }
+  // Ids come from the project's one counter, so they are not t1, t2, t3.
+  std::string track(int index) const { return session.project().tracks.at(static_cast<std::size_t>(index)).id; }
 
   juce::AudioBuffer<float> read(const std::string& path, double* rate = nullptr) const {
     double sampleRate = 0;
@@ -70,10 +73,11 @@ TEST_CASE("rendering the same project twice gives bit-identical files", "[render
   const auto b = files::readBytes(rig.dir.path() / "b.wav");
   CHECK(a.size() > 100000);
   CHECK((a == b));
-  for (const char* stem : {"t1", "t2", "t3"}) {
+  for (const std::string& stem : {rig.track(0), rig.track(1), rig.track(2)}) {
     INFO("stem " << stem);
-    const auto stemA = files::readBytes(rig.dir.path() / (std::string("a.") + stem + ".wav"));
-    CHECK((stemA == files::readBytes(rig.dir.path() / (std::string("b.") + stem + ".wav"))));
+    const auto stemA = files::readBytes(rig.dir.path() / ("a." + stem + ".wav"));
+    CHECK(stemA.size() > 1000);
+    CHECK((stemA == files::readBytes(rig.dir.path() / ("b." + stem + ".wav"))));
   }
   CHECK(first["lufs"] == second["lufs"]);
   CHECK(first["peakDb"] == second["peakDb"]);
@@ -111,13 +115,13 @@ TEST_CASE("render covers start to the end of the last clip plus a tail, and repo
     CHECK(result["truePeakDb"].get<double>() >= result["peakDb"].get<double>());
     CHECK(result["lufs"].get<double>() > -40.0);
     CHECK(result["rmsDb"].get<double>() < result["peakDb"].get<double>());
-    for (const char* id : {"t1", "t2", "t3"}) {
+    for (const std::string& id : {rig.track(0), rig.track(1), rig.track(2)}) {
       INFO("track " << id);
       REQUIRE(result["perTrack"].contains(id));
       CHECK(result["perTrack"][id]["silent"] == false);
     }
-    CHECK(result["perTrack"]["t1"]["peakDb"] == Approx(-6.0).margin(0.06));    // velocity 64 of 127
-    CHECK(result["perTrack"]["t3"]["peakDb"] == Approx(-12.0).margin(0.15));   // the 0.25 sine
+    CHECK(result["perTrack"][rig.track(0)]["peakDb"] == Approx(-6.0).margin(0.06));   // velocity 64 of 127
+    CHECK(result["perTrack"][rig.track(2)]["peakDb"] == Approx(-12.0).margin(0.15));  // the 0.25 sine
 
     double rate = 0;
     const auto audio = rig.read(rig.file("mix.wav"), &rate);
@@ -148,13 +152,14 @@ TEST_CASE("render covers start to the end of the last clip plus a tail, and repo
     CHECK(std::abs(audio.getSample(0, 24100)) < 1e-3f);  // released at the range end
   }
   SECTION("stems are post-fader and line up with the mix") {
-    const json result = rig.renderer->render({{"file", rig.file("s.wav")}, {"tracks", {"t1", "t2"}}, {"tailSec", 0}});
+    const std::string t1 = rig.track(0), t2 = rig.track(1), t3 = rig.track(2);
+    const json result = rig.renderer->render({{"file", rig.file("s.wav")}, {"tracks", {t1, t2}}, {"tailSec", 0}});
     REQUIRE(result["stems"].size() == 2);
-    CHECK(result["stems"]["t2"] == rig.file("s.t2.wav"));
+    CHECK(result["stems"][t2] == rig.file("s." + t2 + ".wav"));
     const auto mix = rig.read(rig.file("s.wav"));
-    const auto one = rig.read(rig.file("s.t1.wav"));
-    const auto two = rig.read(rig.file("s.t2.wav"));
-    const auto three = rig.renderer->analyze({{"track", "t3"}, {"tailSec", 0}});
+    const auto one = rig.read(rig.file("s." + t1 + ".wav"));
+    const auto two = rig.read(rig.file("s." + t2 + ".wav"));
+    const auto three = rig.renderer->analyze({{"track", t3}, {"tailSec", 0}});
     REQUIRE(one.getNumSamples() == mix.getNumSamples());
     REQUIRE(two.getNumSamples() == mix.getNumSamples());
     // t2: velocity 50, fader -6 dB, panned half left.
@@ -165,15 +170,25 @@ TEST_CASE("render covers start to the end of the last clip plus a tail, and repo
     for (const int sample : {100, 60000, 70000})
       CHECK(mix.getSample(0, sample) == Approx(one.getSample(0, sample) + two.getSample(0, sample)).margin(1e-5));
     CHECK(three["peakDb"] == Approx(-12.0).margin(0.15));
-    CHECK(three["track"] == "t3");
+    CHECK(three["track"] == t3);
   }
   SECTION("normalize scales the mix to the target peak") {
-    const json result = rig.renderer->render(
-        {{"file", rig.file("n.wav")}, {"normalize", true}, {"normalizePeakDb", -3.0}, {"bitDepth", 32}});
+    const std::string first = rig.track(0);
+    const json result = rig.renderer->render({{"file", rig.file("n.wav")},
+                                              {"normalize", true},
+                                              {"normalizePeakDb", -3.0},
+                                              {"bitDepth", 32},
+                                              {"tracks", {first}}});
     CHECK(result["peakDb"] == -3.0);
-    CHECK(result.contains("normalizeGainDb"));
+    REQUIRE(result.contains("normalizeGainDb"));
+    const double gainDb = result["normalizeGainDb"].get<double>();
     const auto audio = rig.read(rig.file("n.wav"));
     CHECK(audio.getMagnitude(0, audio.getNumSamples()) == Approx(std::pow(10.0, -3.0 / 20.0)).epsilon(1e-4));
+    // The stem and the per-track level got the same gain as the mix.
+    const auto stem = rig.read(rig.file("n." + first + ".wav"));
+    const double stemPeakDb = 20.0 * std::log10(stem.getMagnitude(0, stem.getNumSamples()));
+    CHECK(stemPeakDb == Approx(20.0 * std::log10(64.0 / 127.0) + gainDb).margin(0.06));
+    CHECK(result["perTrack"][first]["peakDb"].get<double>() == Approx(stemPeakDb).margin(0.06));
   }
   SECTION("flac, 16 bit, another sample rate") {
     const json result = rig.renderer->render({{"file", rig.file("out.flac")}, {"bitDepth", 16}, {"sampleRate", 44100}});
@@ -183,9 +198,12 @@ TEST_CASE("render covers start to the end of the last clip plus a tail, and repo
     const auto audio = rig.read(rig.file("out.flac"), &rate);
     CHECK(rate == 44100.0);
     CHECK(audio.getSample(0, 10) == Approx(64.0 / 127.0).margin(1e-4));
-    // The note at beat 2 = 1 s starts on the same musical time at the other rate.
-    CHECK(std::abs(audio.getSample(0, 44099)) < 1e-4f);
-    CHECK(audio.getSample(0, 44100) == Approx(32.0 / 127.0).margin(1e-4));
+    // The note at beat 2 = 1 s starts on the same musical time at the other rate. The
+    // echo of the second track still rings there (a slowly stepping DC), so look at the
+    // step the note makes rather than at absolute values.
+    const auto step = [&](int sample) { return audio.getSample(0, sample) - audio.getSample(0, sample - 1); };
+    CHECK(std::abs(step(44099)) < 1e-4f);
+    CHECK(step(44100) == Approx(32.0 / 127.0).margin(1e-4));
   }
   SECTION("analyze: false returns the basics only") {
     const json result = rig.renderer->render({{"file", rig.file("q.wav")}, {"analyze", false}});
@@ -202,15 +220,15 @@ TEST_CASE("render covers start to the end of the last clip plus a tail, and repo
     CHECK(std::filesystem::file_size(rig.dir.path() / "wave.png") > 2000);
   }
   SECTION("bad requests") {
-    CHECK(test::expectError([&] { rig.renderer->render({{"file", rig.file("x.wav")}, {"start", 8}}); }).code() == errc::state);
-    CHECK(test::expectError([&] { rig.renderer->render({{"file", rig.file("x.wav")}, {"tracks", {"t9"}}}); }).code() ==
+    CHECK(test::expectError([&] { rig.renderer->render({{"file", rig.file("x.wav")}, {"start", 8}}); }).code == errc::state);
+    CHECK(test::expectError([&] { rig.renderer->render({{"file", rig.file("x.wav")}, {"tracks", {"t9"}}}); }).code ==
           errc::notFound);
-    CHECK(test::expectError([&] { rig.renderer->render({{"file", rig.file("x.flac")}, {"bitDepth", 32}}); }).code() ==
+    CHECK(test::expectError([&] { rig.renderer->render({{"file", rig.file("x.flac")}, {"bitDepth", 32}}); }).code ==
           errc::invalid);
-    CHECK(test::expectError([&] { rig.renderer->render({{"file", rig.file("x.wav")}, {"format", "mp3"}}); }).code() ==
+    CHECK(test::expectError([&] { rig.renderer->render({{"file", rig.file("x.wav")}, {"format", "mp3"}}); }).code ==
           errc::invalid);
-    CHECK(test::expectError([&] { rig.renderer->analyze(json::object()); }).code() == errc::invalid);
-    CHECK(test::expectError([&] { rig.renderer->analyze({{"file", rig.file("missing.wav")}}); }).code() == errc::notFound);
+    CHECK(test::expectError([&] { rig.renderer->analyze(json::object()); }).code == errc::invalid);
+    CHECK(test::expectError([&] { rig.renderer->analyze({{"file", rig.file("missing.wav")}}); }).code == errc::notFound);
     CHECK_FALSE(std::filesystem::exists(rig.dir.path() / "x.wav"));
   }
 }
@@ -219,7 +237,7 @@ TEST_CASE("an empty project cannot be rendered", "[render]") {
   RenderRig rig;
   rig.start(false);
   const CommandError error = test::expectError([&] { rig.renderer->render({{"file", rig.file("x.wav")}}); });
-  CHECK(error.code() == errc::state);
+  CHECK(error.code == errc::state);
 }
 
 TEST_CASE("render removes plugin latency: the file starts where the range starts", "[render]") {
@@ -234,10 +252,10 @@ TEST_CASE("render removes plugin latency: the file starts where the range starts
   const json result = rig.renderer->render({{"file", rig.file("l.wav")}, {"tracks", {"*"}}, {"tailSec", 0}, {"bitDepth", 32}});
   CHECK(result["latencyCompensatedSamples"] == 300);
   CHECK(result["durationSec"] == 2.0);
-  for (const char* name : {"l.wav", "l.t1.wav", "l.t2.wav"}) {
+  for (const std::string& name : {std::string("l.wav"), "l." + rig.track(0) + ".wav", "l." + rig.track(1) + ".wav"}) {
     INFO(name);
     const auto audio = rig.read(rig.file(name));
-    const float level = std::string(name) == "l.wav" ? 2.0f : 1.0f;
+    const float level = name == "l.wav" ? 2.0f : 1.0f;
     REQUIRE(audio.getNumSamples() == 96000);
     CHECK(audio.getSample(0, 23999) == 0.0f);
     CHECK(audio.getSample(0, 24000) == level);

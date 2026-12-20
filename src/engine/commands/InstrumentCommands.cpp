@@ -144,7 +144,13 @@ void registerInstrumentCommands(CommandRegistry& registry, Engine& engine) {
         "Captures the plugin id and its complete state (for a sample player: the loaded library and patch). Describe "
         "the sound for whoever chooses it later: what it is, how it is played, its range, keyswitches, the drum map. "
         "Example articulations: [{\"name\":\"Legato\",\"keyswitch\":\"C0\"},{\"name\":\"Staccato\",\"keyswitch\":\"D0\"}]; "
-        "drumMap: {\"36\":\"Kick\",\"38\":\"Snare\"}; range: {\"low\":\"E1\",\"high\":\"G4\"}.";
+        "drumMap: {\"36\":\"Kick\",\"38\":\"Snare\"}; range: {\"low\":\"E1\",\"high\":\"G4\"}.\n"
+        "Sample players (Kontakt, Komplete Kontrol, BBC Symphony Orchestra) cannot be told through the plugin API to load "
+        "a library or patch, so a sound is set up once by hand: (1) track.setInstrument --track t1 --plugin \"vst3:Kontakt 8\"; "
+        "(2) plugin.showEditor --slot <slot> and load the library/patch in the plugin's window (plugin.screenshot shows "
+        "an agent what it displays); (3) instrument.save --slot <slot> --name ... with a description; (4) from then on "
+        "track.setInstrument --instrument <name> recreates exactly that sound on any track (the plugin reloads its "
+        "samples, which can take a few seconds). Saving the project keeps each slot's sound as well.";
     spec.params = schema::object({
         schema::str("slot", "Plugin slot whose sound to save").required(),
         schema::str("name", "Library name, e.g. \"Studio Drummer - Session Kit\"").required().nonEmpty(),

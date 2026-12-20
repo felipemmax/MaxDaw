@@ -195,7 +195,12 @@ TEST_CASE("transport.record commits one undo step with a clip per armed track", 
   CHECK(rig.session.project().tracks[1].clips.empty());
 
   // The take is playable: redo, play from the top, the instrument sounds at beat 1.
+  // (The key held through the stop is still down, and still sounding live, until released.)
   REQUIRE(rig.session.redo());
+  CHECK(rig.driver->out.left.back() == Approx(2.0f));
+  transport.player().pushLiveMidi(off(72), rig.driver->seconds);
+  rig.driver->run(1);
+  CHECK(rig.driver->out.left.back() == 0.0f);
   transport.playFrom(0.0);
   rig.driver->out = {};
   rig.driver->run(60);
@@ -212,7 +217,7 @@ TEST_CASE("recording details: count-in, latency, loop, nothing played", "[transp
     rig.session.transact("disarm", [&](Project& project) { project.tracks[0].arm = false; });
     rig.start();
     const CommandError error = test::expectError([&] { rig.transport->recordFrom(0.0, 0); });
-    CHECK(error.code() == errc::state);
+    CHECK(error.code == errc::state);
     CHECK_FALSE(rig.transport->isPlaying());
   }
   SECTION("stopping without having played a note changes nothing") {
@@ -349,9 +354,10 @@ TEST_CASE("the transport follows the project and reports its state", "[transport
 TEST_CASE("midi.send auditions a note on one track", "[transport]") {
   RecordingRig rig;
   std::shared_ptr<GateSynth> synth;
+  std::string empty;
   rig.session.transact("setup", [&](Project& project) {
     synth = addSynthTrack(project, rig.instances, {});
-    addTrack(project, "Empty");
+    empty = addTrack(project, "Empty").id;
   });
   rig.start();
   rig.transport->sendNote("t1", 64, 127, 20.0);
@@ -361,8 +367,8 @@ TEST_CASE("midi.send auditions a note on one track", "[transport]") {
   CHECK(rig.driver->out.left.back() == 0.0f);
   CHECK(synth->heldNotes() == 0);
 
-  CHECK(test::expectError([&] { rig.transport->sendNote("t9", 60, 100, 100); }).code() == errc::notFound);
-  CHECK(test::expectError([&] { rig.transport->sendNote("t2", 60, 100, 100); }).code() == errc::state);
+  CHECK(test::expectError([&] { rig.transport->sendNote("t9", 60, 100, 100); }).code == errc::notFound);
+  CHECK(test::expectError([&] { rig.transport->sendNote(empty, 60, 100, 100); }).code == errc::state);
 }
 
 TEST_CASE("transport and device commands work in an engine without an audio device", "[transport][device]") {
@@ -384,8 +390,15 @@ TEST_CASE("transport and device commands work in an engine without an audio devi
   run("track.add", {{"name", "Lead"}});
   CHECK(run("transport.status")["playing"] == false);
   CHECK(run("transport.seek", {{"bar", 3}})["beat"] == 8.0);
-  CHECK(test::expectError([&] { run("transport.seek", {{"bar", 3}, {"beat", 1}}); }).code() == errc::invalid);
-  CHECK(test::expectError([&] { run("transport.record"); }).code() == errc::state);
+  CHECK(test::expectError([&] { run("transport.seek", {{"bar", 3}, {"beat", 1}}); }).code == errc::invalid);
+  // At 110 bpm beat 4 is not a whole sample; the status still reads bar 2, beat 1.
+  run("tempo.set", {{"bpm", 110}});
+  const json barLine = run("transport.seek", {{"beat", 4}});
+  CHECK(barLine["beat"] == 4.0);
+  CHECK(barLine["bar"] == 2);
+  CHECK(barLine["beatInBar"] == 1.0);
+  run("tempo.set", {{"bpm", 120}});
+  CHECK(test::expectError([&] { run("transport.record"); }).code == errc::state);
 
   const json metronome = run("metronome.set", {{"enabled", true}, {"countInBars", 2}});
   CHECK(metronome["enabled"] == true);
@@ -406,10 +419,32 @@ TEST_CASE("transport and device commands work in an engine without an audio devi
   juce::Thread::sleep(50);
   CHECK(run("transport.status")["beat"] == beat);
 
+  // A take nobody played into: stop says so rather than staying silent about it.
+  run("track.set", {{"id", run("track.list")["tracks"][0]["id"]}, {"arm", true}});
+  CHECK(run("transport.record", {{"from", 0}, {"countInBars", 0}})["recording"] == true);
+  const json take = run("transport.stop");
+  CHECK(take["recorded"].empty());
+  CHECK(take.contains("note"));
+
   CHECK(run("device.audio.status")["clock"] == "internal");
   CHECK(run("device.audio.list").contains("types"));
   CHECK(run("device.midi.list")["inputs"].is_array());
+  // A keyboard that is not plugged in can be disabled ahead of time; it is listed with
+  // the activity fields the device dialog's LED reads.
+  CHECK(run("device.midi.set", {{"input", "MPK mini Plus"}, {"enabled", false}})["connected"] == false);
+  json remembered;
+  const json listed = run("device.midi.list");
+  for (const auto& input : listed["inputs"])
+    if (input["name"] == "MPK mini Plus") remembered = input;
+  REQUIRE(remembered.is_object());
+  CHECK(remembered["enabled"] == false);
+  CHECK(remembered["connected"] == false);
+  CHECK(remembered["active"] == false);
+  CHECK(remembered["lastMessageMsAgo"].is_null());
+  run("device.midi.set", {{"input", "MPK mini Plus"}, {"enabled", true}});
+  const json relisted = run("device.midi.list");
+  for (const auto& input : relisted["inputs"]) CHECK(input["name"] != "MPK mini Plus");
   CHECK(run("midi.panic")["panic"] == true);
-  CHECK(test::expectError([&] { run("midi.send", {{"track", "t1"}, {"pitch", 60}}); }).code() == errc::state);
-  CHECK(test::expectError([&] { run("device.audio.set"); }).code() == errc::invalid);
+  CHECK(test::expectError([&] { run("midi.send", {{"track", "t1"}, {"pitch", 60}}); }).code == errc::state);
+  CHECK(test::expectError([&] { run("device.audio.set"); }).code == errc::invalid);
 }

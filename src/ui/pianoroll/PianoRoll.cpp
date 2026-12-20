@@ -111,7 +111,10 @@ class ToolbarLook final : public juce::LookAndFeel_V4 {
   }
 
   juce::Font getTextButtonFont(juce::TextButton&, int) override { return theme::font(12.0f); }
-  juce::Font getComboBoxFont(juce::ComboBox&) override { return theme::font(12.0f); }
+  // The lane selector sits in the narrow header left of the lane.
+  juce::Font getComboBoxFont(juce::ComboBox& box) override {
+    return theme::font(box.getComponentID() == kLaneSelectorId ? 11.0f : 12.0f);
+  }
   juce::Font getPopupMenuFont() override { return theme::font(13.0f); }
   juce::Font getLabelFont(juce::Label&) override { return theme::font(12.0f); }
 
@@ -136,9 +139,11 @@ class ToolbarLook final : public juce::LookAndFeel_V4 {
   }
 
   void positionComboBoxText(juce::ComboBox& box, juce::Label& label) override {
-    label.setBounds(3, 0, box.getWidth() - 15, box.getHeight());
+    label.setBounds(1, 0, box.getWidth() - 12, box.getHeight());
     label.setFont(getComboBoxFont(box));
   }
+
+  static constexpr const char* kLaneSelectorId = "laneSelector";
 };
 
 // --- panes -------------------------------------------------------------------------
@@ -280,11 +285,12 @@ void Editor::buildToolbar() {
     // Enter and Escape hand the keyboard back to the grid, so shortcuts work again.
     field->onReturnKey = [this] { grabKeyboardFocus(); };
     field->onEscapeKey = [this, field] {
-      if (field == &velocityField_) velocityField_.setText(juce::String(defaultVelocity_), false);
+      if (field == &velocityField_) velocityEdited_ = false;
       grabKeyboardFocus();
       updateToolbarState();
     };
   }
+  velocityField_.onTextChange = [this] { velocityEdited_ = true; };
   velocityField_.onFocusLost = [this] { applyVelocityField(); };
   strengthField_.onFocusLost = [this] {
     strengthField_.setText(juce::String(juce::jlimit(0, 100, strengthField_.getText().getIntValue())), false);
@@ -301,13 +307,16 @@ void Editor::buildToolbar() {
   fitButton_.setTooltip("Zoom to fit the clip and its notes");
   fitButton_.onClick = [this] { zoomToFit(); };
 
+  // Short names: the selector is only as wide as the keyboard. Item ids follow LaneKind.
+  laneBox_.setComponentID(ToolbarLook::kLaneSelectorId);
   laneBox_.addItem("Velocity", 1);
-  laneBox_.addItem("CC1 Mod", 2);
-  laneBox_.addItem("CC64 Sus", 3);
-  laneBox_.addItem("CC11 Expr", 4);
+  laneBox_.addItem("Mod", 2);
+  laneBox_.addItem("Sustain", 3);
+  laneBox_.addItem("Expr", 4);
   laneBox_.addItem("Bend", 5);
   laneBox_.setSelectedId(1, juce::dontSendNotification);
-  laneBox_.setTooltip("What the bottom lane shows and edits");
+  laneBox_.setTooltip("What the bottom lane shows and edits: velocity, CC1 mod wheel, CC64 sustain pedal, "
+                      "CC11 expression or pitch bend");
   laneBox_.onChange = [this] {
     lane_ = static_cast<LaneKind>(juce::jlimit(0, 4, laneBox_.getSelectedId() - 1));
     pane(Pane::Lane).repaint();
@@ -504,6 +513,17 @@ double Editor::snapped(double projectBeat, bool bypass) const {
   return snapToGrid(context_.session.project(), projectBeat, gridStep());
 }
 
+// How far a point at `from` (project beats) moves when the mouse dragged it by
+// `offset`: onto the grid line nearest to where the mouse took it, but not at all
+// while that is still the line nearest to where it was. An off-grid note therefore
+// keeps its timing when it is only dragged to another pitch.
+double Editor::snappedOffset(double from, double offset, bool bypass) const {
+  if (!grid_.snap || bypass) return offset;
+  const double target = snapped(from + offset, false);
+  if (std::abs(target - snapped(from, false)) < 1e-9) return 0.0;
+  return target - from;
+}
+
 void Editor::updateTimeRange() {
   const ConstClipRef ref = clip();
   if (!ref) return;
@@ -599,7 +619,7 @@ void Editor::applyInitialView() {
   scrollBeat_ = ref.clip->start - 8.0 / pixelsPerBeat_;
   const int low = index_.empty() ? 55 : index_.minPitch();
   const int high = index_.empty() ? 67 : index_.maxPitch();
-  rowHeight_ = juce::jlimit(8, 16, height / (high - low + 7));
+  rowHeight_ = juce::jlimit(6, 16, height / (high - low + 7));
   clampView();
   scrollY_ = static_cast<int>(std::lround((127.5 - (low + high) * 0.5) * rowHeight_ - height * 0.5));
   clampView();
@@ -617,7 +637,9 @@ void Editor::repaintNotes() {
 }
 
 void Editor::timerCallback() {
-  if (!isShowing()) return;  // a hidden editor has no playhead to move
+  // Not isShowing(): a window an agent keeps hidden is still captured by
+  // ui.screenshot, and moving the playhead costs nothing when nothing is painted.
+  if (!isVisible()) return;
   if (errorUntil_ != 0 && juce::Time::getMillisecondCounter() > errorUntil_) {
     errorUntil_ = 0;
     errorText_.clear();
@@ -671,8 +693,10 @@ void Editor::resized() {
   const int rulerHeight = getHeight() < 380 ? 20 : 24;
   const juce::Rectangle<int> bottomBar = area.removeFromBottom(kScrollBarSize);
   const juce::Rectangle<int> rightBar = area.removeFromRight(kScrollBarSize);
-  // The lane never takes more than a third of the editor, however small that gets.
-  const int laneHeight = juce::jlimit(30, std::max(30, area.getHeight() / 3), laneHeight_);
+  // The lane never takes more than a third of the editor (a quarter when it is
+  // short), so the notes keep most of the room.
+  const int laneLimit = area.getHeight() / (area.getHeight() < 330 ? 4 : 3);
+  const int laneHeight = juce::jlimit(30, std::max(30, laneLimit), laneHeight_);
   juce::Rectangle<int> laneArea = area.removeFromBottom(laneHeight);
   pane(Pane::Divider).setBounds(area.removeFromBottom(kDividerHeight));
   juce::Rectangle<int> rulerArea = area.removeFromTop(rulerHeight);
@@ -740,17 +764,14 @@ void Editor::showStatus(const juce::String& text) {
       if (!selection_.empty()) shown += ", " + juce::String(selection_.size()) + " selected";
     }
   }
-  statusLabel_.setColour(juce::Label::textColourId, theme::textDim);
   statusLabel_.setText(shown, juce::dontSendNotification);
 }
 
-// A failed command: shown over the grid for a few seconds, never a dialog.
+// A failed command: shown in a strip over the bottom of the grid for a few seconds,
+// never a dialog.
 void Editor::showError(const juce::String& text) {
   errorText_ = text;
   errorUntil_ = juce::Time::getMillisecondCounter() + 6000;
-  statusLabel_.setColour(juce::Label::textColourId, theme::record);
-  statusLabel_.setText(text, juce::dontSendNotification);
-  statusLabel_.setTooltip(text);
   pane(Pane::Grid).repaint();
 }
 
@@ -773,17 +794,28 @@ void Editor::updateHoverStatus(Pane which, juce::Point<float> position) {
       }
     }
   } else if (which == Pane::Lane) {
-    text = laneBox_.getText() + " " + juce::String(laneValueAt(position.y)) + "  " +
+    text = laneName() + " " + juce::String(laneValueAt(position.y)) + "  " +
            juce::String(barBeatText(project, xToBeat(position.x)));
   } else if (which == Pane::Ruler) {
     text = juce::String(barBeatText(project, xToBeat(position.x)));
   }
   if (!selection_.empty()) text += "  |  " + juce::String(selection_.size()) + " sel";
-  if (errorUntil_ == 0) showStatus(text);
-  if (pitch != hoverPitch_) {
-    hoverPitch_ = pitch;
-    pane(Pane::Keys).repaint();
-  }
+  showStatus(text);
+  setHoverPitch(pitch);
+}
+
+// The row under the mouse is lit in the keyboard and the grid.
+void Editor::setHoverPitch(int pitch) {
+  if (pitch == hoverPitch_) return;
+  repaintRow(hoverPitch_);
+  hoverPitch_ = pitch;
+  repaintRow(hoverPitch_);
+}
+
+void Editor::repaintRow(int pitch) {
+  if (pitch < 0 || pitch > 127) return;
+  const int y = static_cast<int>(pitchToY(pitch));
+  for (const Pane p : {Pane::Keys, Pane::Grid}) pane(p).repaint(0, y, pane(p).getWidth(), rowHeight_);
 }
 
 }  // namespace pianoroll

@@ -172,6 +172,7 @@ json InstrumentLibrary::save(json meta, const std::vector<std::uint8_t>& state, 
   const std::string name = text(meta, "name");
   if (name.empty() || text(meta, "plugin").empty())
     throw CommandError(errc::invalid, "An instrument needs a name and a plugin");
+  if (directory_.empty()) throw CommandError(errc::unsupported, "This host keeps no instrument library on disk");
 
   // Reuse the file of an entry with this name; otherwise pick a free slug.
   std::filesystem::path file;

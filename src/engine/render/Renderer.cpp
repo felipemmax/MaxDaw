@@ -195,11 +195,15 @@ json Renderer::render(const json& options) {
                  {"tailSec", round3(product.audio.tailSec)}};
 
   if (options.value("normalize", false)) {
+    // One gain for the mix, the stems and the per-track levels, so stems still add up to the mix.
     const double target = options.value("normalizePeakDb", -1.0);
     const double peak = mix.getMagnitude(0, mix.getNumSamples());
     if (peak > 1e-6) {
       const double gainDb = target - analysis::gainToDb(peak);
-      mix.applyGain(static_cast<float>(std::pow(10.0, gainDb / 20.0)));
+      const double gain = std::pow(10.0, gainDb / 20.0);
+      mix.applyGain(static_cast<float>(gain));
+      for (auto& [index, stem] : product.audio.stems) stem.applyGain(static_cast<float>(gain));
+      for (auto& level : product.audio.trackLevels) level.applyGain(gain);
       result["normalizeGainDb"] = round1(gainDb);
     }
   }

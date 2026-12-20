@@ -331,11 +331,11 @@ class SynthDevice final : public BuiltinDevice {
   juce::AudioParameterChoice* osc1Wave_;
   juce::AudioParameterChoice* osc2Wave_;
   juce::AudioParameterChoice* filterType_;
-  juce::AudioParameterFloat *osc1Octave_, *osc1Level_, *osc2Semi_, *osc2Detune_, *osc2Level_, *noiseLevel_;
-  juce::AudioParameterFloat *cutoff_, *resonance_, *filterEnv_, *keyTrack_;
-  juce::AudioParameterFloat *fAttack_, *fDecay_, *fSustain_, *fRelease_;
-  juce::AudioParameterFloat *aAttack_, *aDecay_, *aSustain_, *aRelease_;
-  juce::AudioParameterFloat *velocity_, *lfoRate_, *vibrato_, *lfoCutoff_, *width_, *gain_;
+  FloatParameter *osc1Octave_, *osc1Level_, *osc2Semi_, *osc2Detune_, *osc2Level_, *noiseLevel_;
+  FloatParameter *cutoff_, *resonance_, *filterEnv_, *keyTrack_;
+  FloatParameter *fAttack_, *fDecay_, *fSustain_, *fRelease_;
+  FloatParameter *aAttack_, *aDecay_, *aSustain_, *aRelease_;
+  FloatParameter *velocity_, *lfoRate_, *vibrato_, *lfoCutoff_, *width_, *gain_;
 
   double sampleRate_ = 48000.0;
   Settings settings_;

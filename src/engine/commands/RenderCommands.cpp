@@ -30,7 +30,8 @@ void registerRenderCommands(CommandRegistry& registry, Engine& engine) {
       schema::str("format", "File format (default: from the file extension, else wav)").oneOf({"wav", "flac"}),
       schema::integer("bitDepth", "16 or 24; 32 = float (WAV only)").min(16).max(32).def(24),
       schema::num("sampleRate", "Render sample rate in Hz (default: the project's)").min(8000).max(384000),
-      schema::boolean("normalize", "Scale the mix so its peak is at normalizePeakDb").def(false),
+      schema::boolean("normalize", "Scale the mix (and stems, by the same gain) to peak at normalizePeakDb")
+          .def(false),
       schema::num("normalizePeakDb", "Peak level for normalize, in dBFS").min(-60).max(0).def(-1),
       schema::boolean("analyze", "Include the measurements (false: just durationSec, peakDb, perTrack)").def(true),
       schema::path("spectrogram", "Also write a spectrogram of the mix to this PNG file (1200x400)"),

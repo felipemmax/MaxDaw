@@ -137,6 +137,11 @@ class PluginHost final : public PluginService,
   std::atomic<int> catalogRevision_{0};
 };
 
+// What PluginHost::instantiate does, with the caller's format manager (the
+// self-test child process has no PluginHost). Message thread only.
+std::unique_ptr<juce::AudioProcessor> instantiatePlugin(juce::AudioPluginFormatManager& formats, const PluginInfo& plugin,
+                                                        double sampleRate, int blockSize);
+
 class Engine;
 // The engine's plugin module as its concrete type (for the plugin commands).
 // Throws CommandError E_UNSUPPORTED when the engine has none.

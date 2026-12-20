@@ -3,6 +3,7 @@
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "GraphTestSupport.h"
 
@@ -169,6 +170,7 @@ TEST_CASE("pan is constant power with unity at the centre", "[graph]") {
   addSynthTrack(project, instances, {{0, 8, 60, 127}});
   const auto levels = [&](double pan) {
     project.tracks[0].pan = pan;
+    for (auto& entry : instances.processors) entry.second->reset();  // the last pass left its note held
     const auto graph = compile(project, &instances);
     const Stereo out = play(*graph, 0, 2048);
     return std::pair<double, double>(out.left[1000], out.right[1000]);
@@ -197,13 +199,16 @@ TEST_CASE("automation moves volume, pan, mute and plugin parameters", "[graph]")
     const Stereo out = play(*graph, 0, 60000);
     const auto ideal = [](std::int64_t sample) { return std::pow(10.0, (-20.0 + 20.0 * sample / 48000.0) / 20.0); };
     CHECK(out.left[0] == Approx(0.1).epsilon(1e-4));
-    for (const std::int64_t sample : {512, 5120, 24064, 47616}) {
+    for (const std::int64_t sample : {512, 5120, 24064, 47104}) {
       INFO("sample " << sample);
       // The gain reaches the lane's value at the end of each block...
       CHECK(out.left[at(sample - 1)] == Approx(ideal(sample)).epsilon(2e-3));
       // ...and stays within a hair of the ideal curve inside it.
       CHECK(out.left[at(sample + 256)] == Approx(ideal(sample + 256)).epsilon(2e-3));
     }
+    // The block holding the lane's last point (beat 2 = sample 48000) ramps straight
+    // to it: off the bent ideal by less than 0.03 dB.
+    CHECK(out.left[at(47616 + 256)] == Approx(ideal(47616 + 256)).epsilon(4e-3));
     CHECK(out.left[at(50000)] == Approx(1.0).epsilon(1e-5));  // the last value holds
   }
   SECTION("the lane replaces the fader") {
@@ -575,6 +580,85 @@ TEST_CASE("live MIDI reaches armed tracks, auditions reach their track, panic si
   driver.run(1);
   CHECK(armed->heldNotes() == 0);
   CHECK(driver.out.left.back() == 0.0f);
+}
+
+TEST_CASE("a track's midiChannel hint sets the channel its instrument is played on", "[graph][player]") {
+  Project project;
+  TestInstances instances;
+  auto drums = addSynthTrack(project, instances, {{0, 1, 36, 100}});
+  auto keys = addSynthTrack(project, instances, {{0, 1, 60, 100}});
+  project.tracks[0].extra["midiChannel"] = 10;
+  project.tracks[0].clips[0].cc = {{0, 7, 90}};
+  project.tracks[0].arm = true;
+  project.tracks[1].arm = true;
+  Player player;
+  player.setGraph(compile(project, &instances, nullptr, {}, false));
+  PlayerDriver driver(player, 480);
+  player.play(0.0);
+  driver.run(60);  // past the note end at 24000
+  player.stop();
+  driver.run(1);
+
+  REQUIRE(drums->events.size() == 3);
+  CHECK(drums->events[0].status == 0xB9);  // controller, channel 10
+  CHECK(drums->events[1].status == 0x99);
+  CHECK(drums->events[2].status == 0x89);
+  REQUIRE(keys->events.size() == 2);
+  CHECK(keys->events[0].status == 0x90);  // no hint: channel 1
+  CHECK(keys->events[1].status == 0x80);
+
+  // Live input from a keyboard on channel 1 is re-channelled for the drum track only.
+  player.pushLiveMidi(juce::MidiMessage::noteOn(1, 38, static_cast<juce::uint8>(90)), driver.seconds);
+  driver.run(1);
+  CHECK(drums->events.back().status == 0x99);
+  CHECK(drums->events.back().data1 == 38);
+  CHECK(keys->events.back().status == 0x90);
+  CHECK(keys->events.back().data1 == 38);
+}
+
+TEST_CASE("note-offs an instrument misses while it is busy arrive with its next block", "[graph][player]") {
+  Project project;
+  TestInstances instances;
+  auto synth = addSynthTrack(project, instances, {{0, 0.5, 60, 127}});  // ends at sample 12000
+  Player player;
+  player.setGraph(compile(project, &instances, nullptr, {}, false));
+  PlayerDriver driver(player, 480);
+  player.play(0.0);
+  driver.run(20);
+  REQUIRE(synth->heldNotes() == 1);
+
+  // Another thread (a state change, say) holds the instrument while the note ends.
+  std::atomic<bool> locked{false}, release{false};
+  std::thread holder([&] {
+    const juce::ScopedLock lock(synth->getCallbackLock());
+    locked.store(true);
+    while (!release.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  });
+  while (!locked.load()) std::this_thread::yield();
+  driver.run(10);  // samples 9600..14400: the note-off at 12000 falls in here
+  CHECK(driver.out.left.back() == 0.0f);  // the busy instrument is silent, not stale
+  release.store(true);
+  holder.join();
+
+  driver.run(1);
+  CHECK(synth->heldNotes() == 0);
+  REQUIRE_FALSE(synth->events.empty());
+  CHECK(synth->events.back().status == 0x80);
+  CHECK(driver.out.left.back() == 0.0f);
+}
+
+TEST_CASE("a plugin that changes its latency is noticed", "[graph]") {
+  Project project;
+  TestInstances instances;
+  addSynthTrack(project, instances, {{0, 1, 60, 127}});
+  project.tracks[0].fx.push_back(makeSlot(project));
+  auto fx = instances.add<LatencyFx>(project.tracks[0].fx[0].id, 64);
+  const auto graph = compile(project, &instances);
+  CHECK(graph->latencySamples() == 64);
+  CHECK_FALSE(graph->latencyChanged());
+  fx->setLatencySamples(128);
+  CHECK(graph->latencyChanged());
+  CHECK(compile(project, &instances, nullptr, {}, true, graph.get())->latencySamples() == 128);
 }
 
 TEST_CASE("graphs are swapped under a running audio thread and released on the caller's thread", "[graph][player][stress]") {

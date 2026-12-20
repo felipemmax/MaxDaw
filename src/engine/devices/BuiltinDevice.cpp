@@ -18,6 +18,30 @@ juce::String formatValue(float value, const juce::String& unit) {
 
 }  // namespace
 
+FloatParameter::FloatParameter(const juce::ParameterID& id, const juce::String& name, juce::NormalisableRange<float> range,
+                               float defaultValue, juce::String unit)
+    : juce::RangedAudioParameter(id, name, juce::AudioProcessorParameterWithIDAttributes().withLabel(unit)),
+      range_(std::move(range)),
+      unit_(std::move(unit)),
+      default_(range_.convertTo0to1(range_.snapToLegalValue(defaultValue))),
+      normalised_(default_),
+      real_(range_.snapToLegalValue(range_.convertFrom0to1(default_))) {}
+
+void FloatParameter::setValue(float newValue) {
+  const float normalised = juce::jlimit(0.0f, 1.0f, newValue);
+  normalised_.store(normalised, std::memory_order_relaxed);
+  real_.store(range_.snapToLegalValue(range_.convertFrom0to1(normalised)), std::memory_order_relaxed);
+}
+
+juce::String FloatParameter::getText(float normalised, int maximumLength) const {
+  const juce::String text = formatValue(range_.snapToLegalValue(range_.convertFrom0to1(juce::jlimit(0.0f, 1.0f, normalised))), unit_);
+  return maximumLength > 0 ? text.substring(0, maximumLength) : text;
+}
+
+float FloatParameter::getValueForText(const juce::String& text) const {
+  return range_.convertTo0to1(juce::jlimit(range_.start, range_.end, text.getFloatValue()));
+}
+
 juce::AudioProcessor::BusesProperties BuiltinDevice::busesFor(bool instrument) {
   BusesProperties buses;
   if (!instrument) buses = buses.withInput("Input", juce::AudioChannelSet::stereo(), true);
@@ -46,15 +70,11 @@ bool BuiltinDevice::isBusesLayoutSupported(const BusesLayout& layouts) const {
 
 juce::AudioProcessorEditor* BuiltinDevice::createEditor() { return new juce::GenericAudioProcessorEditor(*this); }
 
-juce::AudioParameterFloat* BuiltinDevice::addFloat(const char* id, const char* name, float min, float max, float def,
-                                                   const char* unit, float centre, float step) {
+FloatParameter* BuiltinDevice::addFloat(const char* id, const char* name, float min, float max, float def, const char* unit,
+                                        float centre, float step) {
   juce::NormalisableRange<float> range(min, max, step);
   if (centre > min && centre < max) range.setSkewForCentre(centre);
-  const juce::String unitText(unit);
-  auto attributes = juce::AudioParameterFloatAttributes()
-                        .withLabel(unitText)
-                        .withStringFromValueFunction([unitText](float value, int) { return formatValue(value, unitText); });
-  auto* param = new juce::AudioParameterFloat(juce::ParameterID{id, 1}, name, range, def, attributes);
+  auto* param = new FloatParameter(juce::ParameterID{id, 1}, name, range, def, juce::String(unit));
   addParameter(param);
   byId_[id] = param;
   return param;

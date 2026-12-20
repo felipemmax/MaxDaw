@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <map>
 #include <memory>
 #include <string>
@@ -25,6 +26,32 @@
 
 namespace maxdaw::devices {
 
+// A continuous parameter whose real-world value is a pure function of its 0..1
+// value. juce::AudioParameterFloat keeps the real value instead, so its default
+// (0.002 s) and the same setting restored from a state (0.00199999986 s) differ in
+// the last bit and a reloaded project would not render bit-identically.
+class FloatParameter final : public juce::RangedAudioParameter {
+ public:
+  FloatParameter(const juce::ParameterID& id, const juce::String& name, juce::NormalisableRange<float> range, float defaultValue,
+                 juce::String unit);
+
+  float get() const noexcept { return real_.load(std::memory_order_relaxed); }
+
+  float getValue() const override { return normalised_.load(std::memory_order_relaxed); }
+  void setValue(float newValue) override;
+  float getDefaultValue() const override { return default_; }
+  juce::String getText(float normalised, int maximumLength) const override;
+  float getValueForText(const juce::String& text) const override;
+  const juce::NormalisableRange<float>& getNormalisableRange() const override { return range_; }
+
+ private:
+  juce::NormalisableRange<float> range_;
+  juce::String unit_;
+  float default_;
+  std::atomic<float> normalised_;
+  std::atomic<float> real_;
+};
+
 // One factory program: the device's defaults with these parameters changed.
 struct Program {
   std::string name;
@@ -44,7 +71,7 @@ class BuiltinDevice : public juce::AudioProcessor {
   const std::vector<Program>& programs() const { return programs_; }
 
   // Settings that are not numbers (the sampler's file). Listed after the numeric
-  // parameters by plugin.params and set with plugin.setParam --text.
+  // parameters by plugin.params and set with plugin.setParam --valueText.
   virtual std::vector<std::string> propertyNames() const { return {}; }
   virtual std::string property(std::string_view name) const;
   // Throws CommandError (E_NOT_FOUND unknown property, E_IO / E_INVALID bad value).
@@ -75,8 +102,8 @@ class BuiltinDevice : public juce::AudioProcessor {
   // Parameters are created in the constructor of the concrete device. `unit` is
   // appended to the displayed text ("440 Hz"); `centre` > 0 skews the range so that
   // value sits in the middle of the control (frequencies, times).
-  juce::AudioParameterFloat* addFloat(const char* id, const char* name, float min, float max, float def,
-                                      const char* unit = "", float centre = 0.0f, float step = 0.0f);
+  FloatParameter* addFloat(const char* id, const char* name, float min, float max, float def, const char* unit = "",
+                           float centre = 0.0f, float step = 0.0f);
   juce::AudioParameterChoice* addChoice(const char* id, const char* name, const juce::StringArray& choices,
                                         int defaultIndex);
   juce::AudioParameterBool* addBool(const char* id, const char* name, bool def);

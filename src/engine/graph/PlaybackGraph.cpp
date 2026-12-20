@@ -6,6 +6,7 @@
 
 #include "core/model/Validation.h"
 #include "core/util/Files.h"
+#include "engine/plugins/StereoAdapter.h"
 
 namespace maxdaw {
 
@@ -16,6 +17,15 @@ constexpr double kPi = 3.14159265358979323846;
 // Room for a dense block; beyond it note-ons are dropped rather than allocating.
 constexpr int kMidiBufferBytes = 1 << 16;
 constexpr int kMidiSoftLimitBytes = kMidiBufferBytes - 4096;
+// Note-offs and controllers kept for the next block when an instrument was busy.
+constexpr int kCarryBytes = 1 << 13;
+constexpr int kCarrySoftLimitBytes = kCarryBytes - 64;
+
+// What the graph runs is what the plugin module hands out; latency and parameters
+// belong to the plugin inside a stereo adapter.
+juce::AudioProcessor& pluginOf(juce::AudioProcessor& processor) { return StereoAdapter::unwrap(processor); }
+
+int latencyOf(juce::AudioProcessor& processor) { return std::max(0, pluginOf(processor).getLatencySamples()); }
 
 float dbToGain(double db) { return db <= limits::minVolumeDb ? 0.0f : static_cast<float>(std::pow(10.0, db / 20.0)); }
 
@@ -197,6 +207,9 @@ struct TrackRuntime {
   juce::AudioBuffer<float> input;   // what buses and sends delivered this block
   juce::AudioBuffer<float> buffer;  // the track's signal
   juce::MidiBuffer midi;
+  // Releases the instrument missed because it was busy (its callback lock was taken
+  // by a state change): delivered at the start of the next block so nothing hangs.
+  juce::MidiBuffer carry;
   std::array<std::uint8_t, 128> sequenceNotes{};  // notes the sequence has sounding
   bool sustainSent = false;
   bool bendSent = false;
@@ -206,6 +219,19 @@ struct TrackRuntime {
     input.clear();
     buffer.clear();
     midi.ensureSize(kMidiBufferBytes);
+    carry.ensureSize(kCarryBytes);
+  }
+
+  // Keeps what must not be lost from a block the instrument did not process.
+  void carryReleases() {
+    for (const auto metadata : midi) {
+      if (carry.data.size() > kCarrySoftLimitBytes) break;
+      const std::uint8_t* raw = metadata.data;
+      if (metadata.numBytes < 1) continue;
+      const int type = raw[0] & 0xF0;
+      const bool release = type == 0x80 || (type == 0x90 && metadata.numBytes >= 3 && raw[2] == 0);
+      if (release || type == 0xB0 || type == 0xE0) carry.addEvent(raw, metadata.numBytes, 0);
+    }
   }
 };
 
@@ -259,7 +285,7 @@ bool equalsIgnoreCase(const juce::String& a, const std::string& b) {
 }
 
 juce::AudioProcessorParameter* findParameter(juce::AudioProcessor& processor, const std::string& name) {
-  const auto& parameters = processor.getParameters();
+  const auto& parameters = pluginOf(processor).getParameters();
   if (!name.empty() && std::all_of(name.begin(), name.end(), [](char c) { return c >= '0' && c <= '9'; })) {
     const int index = std::atoi(name.c_str());
     return index < parameters.size() ? parameters[index] : nullptr;
@@ -381,6 +407,11 @@ struct PlaybackGraph::TrackNode {
   std::string id;
   std::string name;
   std::uint64_t key = 0;
+  // MIDI channel (0-based) of everything the instrument is sent; Track::extra
+  // "midiChannel" (1..16, 10 = drums, set by midi.import), else channel 1.
+  std::uint8_t channel = 0;
+  // An explicit channel also re-channels live input and auditions to it.
+  bool rechannelLive = false;
   bool armed = false;
   bool mute = false;
   double volumeDb = 0;
@@ -439,6 +470,17 @@ int PlaybackGraph::trackIndex(std::string_view id) const {
 
 int PlaybackGraph::trackLatency(int index) const { return nodes_[static_cast<std::size_t>(index)].outputLatency; }
 
+bool PlaybackGraph::latencyChanged() const {
+  const auto changed = [](const SlotNode& slot) {
+    return slot.processor != nullptr && !slot.bypass && latencyOf(*slot.processor) != slot.latency;
+  };
+  for (const auto& node : nodes_) {
+    if (node.instrument && changed(*node.instrument)) return true;
+    if (std::any_of(node.fx.begin(), node.fx.end(), changed)) return true;
+  }
+  return std::any_of(detail_->masterFx.begin(), detail_->masterFx.end(), changed);
+}
+
 // ---------------------------------------------------------------------------------
 // compile
 // ---------------------------------------------------------------------------------
@@ -467,7 +509,7 @@ std::shared_ptr<const PlaybackGraph> PlaybackGraph::compile(const CompileInput& 
     if (node.processor != nullptr) {
       node.channels =
           std::max(node.processor->getTotalNumInputChannels(), node.processor->getTotalNumOutputChannels());
-      node.latency = node.bypass ? 0 : std::max(0, node.processor->getLatencySamples());
+      node.latency = node.bypass ? 0 : latencyOf(*node.processor);
     } else if (input.instances != nullptr) {
       graph->warnings_.push_back("slot " + slot.id + " (" + slot.plugin + ") has no live plugin instance");
     }
@@ -486,6 +528,11 @@ std::shared_ptr<const PlaybackGraph> PlaybackGraph::compile(const CompileInput& 
     node.id = track.id;
     node.name = track.name;
     node.key = trackKey(track.id);
+    if (const auto channel = track.extra.find("midiChannel");
+        channel != track.extra.end() && channel->is_number_integer()) {
+      node.channel = static_cast<std::uint8_t>(std::clamp(channel->get<int>(), 1, 16) - 1);
+      node.rechannelLive = true;
+    }
     node.armed = track.arm;
     node.mute = track.mute;
     node.volumeDb = track.volumeDb;
@@ -897,19 +944,24 @@ void PlaybackGraph::process(const ProcessArgs& args) const {
     const TrackSequence& sequence = *node.sequence;
     juce::MidiBuffer& midi = runtime.midi;
     midi.clear();
+    const int channel = node.channel;
     const auto addMidi = [&](int status, int d1, int d2, int offset) {
       const std::uint8_t bytes[3] = {static_cast<std::uint8_t>(status), static_cast<std::uint8_t>(d1),
                                      static_cast<std::uint8_t>(d2)};
       midi.addEvent(bytes, 3, offset);
     };
 
-    // --- MIDI: housekeeping first, then the sequence, then live input ------------------
+    // --- MIDI: what the instrument missed, housekeeping, the sequence, live input --------
+    if (!runtime.carry.isEmpty()) {
+      for (const auto metadata : runtime.carry) midi.addEvent(metadata.data, metadata.numBytes, 0);
+      runtime.carry.clear();
+    }
     if (args.panic) {
-      for (int channel = 0; channel < 16; ++channel) {
-        addMidi(0xB0 | channel, 64, 0, 0);
-        addMidi(0xB0 | channel, 123, 0, 0);
-        addMidi(0xB0 | channel, 120, 0, 0);
-        addMidi(0xE0 | channel, 0, 64, 0);
+      for (int each = 0; each < 16; ++each) {
+        addMidi(0xB0 | each, 64, 0, 0);
+        addMidi(0xB0 | each, 123, 0, 0);
+        addMidi(0xB0 | each, 120, 0, 0);
+        addMidi(0xE0 | each, 0, 64, 0);
       }
       runtime.sequenceNotes.fill(0);
       runtime.sustainSent = false;
@@ -918,12 +970,12 @@ void PlaybackGraph::process(const ProcessArgs& args) const {
     if (args.releaseNotes || args.jumped) {
       for (int pitch = 0; pitch < 128; ++pitch) {
         if (runtime.sequenceNotes[static_cast<std::size_t>(pitch)] == 0) continue;
-        addMidi(0x80, pitch, 0, 0);
+        addMidi(0x80 | channel, pitch, 0, 0);
         runtime.sequenceNotes[static_cast<std::size_t>(pitch)] = 0;
       }
       // A pedal or bend the sequence left behind would colour whatever plays next.
-      if (runtime.sustainSent) addMidi(0xB0, 64, 0, 0);
-      if (runtime.bendSent) addMidi(0xE0, 0, 64, 0);
+      if (runtime.sustainSent) addMidi(0xB0 | channel, 64, 0, 0);
+      if (runtime.bendSent) addMidi(0xE0 | channel, 0, 64, 0);
       runtime.sustainSent = false;
       runtime.bendSent = false;
     } else if (args.graphChanged && args.playing) {
@@ -940,7 +992,7 @@ void PlaybackGraph::process(const ProcessArgs& args) const {
           }
         }
         if (held) continue;
-        addMidi(0x80, pitch, 0, 0);
+        addMidi(0x80 | channel, pitch, 0, 0);
         runtime.sequenceNotes[static_cast<std::size_t>(pitch)] = 0;
       }
     }
@@ -965,11 +1017,11 @@ void PlaybackGraph::process(const ProcessArgs& args) const {
         for (int number = 0; number < 128; ++number) {
           const int value = controller[static_cast<std::size_t>(number)];
           if (value < 0) continue;
-          addMidi(0xB0, number, value, 0);
+          addMidi(0xB0 | channel, number, value, 0);
           if (number == 64) runtime.sustainSent = true;
         }
         if (bendLsb >= 0) {
-          addMidi(0xE0, bendLsb, bendMsb, 0);
+          addMidi(0xE0 | channel, bendLsb, bendMsb, 0);
           runtime.bendSent = true;
         }
       }
@@ -993,7 +1045,7 @@ void PlaybackGraph::process(const ProcessArgs& args) const {
         } else {
           runtime.bendSent = true;
         }
-        addMidi(event->status, event->data1, event->data2, offset);
+        addMidi(event->status | channel, event->data1, event->data2, offset);
       }
     }
 
@@ -1001,7 +1053,10 @@ void PlaybackGraph::process(const ProcessArgs& args) const {
       const LiveMidiEvent& live = args.live[i];
       if (live.track == 0 ? !node.armed : live.track != node.key) continue;
       if (midi.data.size() > kMidiSoftLimitBytes) break;
-      midi.addEvent(live.data.data(), live.size, std::clamp(live.offset, 0, n - 1));
+      std::array<std::uint8_t, 3> data = live.data;
+      if (node.rechannelLive && data[0] >= 0x80 && data[0] < 0xF0)
+        data[0] = static_cast<std::uint8_t>((data[0] & 0xF0) | channel);
+      midi.addEvent(data.data(), live.size, std::clamp(live.offset, 0, n - 1));
     }
 
     // --- sources: instrument and audio clips, delayed to meet late bus input ---------------
@@ -1020,6 +1075,7 @@ void PlaybackGraph::process(const ProcessArgs& args) const {
       if (hasInstrument && !detail.runSlot(config_, *node.instrument, sourceL, sourceR, n, midi)) {
         std::memset(sourceL, 0, bytesFor(n));
         std::memset(sourceR, 0, bytesFor(n));
+        runtime.carryReleases();
       }
       if (args.playing)
         for (const auto& clip : sequence.audioClips) detail.renderClip(config_, clip, position, sourceL, sourceR, n);

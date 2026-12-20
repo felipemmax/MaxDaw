@@ -379,10 +379,10 @@ class DrumsDevice final : public BuiltinDevice {
     }
   }
 
-  juce::AudioParameterFloat *level_, *kickLevel_, *kickTune_, *kickDecay_, *kickClick_;
-  juce::AudioParameterFloat *snareLevel_, *snareTune_, *snareSnap_, *snareDecay_;
-  juce::AudioParameterFloat *hatLevel_, *hatDecay_, *hatTone_, *tomLevel_, *tomTune_, *tomDecay_;
-  juce::AudioParameterFloat *cymbalLevel_, *cymbalDecay_, *percLevel_, *drive_;
+  FloatParameter *level_, *kickLevel_, *kickTune_, *kickDecay_, *kickClick_;
+  FloatParameter *snareLevel_, *snareTune_, *snareSnap_, *snareDecay_;
+  FloatParameter *hatLevel_, *hatDecay_, *hatTone_, *tomLevel_, *tomTune_, *tomDecay_;
+  FloatParameter *cymbalLevel_, *cymbalDecay_, *percLevel_, *drive_;
 
   double sampleRate_ = 48000.0;
   Settings settings_;

@@ -87,7 +87,9 @@ TEST_CASE("integrated loudness matches the EBU reference signals", "[analysis]")
     silence.clear();
     append(signal, silence);
     const auto loudness = analysis::measureLoudness(signal, 48000);
-    CHECK(loudness.integrated == Approx(-23.0).margin(0.1));
+    // 97 whole blocks of programme plus 3 + 3 partly filled ones at its edges (3/4, 1/2
+    // and 1/4 of the energy), which pass both gates: 10 log10(100 / 103) = -0.13 LU.
+    CHECK(loudness.integrated == Approx(-23.13).margin(0.05));
     CHECK(loudness.maxMomentary == Approx(-23.0).margin(0.1));
     CHECK(loudness.momentary.front() == analysis::kSilenceLufs);
   }
@@ -173,11 +175,12 @@ TEST_CASE("the report describes level, dynamics, silence, spectrum and stereo im
     CHECK(report["peakDb"] == analysis::kSilenceDb);
     CHECK(report["lufs"] == analysis::kSilenceLufs);
 
-    append(buffer, sine(440, 1, -12));  // 1..2 s
+    // 997 Hz, where K-weighting reads a stereo sine's peak level as its loudness.
+    append(buffer, sine(997, 1, -12));  // 1..2 s
     juce::AudioBuffer<float> gap(2, 96000);
     gap.clear();
     append(buffer, gap);                // 2..4 s
-    append(buffer, sine(440, 1, -12));  // 4..5 s
+    append(buffer, sine(997, 1, -12));  // 4..5 s
     juce::AudioBuffer<float> tail(2, 24000);
     tail.clear();
     append(buffer, tail);               // 5..5.5 s
@@ -303,9 +306,9 @@ TEST_CASE("audio files are written deterministically and read back exactly", "[a
   CHECK(rate == 44100.0);
   CHECK(flac.getSample(1, 1234) == Approx(audio.getSample(1, 1234)).margin(1e-6));
 
-  CHECK(test::expectError([&] { writeAudioFile(audio, 48000, dir.path() / "x.wav", "wav", 20); }).code() == errc::invalid);
-  CHECK(test::expectError([&] { writeAudioFile(audio, 48000, dir.path() / "x.ogg", "ogg", 16); }).code() == errc::invalid);
-  CHECK(test::expectError([&] { readAudioFile(dir.path() / "x.wav", rate); }).code() == errc::notFound);
+  CHECK(test::expectError([&] { writeAudioFile(audio, 48000, dir.path() / "x.wav", "wav", 20); }).code == errc::invalid);
+  CHECK(test::expectError([&] { writeAudioFile(audio, 48000, dir.path() / "x.ogg", "ogg", 16); }).code == errc::invalid);
+  CHECK(test::expectError([&] { readAudioFile(dir.path() / "x.wav", rate); }).code == errc::notFound);
   files::writeBytesAtomic(dir.path() / "junk.wav", {1, 2, 3, 4});
-  CHECK(test::expectError([&] { readAudioFile(dir.path() / "junk.wav", rate); }).code() == errc::invalid);
+  CHECK(test::expectError([&] { readAudioFile(dir.path() / "junk.wav", rate); }).code == errc::invalid);
 }

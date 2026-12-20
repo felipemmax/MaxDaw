@@ -216,6 +216,13 @@ json DeviceHub::audioDeviceStatus() const {
     status["outputLatencyMs"] =
         std::round(10000.0 * device->getOutputLatencyInSamples() / std::max(1.0, sampleRate)) / 10.0;
     status["xruns"] = std::max(0, device->getXRunCount());
+    // What this device accepts (in WASAPI shared mode Windows fixes the rate).
+    json rates = json::array();
+    for (const double rate : device->getAvailableSampleRates()) rates.push_back(rate);
+    json sizes = json::array();
+    for (const int size : device->getAvailableBufferSizes()) sizes.push_back(size);
+    status["sampleRates"] = rates;
+    status["bufferSizes"] = sizes;
     return status;
   }
   if (isThreadRunning()) {
@@ -336,16 +343,24 @@ void DeviceHub::refreshMidiInputs() {
       if (port.input != nullptr) port.input->stop();
       port.input.reset();
     } else if (port.input == nullptr) {
-      port.input = juce::MidiInput::openDevice(info.identifier, this);
+      if (port.listener == nullptr) port.listener = std::make_unique<PortListener>(*this);
+      port.input = juce::MidiInput::openDevice(info.identifier, port.listener.get());
       if (port.input != nullptr) port.input->start();
     }
   }
 }
 
-void DeviceHub::handleIncomingMidiMessage(juce::MidiInput*, const juce::MidiMessage& message) {
-  // Clock, active sensing and other system messages carry nothing for an instrument.
+void DeviceHub::PortListener::handleIncomingMidiMessage(juce::MidiInput*, const juce::MidiMessage& message) {
+  // Clock, active sensing and other system messages carry nothing for an instrument,
+  // and would keep the activity LED lit.
   if (message.getRawDataSize() < 1 || message.getRawData()[0] >= 0xF0) return;
-  if (auto* client = client_.load()) client->midiInput(message, nowSeconds());
+  const double now = juce::Time::getMillisecondCounterHiRes();
+  lastMs_.store(now, std::memory_order_relaxed);
+  hub_.forwardMidi(message, now * 0.001);
+}
+
+void DeviceHub::forwardMidi(const juce::MidiMessage& message, double timeSeconds) {
+  if (auto* client = client_.load()) client->midiInput(message, timeSeconds);
 }
 
 std::vector<std::string> DeviceHub::midiInputNames() const {
@@ -356,21 +371,34 @@ std::vector<std::string> DeviceHub::midiInputNames() const {
 }
 
 json DeviceHub::listMidi() {
+  constexpr double kActiveMs = 300.0;
   json inputs = json::array();
   std::set<std::string> seen;
+  const double now = juce::Time::getMillisecondCounterHiRes();
   if (hardwareAllowed()) {
     for (const auto& info : juce::MidiInput::getAvailableDevices()) {
       const std::string name = toStd(info.name);
       seen.insert(name);
       const auto port = midiPorts_.find(toStd(info.identifier));
+      const bool open = port != midiPorts_.end() && port->second.input != nullptr;
+      const double last = open && port->second.listener != nullptr ? port->second.listener->lastMessageMs() : -1.0;
+      const double ago = last < 0 ? -1.0 : std::max(0.0, now - last);
       inputs.push_back({{"name", name},
                         {"enabled", disabledMidi_.count(name) == 0},
                         {"connected", true},
-                        {"open", port != midiPorts_.end() && port->second.input != nullptr}});
+                        {"open", open},
+                        {"lastMessageMsAgo", ago < 0 ? json(nullptr) : json(std::round(ago))},
+                        {"active", ago >= 0 && ago < kActiveMs}});
     }
   }
   for (const auto& name : disabledMidi_)
-    if (seen.count(name) == 0) inputs.push_back({{"name", name}, {"enabled", false}, {"connected", false}, {"open", false}});
+    if (seen.count(name) == 0)
+      inputs.push_back({{"name", name},
+                        {"enabled", false},
+                        {"connected", false},
+                        {"open", false},
+                        {"lastMessageMsAgo", nullptr},
+                        {"active", false}});
   return inputs;
 }
 

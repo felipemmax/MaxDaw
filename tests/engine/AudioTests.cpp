@@ -39,8 +39,8 @@ TEST_CASE("audio.import copies the file into the project and sizes the clip from
 
   SECTION("an unsaved project has nowhere to copy to") {
     const CommandError error = test::expectError([&] { rig.run("audio.import", {{"file", files::toUtf8(source)}}); });
-    CHECK(error.code() == errc::state);
-    CHECK(error.hint().find("project.save") != std::string::npos);
+    CHECK(error.code == errc::state);
+    CHECK(error.hint.find("project.save") != std::string::npos);
     CHECK(rig.session.project().tracks.empty());
   }
 
@@ -61,7 +61,7 @@ TEST_CASE("audio.import copies the file into the project and sizes the clip from
     CHECK(project.tracks[0].name == "loop");
     REQUIRE(project.tracks[0].clips.size() == 1);
     const Clip& clip = project.tracks[0].clips[0];
-    CHECK(clip.id == result["clip"]);
+    CHECK(clip.id == result["clip"].get<std::string>());
     CHECK(clip.type == ClipType::Audio);
     CHECK(clip.file == "audio/loop.wav");
     CHECK(clip.start == 0.0);
@@ -100,12 +100,12 @@ TEST_CASE("audio.import copies the file into the project and sizes the clip from
     CHECK(inPlace["file"] == "audio/loop-2.wav");
   }
   SECTION("bad input changes nothing") {
-    CHECK(test::expectError([&] { rig.run("audio.import", {{"file", files::toUtf8(rig.elsewhere.path() / "no.wav")}}); }).code() ==
+    CHECK(test::expectError([&] { rig.run("audio.import", {{"file", files::toUtf8(rig.elsewhere.path() / "no.wav")}}); }).code ==
           errc::notFound);
     files::writeBytesAtomic(rig.elsewhere.path() / "text.wav", {'n', 'o', 'p', 'e'});
-    CHECK(test::expectError([&] { rig.run("audio.import", {{"file", files::toUtf8(rig.elsewhere.path() / "text.wav")}}); }).code() ==
+    CHECK(test::expectError([&] { rig.run("audio.import", {{"file", files::toUtf8(rig.elsewhere.path() / "text.wav")}}); }).code ==
           errc::invalid);
-    CHECK(test::expectError([&] { rig.run("audio.import", {{"file", files::toUtf8(source)}, {"track", "t7"}}); }).code() ==
+    CHECK(test::expectError([&] { rig.run("audio.import", {{"file", files::toUtf8(source)}, {"track", "t7"}}); }).code ==
           errc::notFound);
     CHECK(rig.session.project().tracks.empty());
     CHECK_FALSE(rig.session.canUndo());
@@ -127,7 +127,7 @@ TEST_CASE("an imported clip is heard on the transport and in a render", "[audio]
 
   // The file is gone: playback and render say so instead of failing.
   std::filesystem::remove(rig.projectDir.path() / "audio" / "tone.wav");
-  rig.run("clip.set", {{"id", imported["clip"]}, {"gainDb", -3}});  // any edit recompiles the graph
+  rig.run("clip.set", {{"clip", imported["clip"]}, {"gainDb", -3}});  // any edit recompiles the graph
   const json status = rig.run("transport.status");
   REQUIRE(status.contains("warnings"));
   CHECK(status["warnings"][0].get<std::string>().find("tone.wav") != std::string::npos);

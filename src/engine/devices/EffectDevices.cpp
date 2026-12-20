@@ -59,7 +59,7 @@ class GainDevice final : public BuiltinDevice {
   }
 
  private:
-  juce::AudioParameterFloat *gain_, *pan_, *width_;
+  FloatParameter *gain_, *pan_, *width_;
   juce::AudioParameterBool* invert_;
   float coef_ = 1.0f, currentL_ = 1.0f, currentR_ = 1.0f;
   bool primed_ = false;
@@ -117,8 +117,8 @@ class EqDevice final : public BuiltinDevice {
   }
 
  private:
-  juce::AudioParameterFloat *lowCut_, *lowFreq_, *lowGain_, *mid1Freq_, *mid1Gain_, *mid1Q_;
-  juce::AudioParameterFloat *mid2Freq_, *mid2Gain_, *mid2Q_, *highFreq_, *highGain_, *output_;
+  FloatParameter *lowCut_, *lowFreq_, *lowGain_, *mid1Freq_, *mid1Gain_, *mid1Q_;
+  FloatParameter *mid2Freq_, *mid2Gain_, *mid2Q_, *highFreq_, *highGain_, *output_;
   double sampleRate_ = 48000.0;
   std::array<std::array<dsp::Biquad, 5>, 2> filters_;
 };
@@ -174,7 +174,7 @@ class CompressorDevice final : public BuiltinDevice {
   }
 
  private:
-  juce::AudioParameterFloat *threshold_, *ratio_, *attack_, *release_, *knee_, *makeup_, *mix_;
+  FloatParameter *threshold_, *ratio_, *attack_, *release_, *knee_, *makeup_, *mix_;
   double sampleRate_ = 48000.0;
   float reductionDb_ = 0.0f, held_ = 0.0f;
 };
@@ -249,7 +249,7 @@ class LimiterDevice final : public BuiltinDevice {
   }
 
  private:
-  juce::AudioParameterFloat *input_, *ceiling_, *release_;
+  FloatParameter *input_, *ceiling_, *release_;
   double sampleRate_ = 48000.0;
   int window_ = 0;
   std::vector<float> delayL_, delayR_, required_, held_;
@@ -333,7 +333,7 @@ class ReverbDevice final : public BuiltinDevice {
   }
 
  private:
-  juce::AudioParameterFloat *size_, *damping_, *width_, *preDelay_, *lowCut_, *mix_;
+  FloatParameter *size_, *damping_, *width_, *preDelay_, *lowCut_, *mix_;
   double sampleRate_ = 48000.0;
   juce::Reverb reverb_;
   std::vector<float> preL_, preR_;
@@ -421,7 +421,7 @@ class DelayDevice final : public BuiltinDevice {
   }
 
  private:
-  juce::AudioParameterFloat *time_, *feedback_, *lowCut_, *highCut_, *mix_;
+  FloatParameter *time_, *feedback_, *lowCut_, *highCut_, *mix_;
   juce::AudioParameterBool* pingPong_;
   double sampleRate_ = 48000.0;
   int length_ = 0, writeIndex_ = 0;
@@ -475,7 +475,7 @@ class ChorusDevice final : public BuiltinDevice {
     chorus_.setMix(mix_->get());
   }
 
-  juce::AudioParameterFloat *rate_, *depth_, *delay_, *feedback_, *mix_;
+  FloatParameter *rate_, *depth_, *delay_, *feedback_, *mix_;
   juce::dsp::Chorus<float> chorus_;
 };
 

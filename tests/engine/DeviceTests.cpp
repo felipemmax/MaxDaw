@@ -185,6 +185,7 @@ TEST_CASE("builtin:sampler maps one file across the keyboard and a folder by not
   restored->setStateInformation(state.getData(), static_cast<int>(state.getSize()));
   CHECK(restored->property("file") == sampler->property("file"));
   CHECK(realValue(*restored, "rootNote") == 69.0f);
+  // Bit-identical: a reloaded project renders exactly like the one that was saved.
   CHECK(identical(octaveUp, renderProcessor(*restored, {noteOn(0.0, 81)}, 0.4)));
 
   // Folder: each key plays the nearest named sample at its own pitch.

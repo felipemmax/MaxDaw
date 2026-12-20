@@ -85,6 +85,7 @@ void Transport::refresh() { rebuild(nullptr, true); }
 
 void Transport::projectChanged(const ChangeSet& changes, const Project& before) {
   const Project& project = session_.project();
+  if (changes.empty()) return;
   if (changes.transportOnly() && before.loop == project.loop) return;  // markers only
 
   if (devices_ != nullptr && before.sampleRate != project.sampleRate) devices_->setClockSampleRate(project.sampleRate);
@@ -154,6 +155,12 @@ void Transport::pump() {
   drainRecorded();
   if (offlineDepth_ == 0) {
     if (rateChanged_.exchange(false) && graphSampleRate_ != sampleRate()) rebuild(nullptr, false);
+    if (const auto graph = player_.graph(); graph != nullptr && graph->latencyChanged()) {
+      // A plugin changed its latency (another program, oversampling, lookahead): only
+      // the compensation delays change, every track keeps its compiled events.
+      const std::set<std::string> noTrackChanged;
+      rebuild(&noTrackChanged, false);
+    }
     if (devices_ != nullptr && !devices_->isRunning()) {
       // Someone is looking at the application, or playback lost its device: get audio going.
       bool wanted = player_.isPlaying();
@@ -287,11 +294,13 @@ json Transport::stopAndCommit() {
 
 json Transport::status() const {
   const Project& project = session_.project();
-  const double beat = player_.positionBeats();
+  // Rounded first, so that a position a hair before a bar line (sample positions do
+  // not convert back to exact beats) reads as that bar, not as beat 5 of the previous.
+  const double beat = round3(player_.positionBeats());
   const BarPosition position = beatToBarPosition(project, std::max(0.0, beat));
   json status = {{"playing", player_.isPlaying()},
                  {"recording", player_.isRecording()},
-                 {"beat", round3(beat)},
+                 {"beat", beat},
                  {"bar", position.bar},
                  {"beatInBar", round3(position.beat)},
                  {"seconds", round3(beatsToSeconds(project, beat))},

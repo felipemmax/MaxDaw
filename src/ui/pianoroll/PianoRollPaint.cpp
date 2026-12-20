@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 #include "ui/pianoroll/PianoRollEditor.h"
@@ -185,6 +186,10 @@ void Editor::paintGrid(juce::Graphics& g) {
     return;
   }
   const Clip& clipData = *ref.clip;
+  // Every change reaches projectChanged first; these only keep a paint that comes
+  // before it (or a colour change it did not report) from reading past the notes.
+  if (index_.size() != clipData.notes.size()) index_.rebuild(clipData.notes);
+  rebuildNoteColours();
 
   // Rows.
   g.fillAll(kWhiteRow);
@@ -465,6 +470,22 @@ int Editor::laneController() const {
   }
 }
 
+juce::String Editor::laneName() const {
+  switch (lane_) {
+    case LaneKind::Modulation:
+      return "CC1 mod wheel";
+    case LaneKind::Sustain:
+      return "CC64 sustain";
+    case LaneKind::Expression:
+      return "CC11 expression";
+    case LaneKind::PitchBend:
+      return "Pitch bend";
+    case LaneKind::Velocity:
+      break;
+  }
+  return "Velocity";
+}
+
 std::vector<Editor::ControllerPoint> Editor::lanePoints(const Clip& clipData) const {
   std::vector<ControllerPoint> points;
   if (lane_ == LaneKind::PitchBend) {
@@ -486,6 +507,8 @@ void Editor::paintLane(juce::Graphics& g) {
   const ConstClipRef ref = clip();
   if (!ref) return;
   const Clip& clipData = *ref.clip;
+  if (index_.size() != clipData.notes.size()) index_.rebuild(clipData.notes);
+  rebuildNoteColours();
   const float bottom = laneValueToY(0.0);
 
   g.setColour(theme::gridSub);
@@ -509,29 +532,38 @@ void Editor::paintLane(juce::Graphics& g) {
           preview[static_cast<std::size_t>(index)] = gesture_.velocities[i];
       }
     }
+    const auto velocityOf = [&](int index) {
+      if (!preview.empty() && preview[static_cast<std::size_t>(index)] >= 0) return preview[static_cast<std::size_t>(index)];
+      return notes[static_cast<std::size_t>(index)].velocity;
+    };
     const auto bar = [&](int index, bool selected) {
       const Note& note = notes[static_cast<std::size_t>(index)];
-      int velocity = note.velocity;
-      if (!preview.empty() && preview[static_cast<std::size_t>(index)] >= 0) velocity = preview[static_cast<std::size_t>(index)];
+      const int velocity = velocityOf(index);
       const float x = std::round(beatToX(clipData.start + note.start));
       const float noteWidth = static_cast<float>(note.length * pixelsPerBeat_) - 1.0f;
       const float width = juce::jlimit(2.0f, 6.0f, noteWidth);
       const float y = laneValueToY(velocity / 127.0);
-      const juce::Colour colour = selected ? colours::noteSelected
-                                           : noteColours_[static_cast<std::size_t>(juce::jlimit(0, 127, velocity))];
+      juce::Colour colour = selected ? colours::noteSelected
+                                     : noteColours_[static_cast<std::size_t>(juce::jlimit(0, 127, velocity))];
+      if (note.start >= clipData.length) colour = colour.withMultipliedAlpha(0.3f);  // never played
       g.setColour(colour);
       g.fillRect(x, y, width, bottom - y);
       // A cap as wide as the note (up to a point) tells chords and long notes apart.
       g.fillRect(x, y, juce::jlimit(width, 9.0f, noteWidth), 2.0f);
     };
-    std::vector<int> onTop;
-    index_.forEachInRange(from, to, [&](int index) {
-      if (isSelected(index))
-        onTop.push_back(index);
-      else
-        bar(index, false);
-    });
-    for (const int index : onTop) bar(index, true);
+    // Taller bars first, so the top of every bar of a chord stays visible; the
+    // selection over everything else. A counting sort: every note may be on screen.
+    std::vector<int> visible;
+    index_.forEachInRange(from, to, [&](int index) { visible.push_back(index); });
+    const auto order = [&](int index) {
+      return (isSelected(index) ? 128 : 0) + 127 - juce::jlimit(0, 127, velocityOf(index));
+    };
+    std::array<std::size_t, 257> slot{};
+    for (const int index : visible) ++slot[static_cast<std::size_t>(order(index)) + 1];
+    for (std::size_t k = 0; k < 256; ++k) slot[k + 1] += slot[k];
+    std::vector<int> sorted(visible.size());
+    for (const int index : visible) sorted[slot[static_cast<std::size_t>(order(index))]++] = index;
+    for (const int index : sorted) bar(index, isSelected(index));
     if (gesture_.mode == Mode::VelocityLine && gesture_.moved) {
       g.setColour(colours::editCursor);
       g.drawLine(juce::Line<float>(gesture_.down, gesture_.current), 1.5f);
@@ -573,7 +605,7 @@ void Editor::paintLane(juce::Graphics& g) {
     } else if (points.empty()) {
       g.setColour(theme::textDim.withAlpha(0.7f));
       g.setFont(theme::font(11.0f));
-      g.drawText("Drag to draw " + laneBox_.getText() + "; right-drag erases", bounds.reduced(8, 0),
+      g.drawText("No " + laneName() + " events. Drag to draw; right-drag erases.", bounds.reduced(8, 0),
                  juce::Justification::centredLeft, true);
     }
   }

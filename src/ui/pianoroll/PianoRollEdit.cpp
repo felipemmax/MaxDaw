@@ -36,16 +36,15 @@ juce::String describe(const char* command, const CommandError& error) {
 
 // --- running commands ----------------------------------------------------------------------
 
-bool Editor::run(const char* command, const json& params, bool reportErrors) {
+std::optional<json> Editor::call(const char* command, const json& params, bool reportErrors) {
   try {
-    context_.registry.run(context_.commands, command, params);
-    return true;
+    return context_.registry.run(context_.commands, command, params);
   } catch (const CommandError& error) {
     if (reportErrors) showError(describe(command, error));
   } catch (const std::exception& error) {
     if (reportErrors) showError(juce::String(command) + ": " + juce::String::fromUTF8(error.what()));
   }
-  return false;
+  return std::nullopt;
 }
 
 // Several commands as one undo step, all or nothing.
@@ -69,10 +68,11 @@ std::optional<std::vector<int>> Editor::indicesFor(const std::vector<Note>& note
   return indices;
 }
 
-std::string Editor::newGestureKey() { return "pianoroll-" + clipId_ + "-" + std::to_string(++gestureCounter_); }
-
 void Editor::audition(int pitch, int velocity) {
   if (!audition_ || trackId_.empty()) return;
+  // A track without an instrument has nothing to sound; that is not an error.
+  const ConstClipRef ref = clip();
+  if (!ref || !ref.track->instrument) return;
   const json params = {{"track", trackId_},
                        {"pitch", juce::jlimit(0, 127, pitch)},
                        {"velocity", juce::jlimit(1, 127, velocity)},
@@ -85,34 +85,30 @@ void Editor::seekTransport(double beat) {
   if (context_.registry.find("transport.seek") != nullptr) run("transport.seek", {{"beat", beat}}, false);
 }
 
-void Editor::undoRedo(bool redo) {
-  for (const char* name : redo ? std::initializer_list<const char*>{"project.redo", "redo"}
-                               : std::initializer_list<const char*>{"project.undo", "undo"}) {
-    if (context_.registry.find(name) != nullptr) {
-      run(name, json::object());
-      return;
-    }
-  }
-  try {
-    if (redo)
-      context_.session.redo();
-    else
-      context_.session.undo();
-  } catch (const std::exception& error) {
-    showError(juce::String::fromUTF8(error.what()));
-  }
-}
+// Through the command, like every other edit, so the window's command log shows it.
+void Editor::undoRedo(bool redo) { run(redo ? "project.redo" : "project.undo", json::object()); }
 
 // --- building blocks -------------------------------------------------------------------------
 
-bool Editor::moveNotes(const std::vector<Note>& notes, double dBeats, int dPitch, const std::string& gesture) {
-  const auto indices = indicesFor(notes);
-  if (!indices || indices->empty()) return false;
+std::optional<std::vector<Note>> Editor::moveNotes(const std::vector<Note>& notes, double dBeats, int dPitch) {
+  // A copy first: `notes` may be the selection, which the command's change
+  // notification prunes to the notes that still exist (not these, once moved).
+  std::vector<Note> moved = notes;
+  const auto indices = indicesFor(moved);
+  if (!indices || indices->empty()) return std::nullopt;
   json params = {{"clip", clipId_}, {"indices", *indices}};
   if (dBeats != 0) params["dBeats"] = dBeats;
   if (dPitch != 0) params["dPitch"] = dPitch;
-  if (!gesture.empty()) params["gesture"] = gesture;
-  return run("note.move", params);
+  const std::optional<json> result = call("note.move", params);
+  if (!result) return std::nullopt;
+  const double appliedBeats = result->value("dBeats", dBeats);
+  const int appliedPitch = result->value("dPitch", dPitch);
+  // The same arithmetic as the command, so the notes compare equal to the clip's.
+  for (Note& note : moved) {
+    note.start = std::max(0.0, note.start + appliedBeats);
+    note.pitch += appliedPitch;
+  }
+  return moved;
 }
 
 bool Editor::addNotes(const std::vector<Note>& notes) {
@@ -181,41 +177,41 @@ bool Editor::gridFollowsClip(double step) const {
 
 void Editor::commitMove(const Gesture& gesture) {
   if (gesture.dBeats == 0 && gesture.dPitch == 0) return;
-  std::vector<Note> moved = gesture.originals;
-  for (Note& note : moved) {
-    note.start += gesture.dBeats;
-    note.pitch += gesture.dPitch;
+  if (gesture.copy) {
+    std::vector<Note> copies = gesture.originals;
+    for (Note& note : copies) {
+      note.start += gesture.dBeats;
+      note.pitch += gesture.dPitch;
+    }
+    if (addNotes(copies)) setSelection(std::move(copies));
+    return;
   }
-  const bool done = gesture.copy ? addNotes(moved) : moveNotes(gesture.originals, gesture.dBeats, gesture.dPitch);
-  if (done) setSelection(std::move(moved));
+  if (auto moved = moveNotes(gesture.originals, gesture.dBeats, gesture.dPitch)) setSelection(std::move(*moved));
 }
 
 void Editor::commitResize(const Gesture& gesture) {
-  std::vector<Note> resized = gesture.originals;
-  if (gesture.mode == Mode::ResizeRight) {
-    if (gesture.dLength == 0) return;
-    const auto indices = indicesFor(gesture.originals);
-    if (!indices) return;
-    for (Note& note : resized) note.length += gesture.dLength;
-    if (run("note.resize", {{"clip", clipId_}, {"indices", *indices}, {"dDur", gesture.dLength}}))
-      setSelection(std::move(resized));
-    return;
-  }
-
-  // The left edge: the notes start later and get shorter by the same amount. Two
-  // commands under one gesture key are one undo step.
-  if (gesture.dBeats == 0) return;
-  const std::string key = newGestureKey();
-  if (!moveNotes(gesture.originals, gesture.dBeats, 0, key)) return;
-  for (Note& note : resized) note.start += gesture.dBeats;
-  const auto indices = indicesFor(resized);
+  const bool left = gesture.mode == Mode::ResizeLeft;
+  const double delta = left ? gesture.dBeats : gesture.dLength;
+  if (delta == 0) return;
+  const auto indices = indicesFor(gesture.originals);
   if (!indices) return;
-  if (!run("note.resize", {{"clip", clipId_}, {"indices", *indices}, {"dDur", -gesture.dBeats}, {"gesture", key}})) {
-    setSelection(std::move(resized));
+  std::vector<Note> resized = gesture.originals;
+  if (!left) {
+    for (Note& note : resized) note.length += delta;
+    if (run("note.resize", {{"clip", clipId_}, {"indices", *indices}, {"dDur", delta}})) setSelection(std::move(resized));
     return;
   }
-  for (Note& note : resized) note.length -= gesture.dBeats;
-  setSelection(std::move(resized));
+  // The left edge: the notes start later and get shorter by the same amount. note.move
+  // keeps the order of the notes, so the indices are still right for the resize.
+  const json commands = json::array({
+      {{"cmd", "note.move"}, {"params", {{"clip", clipId_}, {"indices", *indices}, {"dBeats", delta}}}},
+      {{"cmd", "note.resize"}, {"params", {{"clip", clipId_}, {"indices", *indices}, {"dDur", -delta}}}},
+  });
+  for (Note& note : resized) {
+    note.start = std::max(0.0, note.start + delta);
+    note.length -= delta;
+  }
+  if (runBatch(commands)) setSelection(std::move(resized));
 }
 
 void Editor::commitDraw(const Gesture& gesture) {
@@ -330,14 +326,10 @@ void Editor::nudge(double dBeats, int dPitch) {
   dBeats = std::max(dBeats, -earliest);
   dPitch = juce::jlimit(-lowest, 127 - highest, dPitch);
   if (dBeats == 0 && dPitch == 0) return;
-  std::vector<Note> moved = selection_;
-  for (Note& note : moved) {
-    note.start += dBeats;
-    note.pitch += dPitch;
-  }
-  if (!moveNotes(selection_, dBeats, dPitch)) return;
-  if (dPitch != 0 && moved.size() == 1) audition(moved.front().pitch, moved.front().velocity);
-  setSelection(std::move(moved));
+  auto moved = moveNotes(selection_, dBeats, dPitch);
+  if (!moved) return;
+  if (dPitch != 0 && moved->size() == 1) audition(moved->front().pitch, moved->front().velocity);
+  setSelection(std::move(*moved));
 }
 
 void Editor::copySelection(bool cut) {
@@ -464,16 +456,15 @@ void Editor::humanize() {
     runOnSelection("clip.humanize", params);
 }
 
+// The field shows the velocity of the first selected note: only typing in it sets the
+// selection, so clicking through it does not flatten velocities that differ.
 void Editor::applyVelocityField() {
+  if (!velocityEdited_) return;
+  velocityEdited_ = false;
   const int value = juce::jlimit(1, 127, velocityField_.getText().getIntValue());
   velocityField_.setText(juce::String(value), false);
-  if (selection_.empty()) {
-    defaultVelocity_ = value;
-    return;
-  }
-  if (value == selection_.front().velocity) return;  // the field only showed the selection
   defaultVelocity_ = value;
-  runOnSelection("clip.velocity", {{"set", value}});
+  if (!selection_.empty()) runOnSelection("clip.velocity", {{"set", value}});
 }
 
 }  // namespace maxdaw::pianoroll

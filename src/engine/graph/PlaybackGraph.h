@@ -56,8 +56,14 @@
 // outputs, pre/post sends and the bus's own clips/instrument — is delayed so all
 // paths arrive aligned. latencySamples() is the constant delay of the whole mix; the
 // offline renderer removes it, realtime playback does not move the playhead for it.
-// Not compensated: latency that a plugin changes after compile (picked up at the
-// next compile), bypassed slots (counted as zero), and live MIDI input.
+// Not compensated: bypassed slots (counted as zero; bypassing a latent plugin shifts
+// its track earlier), live MIDI input and the metronome. A plugin that changes its
+// latency is compensated from the next compile (the transport checks latencyChanged()
+// on its timer and recompiles).
+//
+// MIDI channel: a track's events go to its instrument on Track::extra "midiChannel"
+// (1..16; midi.import sets 10 for drums), else on channel 1. With an explicit channel,
+// live input and auditions are re-channelled to it too.
 
 namespace maxdaw {
 
@@ -134,6 +140,9 @@ class PlaybackGraph {
 
   // Delay of the master output in samples (see "Latency compensation").
   int latencySamples() const { return totalLatency_; }
+  // True when a processor now reports another latency than it did at compile, so a
+  // recompile is needed to compensate it. Message thread.
+  bool latencyChanged() const;
   int trackCount() const;
   const std::string& trackId(int index) const;
   const std::string& trackName(int index) const;

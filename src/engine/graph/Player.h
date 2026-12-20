@@ -60,8 +60,9 @@ class Player {
   // Note-on now on one track's instrument, note-off after `seconds`.
   void audition(std::uint64_t track, int pitch, int velocity, double seconds);
   void panic();
-  // Waits until the processing thread has executed every command sent so far (runs
-  // them inline when no thread is attached). False on timeout.
+  // Waits until the processing thread has executed every command sent so far and
+  // published the result, so isPlaying()/positionBeats() reflect them (runs them inline
+  // when no thread is attached). False on timeout.
   bool sync(int timeoutMs = 250);
 
   // Exclusive access for an offline render: after suspend() returns the processing
@@ -132,6 +133,8 @@ class Player {
   std::atomic<const PlaybackGraph*> retired_{nullptr};
   SpscQueue<Command, 256> commands_;
   std::atomic<std::uint64_t> commandsDone_{0};
+  // commandsDone_ as of the last publish(): what isPlaying() and friends already show.
+  std::atomic<std::uint64_t> commandsPublished_{0};
   SpscQueue<LiveItem, 2048> liveIn_;
   juce::SpinLock liveProducers_;
   SpscQueue<RecordedMidi, 8192> recorded_;

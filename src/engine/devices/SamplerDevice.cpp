@@ -330,7 +330,7 @@ class SamplerDevice final : public BuiltinDevice {
     }
   }
 
-  juce::AudioParameterFloat *root_, *tune_, *attack_, *decay_, *sustain_, *release_, *velocity_, *gain_;
+  FloatParameter *root_, *tune_, *attack_, *decay_, *sustain_, *release_, *velocity_, *gain_;
   juce::AudioParameterBool* oneShot_;
 
   juce::AudioFormatManager formats_;

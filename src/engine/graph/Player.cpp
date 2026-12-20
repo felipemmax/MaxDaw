@@ -132,7 +132,7 @@ bool Player::sync(int timeoutMs) {
       numLive_ = 0;  // nothing will play auditions queued while detached
       return true;
     }
-    if (commandsDone_.load() >= target) return true;
+    if (commandsPublished_.load(std::memory_order_acquire) >= target) return true;
     if (std::chrono::steady_clock::now() >= deadline) return false;
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
@@ -254,6 +254,8 @@ void Player::publish() {
   recordingPublished_.store(recording_, std::memory_order_relaxed);
   if (current_ != nullptr)
     beatPublished_.store(current_->timebase().sampleToBeat(position_), std::memory_order_relaxed);
+  // Last: sync() returns once the state its commands produced is readable.
+  commandsPublished_.store(commandsDone_.load(std::memory_order_relaxed), std::memory_order_release);
 }
 
 void Player::addLive(std::uint64_t track, int offset, std::uint8_t status, std::uint8_t d1, std::uint8_t d2) {

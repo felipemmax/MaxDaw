@@ -28,14 +28,19 @@ void registerTransportCommands(CommandRegistry& registry, Engine& engine) {
     CommandSpec spec;
     spec.name = "transport.stop";
     spec.summary = "Stop playback; a recording in progress becomes clips (one undo step)";
-    spec.details = "The position stays where it stopped. 'recorded' lists the clips a recording created.";
+    spec.details =
+        "The position stays where it stopped. When a recording ends, 'recorded' lists the clips it created "
+        "([{track, clip, notes}]; empty when no MIDI arrived).";
     spec.params = schema::none();
     spec.examples = {"maxdaw transport.stop"};
     registry.add(std::move(spec), [&engine](CommandContext&, const json&) {
       Transport& transport = transportOf(engine);
+      const bool wasRecording = transport.isRecording();
       const json committed = transport.stopAndCommit();
       json status = transport.status();
-      if (!committed["recorded"].empty()) status["recorded"] = committed["recorded"];
+      if (wasRecording || !committed["recorded"].empty()) status["recorded"] = committed["recorded"];
+      if (wasRecording && committed["recorded"].empty())
+        status["note"] = "No MIDI arrived from the enabled inputs (device.midi.list), so nothing was recorded.";
       return status;
     });
   }

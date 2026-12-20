@@ -20,7 +20,7 @@ const std::vector<Entry>& entries() {
        createDrumsDevice},
       {{"sampler", "MaxDaw Sampler", true,
         "Plays one audio file across the keyboard, or a folder of files named by note; set 'file' or 'folder' with "
-        "plugin.setParam --text"},
+        "plugin.setParam --valueText"},
        createSamplerDevice},
       {{"gain", "MaxDaw Gain", false, "Gain, pan, stereo width, polarity"}, createGainDevice},
       {{"eq", "MaxDaw EQ", false, "4-band EQ: low shelf, two peaks, high shelf, plus a low cut"}, createEqDevice},

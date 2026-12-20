@@ -182,6 +182,8 @@ class Editor final : public PianoRoll,
   juce::Colour trackColour() const;
 
   // --- view (PianoRoll.cpp) --------------------------------------------------------
+  void setHoverPitch(int pitch);
+  void repaintRow(int pitch);
   const PaneComponent& gridPane() const { return *panes_[static_cast<std::size_t>(Pane::Grid)]; }
   PaneComponent& pane(Pane p) { return *panes_[static_cast<std::size_t>(p)]; }
   const PaneComponent& pane(Pane p) const { return *panes_[static_cast<std::size_t>(p)]; }
@@ -192,6 +194,7 @@ class Editor final : public PianoRoll,
   double visibleBeats() const { return gridPane().getWidth() / pixelsPerBeat_; }
   double gridStep() const { return grid_.stepBeats(); }
   double snapped(double projectBeat, bool bypass) const;
+  double snappedOffset(double from, double offset, bool bypass) const;
   void updateTimeRange();
   void clampView();
   void updateScrollBars();
@@ -250,6 +253,7 @@ class Editor final : public PianoRoll,
   int laneMin() const { return lane_ == LaneKind::PitchBend ? -8192 : (lane_ == LaneKind::Velocity ? 1 : 0); }
   int laneMax() const { return lane_ == LaneKind::PitchBend ? 8191 : 127; }
   int laneController() const;
+  juce::String laneName() const;
   std::vector<ControllerPoint> lanePoints(const Clip& clip) const;
   void drawControllerTo(juce::Point<float> position);
   void updateVelocityLine();
@@ -257,12 +261,16 @@ class Editor final : public PianoRoll,
   double newNoteLength() const;
 
   // --- edits (PianoRollEdit.cpp) -------------------------------------------------------
-  bool run(const char* command, const json& params, bool reportErrors = true);
+  std::optional<json> call(const char* command, const json& params, bool reportErrors = true);
+  bool run(const char* command, const json& params, bool reportErrors = true) {
+    return call(command, params, reportErrors).has_value();
+  }
   bool runBatch(const json& commands);
   std::optional<std::vector<int>> indicesFor(const std::vector<Note>& notes);
-  std::string newGestureKey();
   void audition(int pitch, int velocity);
-  bool moveNotes(const std::vector<Note>& notes, double dBeats, int dPitch, const std::string& gesture = {});
+  // note.move on `notes`; the result is `notes` where the command put them (it may
+  // clamp the offsets at the clip start or the MIDI range), nullopt when it failed.
+  std::optional<std::vector<Note>> moveNotes(const std::vector<Note>& notes, double dBeats, int dPitch);
   bool setNotes(const std::vector<Note>& before, const std::vector<Note>& after, const std::vector<Note>& added = {});
   bool runOnSelection(const char* command, json params);
   bool gridFollowsClip(double step) const;
@@ -322,9 +330,13 @@ class Editor final : public PianoRoll,
   bool audition_ = true;
   bool follow_ = true;
   bool auditionErrorShown_ = false;
+  bool velocityEdited_ = false;  // typed into since it last showed a value
 
   Gesture gesture_;
-  unsigned gestureCounter_ = 0;
+  // The note the last click of the draw tool added, so that the double-click it may
+  // be the first half of does not erase it again.
+  std::optional<Note> justDrawn_;
+  juce::uint32 justDrawnAt_ = 0;
   juce::String errorText_;
   juce::uint32 errorUntil_ = 0;
   std::vector<juce::Colour> noteColours_;  // by velocity, for the current track colour

@@ -9,6 +9,7 @@
 
 #include "core/commands/CommandError.h"
 #include "core/util/Files.h"
+#include "engine/plugins/PluginSelftest.h"
 
 namespace maxdaw {
 
@@ -144,6 +145,7 @@ ScanResult scanPluginInChildProcess(const juce::File& scannerExecutable, const P
 }
 
 bool runPluginScanChildIfRequested(const juce::StringArray& commandLine) {
+  if (selftest::startSelftestChildIfRequested(commandLine)) return true;
   if (!commandLine.contains("--scan-plugin")) return false;
 #if JUCE_WINDOWS
   // Die quietly: no "has stopped working" dialog for the parent to time out on.
