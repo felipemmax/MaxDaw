@@ -11,6 +11,8 @@ notified of new versions, click **Watch → Custom → Releases** on the
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-21
+
 ### Fixed
 
 - Closing the window of a MaxDaw an agent started no longer leaves the music playing
@@ -44,5 +46,6 @@ First public release. Windows x64 only.
   with replies and resolution, for human/agent collaboration.
 - Portable Windows build on the Releases page (`MaxDaw-App.exe`, no installer needed).
 
-[Unreleased]: https://github.com/felipemmax/MaxDaw/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/felipemmax/MaxDaw/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/felipemmax/MaxDaw/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/felipemmax/MaxDaw/releases/tag/v0.1.0
