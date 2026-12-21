@@ -66,6 +66,30 @@ void killProcess(long long pid) {
 #endif
 }
 
+#if defined(_WIN32)
+// What the title bar's close button does: WM_CLOSE to the process's visible top-level
+// windows. Returns how many got it.
+int closeWindowsOf(long long pid) {
+  struct Search {
+    DWORD pid;
+    int closed = 0;
+  } search{static_cast<DWORD>(pid)};
+  EnumWindows(
+      [](HWND window, LPARAM param) -> BOOL {
+        auto& found = *reinterpret_cast<Search*>(param);
+        DWORD owner = 0;
+        GetWindowThreadProcessId(window, &owner);
+        if (owner == found.pid && IsWindowVisible(window) && GetWindow(window, GW_OWNER) == nullptr) {
+          PostMessageW(window, WM_CLOSE, 0, 0);
+          ++found.closed;
+        }
+        return TRUE;
+      },
+      reinterpret_cast<LPARAM>(&search));
+  return search.closed;
+}
+#endif
+
 // Quotes an argument so the C runtime's argv parser gives it back unchanged.
 std::string quoteArgument(const std::string& arg) {
   std::string out = "\"";
@@ -588,6 +612,29 @@ TEST_CASE("a human can open the window on the host an agent started", "[e2e]") {
   CHECK(sandbox.run({"host.showWindow"}).parsed() == json{{"window", true}});
   CHECK(sandbox.run({"host.hideWindow"}).exitCode == 0);
 }
+
+#if defined(_WIN32)
+TEST_CASE("closing the window on an agent's host stops playback", "[e2e]") {
+  Sandbox sandbox;
+  REQUIRE(sandbox.run({"track.add", "--name", "Keys"}).exitCode == 0);  // auto-started, headless
+  REQUIRE(sandbox.run({"host", "start", "--gui"}).exitCode == 0);
+  const long long pid = sandbox.run({"host", "status"}).parsed()["pid"].get<long long>();
+  REQUIRE(sandbox.run({"transport.play"}).exitCode == 0);
+  REQUIRE(sandbox.run({"transport.status"}).parsed()["playing"] == true);
+
+  REQUIRE(closeWindowsOf(pid) > 0);
+  json status;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  do {
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    status = sandbox.run({"host", "status"}).parsed();
+  } while (status["window"] == true && std::chrono::steady_clock::now() < deadline);
+
+  CHECK(status["window"] == false);
+  CHECK(status["pid"] == pid);  // the agent's host keeps running...
+  CHECK(sandbox.run({"transport.status"}).parsed()["playing"] == false);  // ...but silent
+}
+#endif
 
 TEST_CASE("MCP server speaks JSON-RPC over stdio and drives the host", "[e2e][mcp]") {
   Sandbox sandbox;

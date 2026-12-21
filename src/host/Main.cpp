@@ -197,11 +197,23 @@ class HostApplication final : public juce::JUCEApplication {
 
   // A host an agent started headless keeps serving it when the human closes the
   // window they opened on top of it; a host started with a window quits with it.
+  // Either way the human expects silence: a hidden host must not keep playing.
   void windowCloseRequested() {
-    if (options_.headless)
+    if (options_.headless) {
+      stopTransportForHuman();
       hideWindow();
-    else
+    } else {
       quit();
+    }
+  }
+
+  // Through the command, as the window's caller, so a recording in progress is kept as
+  // clips and the command log shows who stopped it. Closing must not fail because of it.
+  void stopTransportForHuman() {
+    try {
+      registry_->run(*windowContext_, "transport.stop", json::object());
+    } catch (const std::exception&) {
+    }
   }
 
   // Jobs that reach the message thread through this dispatcher come from RPC clients

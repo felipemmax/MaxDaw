@@ -11,6 +11,12 @@ notified of new versions, click **Watch → Custom → Releases** on the
 
 ## [Unreleased]
 
+### Fixed
+
+- Closing the window of a MaxDaw an agent started no longer leaves the music playing
+  in the background: playback stops (a recording in progress is kept) and the host
+  keeps running for the agent.
+
 ## [0.1.0] - 2026-12-21
 
 First public release. Windows x64 only.
