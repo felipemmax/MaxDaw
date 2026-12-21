@@ -117,6 +117,8 @@ cmake/, third_party/, examples/demo (a small project), .github/ (CI, release, te
    sign with `MAXDAW_AUTHOR`, one name per agent.
 10. **Shared machines.** Your own build directory and `--instance`; never use, stop or build into
     someone else's (`default` and `build/` belong to the human); stop every host you started.
+    **Delete your build directory when you finish** (each one is ~3 GB): only `build/` stays in the
+    repository folder. Same for scratch projects and renders you created.
 
 ## Where to find what
 
