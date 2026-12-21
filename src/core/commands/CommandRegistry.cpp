@@ -1,5 +1,6 @@
 #include "core/commands/CommandRegistry.h"
 
+#include <algorithm>
 #include <optional>
 #include <stdexcept>
 
@@ -28,6 +29,29 @@ bool isValidCommandName(std::string_view name) {
     segmentStart = false;
   }
   return !segmentStart;
+}
+
+bool isRequiredParam(const json& params, const std::string& name) {
+  const auto required = params.find("required");
+  if (required == params.end() || !required->is_array()) return false;
+  return std::find(required->begin(), required->end(), json(name)) != required->end();
+}
+
+// The main object of a command answers to both names agents guess for it: its id
+// param (`id`) and the kind of thing it names (`track`, `clip`, `slot`, ...), so
+// track.set --track t1, marker.set --id m2 and fx.set --id p4 all work. Within a
+// group the two spellings then mean the same everywhere (track.set takes id,
+// track.setInstrument takes track).
+void addGroupAliases(CommandSpec& spec) {
+  static const std::vector<std::string> kinds = {"track", "clip", "comment", "marker", "send", "slot"};
+  const std::string group = spec.name.substr(0, spec.name.find('.'));
+  // plugin.* and fx.* name a plugin slot.
+  const std::string kind = group == "plugin" || group == "fx" ? "slot" : group;
+  if (std::find(kinds.begin(), kinds.end(), kind) == kinds.end()) return;
+  const auto names = schema::propertyNames(spec.params);
+  const auto has = [&](const std::string& name) { return std::find(names.begin(), names.end(), name) != names.end(); };
+  if (has("id") && !has(kind) && isRequiredParam(spec.params, "id")) schema::addAlias(spec.params, kind, "id");
+  if (!has("id") && has(kind) && isRequiredParam(spec.params, kind)) schema::addAlias(spec.params, "id", kind);
 }
 
 }  // namespace
@@ -66,6 +90,10 @@ void CommandRegistry::add(CommandSpec spec, CommandFn fn) {
                              "' (see schema::kReservedParamNames)");
   if (entries_.count(spec.name) > 0)
     throw std::logic_error("CommandRegistry: duplicate command '" + spec.name + "'");
+  addGroupAliases(spec);
+  for (const auto& name : schema::propertyNames(spec.params))
+    if (!schema::aliasTarget(spec.params, name).empty())
+      throw std::logic_error("CommandRegistry: " + spec.name + " declares '" + name + "' as a param and as an alias");
   std::string name = spec.name;
   entries_.emplace(std::move(name), Entry{std::move(spec), std::move(fn)});
 }

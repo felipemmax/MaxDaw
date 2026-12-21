@@ -24,6 +24,10 @@ CommentFeed::WaitResult CommentFeed::collectLocked(std::uint64_t since, const Fi
   WaitResult result;
   result.cursor = revision_;
   result.shutdown = shutdown_;
+  if (since < resetRevision_) {
+    result.reset = true;
+    return result;
+  }
   if (since < revision_ && (events_.empty() || events_.front().revision > since + 1)) result.truncated = true;
   for (const auto& event : events_)
     if (event.revision > since && (!filter || filter(event))) result.events.push_back(event);
@@ -40,13 +44,21 @@ CommentFeed::WaitResult CommentFeed::wait(std::uint64_t since, const Filter& fil
   std::unique_lock<std::mutex> lock(mutex_);
   for (;;) {
     WaitResult result = collectLocked(since, filter);
-    if (!result.events.empty() || shutdown_) return result;
+    if (!result.events.empty() || result.reset || shutdown_) return result;
     if (changed_.wait_until(lock, deadline) == std::cv_status::timeout) {
       result = collectLocked(since, filter);
-      result.timedOut = result.events.empty() && !shutdown_;
+      result.timedOut = result.events.empty() && !result.reset && !shutdown_;
       return result;
     }
   }
+}
+
+void CommentFeed::projectReplaced() {
+  {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    resetRevision_ = ++revision_;
+  }
+  changed_.notify_all();
 }
 
 void CommentFeed::shutdown() {

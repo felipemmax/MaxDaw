@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
+#include <tuple>
 
 #include "core/commands/CoreCommands.h"
 #include "core/commands/Schema.h"
@@ -57,12 +58,18 @@ notation::PrintOptions printOptions(const Project& project, const Track& track, 
   return options;
 }
 
-std::string pianoRollText(const Project& project, const Track& track, const Clip& clip, const json& params) {
+std::string pianoRollText(const Project& project, const Track& track, const Clip& clip, const json& params,
+                          const char* command) {
   notation::PianoRollOptions options;
   options.grid = notation::BarGrid::forClip(project, clip.start);
   options.drums = params.contains("drums") ? params.at("drums").get<bool>() : cmdsupport::isDrumTrack(track);
-  options.start = params.value("from", 0.0);
-  options.end = params.contains("to") ? params.at("to").get<double>() : clip.length;
+  // An explicit range may reach past the clip (to look at notes kept beyond its end).
+  if (params.contains("bars")) {
+    std::tie(options.start, options.end) = cmdsupport::clipRange(project, clip, params, command);
+  } else {
+    options.start = params.value("from", 0.0);
+    options.end = params.contains("to") ? params.at("to").get<double>() : clip.length;
+  }
   if (params.contains("step")) options.step = params.at("step").get<double>();
   options.firstBar = beatToBarPosition(project, clip.start).bar;
   if (options.end <= options.start)
@@ -70,6 +77,34 @@ std::string pianoRollText(const Project& project, const Track& track, const Clip
                                           formatNumber(options.end),
                        "from and to are clip-relative beats with from < to.");
   return notation::renderPianoRoll(clip.notes, options);
+}
+
+bool hasRange(const json& params) { return params.contains("from") || params.contains("to") || params.contains("bars"); }
+
+// clip.get --format json for part of a clip: the events in [from, to), at their clip
+// beats, with "indices" giving each note's position in the whole clip.
+json clipJsonRange(const Clip& clip, double from, double to) {
+  json result = json(clipToJson(clip, true));
+  const auto inside = [&](double beat) { return beat >= from - kEps && beat < to - kEps; };
+  json notes = json::array();
+  json indices = json::array();
+  for (std::size_t i = 0; i < clip.notes.size(); ++i) {
+    if (!inside(clip.notes[i].start)) continue;
+    notes.push_back(result["notes"][i]);
+    indices.push_back(i);
+  }
+  result["notes"] = notes;
+  result["indices"] = indices;
+  for (const char* key : {"cc", "bend"}) {
+    if (!result.contains(key) || !result[key].is_array()) continue;
+    json kept = json::array();
+    for (const auto& event : result[key])
+      if (event.is_array() && !event.empty() && event[0].is_number() && inside(event[0].get<double>())) kept.push_back(event);
+    result[key] = kept;
+  }
+  result["from"] = from;
+  result["to"] = to;
+  return result;
 }
 
 std::string clipHeadline(const Project& project, const Track& track, const Clip& clip) {
@@ -202,11 +237,26 @@ json clipGet(CommandContext& context, const json& params) {
 
   const json remarks = clipCommentsJson(project, *ref.track, clip);
   json result;
-  if (format == "json" || clip.type == ClipType::Audio) {
+  if (clip.type == ClipType::Audio) {
     result = json(clipToJson(clip, true));
     result["track"] = ref.track->id;
+  } else if (format == "json") {
+    if (hasRange(params)) {
+      const auto [from, to] = cmdsupport::clipRange(project, clip, params, "clip.get");
+      result = clipJsonRange(clip, from, to);
+    } else {
+      result = json(clipToJson(clip, true));
+    }
+    result["track"] = ref.track->id;
   } else if (format == "pianoroll") {
-    result = json{{"id", clip.id}, {"text", pianoRollText(project, *ref.track, clip, params)}};
+    result = json{{"id", clip.id}, {"text", pianoRollText(project, *ref.track, clip, params, "clip.get")}};
+  } else if (hasRange(params)) {
+    const auto [from, to] = cmdsupport::clipRange(project, clip, params, "clip.get");
+    std::size_t budget = clip.notes.size() + 1;
+    result = cmdsupport::notesWindow(project, *ref.track, clip, from, to, std::nullopt, std::nullopt, budget);
+    result["id"] = clip.id;
+    result.erase("clip");
+    result["length"] = clip.length;
   } else {
     result = {{"id", clip.id},       {"track", ref.track->id}, {"name", clip.name},
               {"start", clip.start}, {"length", clip.length},  {"noteCount", clip.notes.size()},
@@ -225,10 +275,21 @@ json clipShow(CommandContext& context, const json& params) {
   std::string text = clipHeadline(project, *ref.track, clip) + "\n";
   if (clip.type == ClipType::Midi) {
     if (params.at("format").get<std::string>() == "notation") {
-      const std::string notes = notation::print(clip.notes, printOptions(project, *ref.track, clip, params));
+      std::string notes;
+      if (hasRange(params)) {
+        const auto [from, to] = cmdsupport::clipRange(project, clip, params, "clip.show");
+        std::size_t budget = clip.notes.size() + 1;
+        const json window = cmdsupport::notesWindow(project, *ref.track, clip, from, to, std::nullopt, std::nullopt, budget);
+        text += "from clip beat " + formatNumber(from) + " (" + comments::positionText(project, clip.start + from, std::nullopt) +
+                ", write back with --at " + formatNumber(from) + "), note indices " + window["indices"].dump() + ":\n";
+        notes = window["notes"].get<std::string>();
+        if (window.contains("held")) notes += (notes.empty() ? "" : "\n") + std::string("held from before: ") + window["held"].dump();
+      } else {
+        notes = notation::print(clip.notes, printOptions(project, *ref.track, clip, params));
+      }
       text += notes.empty() ? "(no notes)\n" : notes + "\n";
     } else {
-      text += pianoRollText(project, *ref.track, clip, params);
+      text += pianoRollText(project, *ref.track, clip, params, "clip.show");
     }
   }
   for (const Comment* comment : commentsOnClip(project, *ref.track, clip)) {
@@ -378,8 +439,10 @@ json clipWrite(CommandContext& context, const json& params) {
     if (params.contains("at"))
       throw CommandError(errc::invalid, "clip.write: 'at' cannot be combined with mode append",
                          "append continues at the bar line after the last note; use mode merge with 'at' to choose the beat.");
+    // After the last note that plays: notes a shortened clip hides do not count.
     double lastEnd = 0;
-    for (const auto& note : clip->notes) lastEnd = std::max(lastEnd, note.start + note.length);
+    for (const auto& note : clip->notes)
+      if (note.start < clip->length - kEps) lastEnd = std::max(lastEnd, note.start + note.length);
     offset = cmdsupport::barCeil(project, *clip, lastEnd);
   } else {
     offset = params.value("at", 0.0);
@@ -397,8 +460,8 @@ json clipWrite(CommandContext& context, const json& params) {
   clipops::sortNotes(clip->notes);
 
   if (const auto it = params.find("length"); it != params.end()) clip->length = it->get<double>();
-  const double needed = std::max(clipops::contentEnd(*clip), offset + parsed.end);
-  if (needed > clip->length + kEps) clip->length = cmdsupport::barCeil(project, *clip, needed);
+  // Only what this call wrote can make the clip longer (see cmdsupport::growToFit).
+  cmdsupport::growToFit(project, *clip, offset + parsed.end);
 
   json result = {{"clip", clip->id}, {"noteCount", clip->notes.size()}, {"length", clip->length}, {"written", parsed.notes.size()}};
   if (created) {
@@ -564,7 +627,9 @@ json clipCc(CommandContext& context, const json& params) {
   const std::size_t removed = before - clip.cc.size();
   clip.cc.insert(clip.cc.end(), incoming.begin(), incoming.end());
   std::stable_sort(clip.cc.begin(), clip.cc.end(), [](const CcEvent& a, const CcEvent& b) { return a.beat < b.beat; });
-  cmdsupport::growToFit(project, clip);
+  double writtenEnd = 0;
+  for (const auto& event : incoming) writtenEnd = std::max(writtenEnd, event.beat);
+  cmdsupport::growToFit(project, clip, writtenEnd);
   return json{{"clip", clip.id}, {"added", incoming.size()}, {"removed", removed}, {"cc", clip.cc.size()}};
 }
 
@@ -597,7 +662,9 @@ json clipBend(CommandContext& context, const json& params) {
   const std::size_t removed = before - clip.bend.size();
   clip.bend.insert(clip.bend.end(), incoming.begin(), incoming.end());
   std::stable_sort(clip.bend.begin(), clip.bend.end(), [](const BendEvent& a, const BendEvent& b) { return a.beat < b.beat; });
-  cmdsupport::growToFit(project, clip);
+  double writtenEnd = 0;
+  for (const auto& event : incoming) writtenEnd = std::max(writtenEnd, event.beat);
+  cmdsupport::growToFit(project, clip, writtenEnd);
   return json{{"clip", clip.id}, {"added", incoming.size()}, {"removed", removed}, {"bend", clip.bend.size()}};
 }
 
@@ -609,8 +676,9 @@ void registerClipCommands(CommandRegistry& registry) {
   };
   const auto rollParams = [] {
     return std::vector<schema::Param>{
-        schema::num("from", "Piano roll: first clip beat shown (default 0)").min(0),
-        schema::num("to", "Piano roll: last clip beat shown (default: the clip length)").moreThan(0),
+        schema::num("from", "First clip beat shown (default 0)").min(0),
+        schema::num("to", "Clip beat where the range ends, exclusive (default: the clip length)").moreThan(0),
+        schema::any("bars", "Project bars instead of from/to: \"12-13\" or \"12\""),
         schema::num("step", "Piano roll: beats per column (default 0.25, coarser for long ranges)").moreThan(0)};
   };
 
@@ -656,20 +724,27 @@ void registerClipCommands(CommandRegistry& registry) {
   {
     CommandSpec spec;
     spec.name = "clip.get";
-    spec.summary = "Read a clip as notation (default), raw JSON events or an ASCII piano roll";
+    spec.summary = "Read a clip as notation (default), JSON events or an ASCII piano roll";
     spec.details =
         "notation: {id, track, name, start, length, noteCount, notes} where 'notes' is text that clip.write "
         "accepts back unchanged (voices on separate lines, each starting with @beat). json: the stored clip, "
         "notes as [start, dur, pitch, vel] with clip-relative beats; the position of a note in that array is "
-        "its index for note.* commands. pianoroll: {text}. Open comments about the clip (anchored to it, or "
-        "to its track or the project at a time inside it) come as 'comments': [{id, where, beats, assignee, "
-        "text}]; comment.get <id> has the full request.";
+        "its index for note.* commands. pianoroll: {text}.\n"
+        "A range (from/to in clip beats, or bars in project bars) limits every format to the notes that start "
+        "in it. notation then gives {id, track, name, start, length, at, to, noteCount, notes, indices, held?}: "
+        "'notes' is written from 'at' (clip.write --clip <id> --mode merge --at <at> takes it back) and "
+        "'indices' are the notes' positions in the whole clip (note.remove --indices); held lists notes started "
+        "earlier that still sound at 'at'. json keeps clip-relative beats and adds 'indices', from, to (cc and "
+        "bend events are cut to the range too).\n"
+        "Open comments about the clip (anchored to it, or to its track or the project at a time inside it) "
+        "come as 'comments': [{id, where, beats, assignee, text}]; comment.get <id> has the full request.";
     std::vector<schema::Param> params = {
         clipParam(), schema::str("format", "Output format").oneOf({"notation", "json", "pianoroll"}).def("notation"),
         drumsParam()};
     for (auto& param : rollParams()) params.push_back(param);
-    spec.params = schema::object({params[0], params[1], params[2], params[3], params[4], params[5]});
-    spec.examples = {"maxdaw clip.get --clip c3", "maxdaw clip.get --clip c3 --format json"};
+    spec.params = schema::object({params[0], params[1], params[2], params[3], params[4], params[5], params[6]});
+    spec.examples = {"maxdaw clip.get --clip c3", "maxdaw clip.get --clip c3 --format json",
+                     "maxdaw clip.get --clip c3 --bars 12-13", "maxdaw clip.get --clip c3 --format json --from 8 --to 12"};
     registry.add(std::move(spec), clipGet);
   }
   {
@@ -679,13 +754,15 @@ void registerClipCommands(CommandRegistry& registry) {
     spec.details =
         "Returns {text}: one headline (id, name, track, position, bars, counts) followed by the piano roll "
         "(one row per pitch used, highest first; one column per grid step; '|' at bar lines; O = note start, "
-        "- = sustain) or by the notation, then one '! <id> ...' line per open comment about the clip. Use --text "
-        "on the CLI to print it plainly.";
+        "- = sustain) or by the notation, then one '! <id> ...' line per open comment about the clip. from/to "
+        "(clip beats) or bars (project bars, \"12-13\") limit it to a stretch; the notation of a stretch says "
+        "the --at that writes it back. Use --text on the CLI to print it plainly.";
     std::vector<schema::Param> params = {
         clipParam(), schema::str("format", "What to draw").oneOf({"pianoroll", "notation"}).def("pianoroll"), drumsParam()};
     for (auto& param : rollParams()) params.push_back(param);
-    spec.params = schema::object({params[0], params[1], params[2], params[3], params[4], params[5]});
+    spec.params = schema::object({params[0], params[1], params[2], params[3], params[4], params[5], params[6]});
     spec.examples = {"maxdaw clip.show --clip c3 --text", "maxdaw clip.show --clip c3 --format notation --text",
+                     "maxdaw clip.show --clip c3 --bars 12-13 --text",
                      "maxdaw clip.show --clip c3 --from 0 --to 8 --step 0.5 --text"};
     registry.add(std::move(spec), clipShow);
   }
@@ -747,9 +824,15 @@ void registerClipCommands(CommandRegistry& registry) {
     spec.details = std::string(
                        "Target: 'clip' writes into an existing MIDI clip; without it, 'track' (+ 'start', default 0) "
                        "creates a new clip. Modes: replace (default) discards the clip's notes first; merge adds to "
-                       "them; append continues at the first bar line at or after the end of the last note. 'at' is "
-                       "the clip beat where the notation's beat 0 goes (replace and merge). The clip grows to the "
-                       "next bar line when the notes reach past its end and never shrinks; 'length' sets it "
+                       "them; append continues at the first bar line at or after the end of the last note that plays "
+                       "(notes past the end of a shortened clip do not count). 'at' is "
+                       "the clip beat where the notation's beat 0 goes (replace and merge): @N positions count from "
+                       "'at' (@0 = at), while '|' bar checks follow the project's bar lines, so with an 'at' that "
+                       "is not on a bar line the first '|' comes at the next project bar line, not a whole bar after "
+                       "'at'. Text read with clip.get --from/--bars (or comment.get) carries its own 'at' and "
+                       "writes back unchanged. The clip grows to the "
+                       "next bar line when the notes written reach past its end and never shrinks (notes a "
+                       "shortened clip hides stay hidden); 'length' sets it "
                        "explicitly. Bar lines in the notation follow the project's time signatures at the clip's "
                        "position. Result: {clip, noteCount, length, written, warnings?}. On a notation error "
                        "nothing is changed.\n\n") +
@@ -815,7 +898,7 @@ void registerClipCommands(CommandRegistry& registry) {
         clipParam(),
         schema::num("timing", "Largest start offset in beats").min(0).max(4).def(0.02),
         schema::integer("velocity", "Largest velocity offset").min(0).max(126).def(8),
-        schema::integer("seed", "Random seed").min(0).def(0),
+        schema::integer("seed", "Random seed").min(0).max(9007199254740991.0).def(0),
         indicesParam(),
         filterParam(),
     });

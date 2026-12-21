@@ -73,11 +73,23 @@ json none();
 // `subject` names what is being validated in messages (the command name).
 json validate(const json& objectSchema, const json& params, std::string_view subject);
 
-// "id* (string), name (string), volumeDb (number)" — required params are starred.
+// "id*/track (string), name (string), volumeDb (number)" — required params are
+// starred, aliases follow a slash.
 std::string describeParams(const json& objectSchema);
 
 // Names of the properties of an object schema, sorted.
 std::vector<std::string> propertyNames(const json& objectSchema);
+
+// Alternative names for top-level params, kept in the object schema as
+// "aliases": {"track": "id"} (alias -> param). validate() renames an alias to its
+// param before anything else; the CLI types an aliased flag by its param; help lists
+// them. Passing a param under both names with different values is E_INVALID.
+// CommandRegistry::add gives every command the aliases of its group (see there).
+void addAlias(json& objectSchema, const std::string& alias, const std::string& param);
+// The param `name` is an alias of, or "" when it is none.
+std::string aliasTarget(const json& objectSchema, const std::string& name);
+// The aliases of `param` ("track" for id in track.set), in schema order.
+std::vector<std::string> aliasesOf(const json& objectSchema, const std::string& param);
 
 // Param names no command may declare at the top level of its schema, because a
 // front-end gives them a meaning of its own: the CLI consumes --json, --pretty,

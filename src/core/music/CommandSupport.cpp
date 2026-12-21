@@ -3,8 +3,10 @@
 #include <algorithm>
 #include <cmath>
 
+#include "core/model/Comments.h"
 #include "core/model/ProjectJson.h"
 #include "core/model/TempoMap.h"
+#include "core/music/Theory.h"
 #include "core/util/Text.h"
 
 namespace maxdaw::cmdsupport {
@@ -99,11 +101,95 @@ double barCeil(const Project& project, const Clip& clip, double clipBeat) {
   return nextBarLine(project, clip.start + clipBeat) - clip.start;
 }
 
-bool growToFit(const Project& project, Clip& clip) {
-  const double end = clipops::contentEnd(clip);
-  if (end <= clip.length + 1e-9) return false;
-  clip.length = barCeil(project, clip, end);
+bool growToFit(const Project& project, Clip& clip, double writtenEnd) {
+  if (writtenEnd <= clip.length + 1e-9) return false;
+  clip.length = barCeil(project, clip, writtenEnd);
   return true;
+}
+
+// Notes of `clip` in [from, to) (clip beats), within the pitch band: those that start
+// there as notation plus their indices, and those that started earlier and are still
+// sounding at `from` (a held chord, a pad, a tie over the bar line) as `held`, so the
+// window never looks silent while something plays in it.
+json notesWindow(const Project& project, const Track& track, const Clip& clip, double from, double to,
+                 std::optional<int> pitchLow, std::optional<int> pitchHigh, std::size_t& budget) {
+  constexpr double kEps = 1e-9;
+  const auto tidy = [](double beat) { return std::round(beat * 1e6) / 1e6; };
+  const bool drums = isDrumTrack(track);
+  std::vector<Note> shifted;
+  json indices = json::array();
+  json held = json::array();
+  bool truncated = false;
+  std::size_t outsideBand = 0;
+  for (std::size_t i = 0; i < clip.notes.size(); ++i) {
+    const Note& note = clip.notes[i];
+    const bool startsInside = note.start >= from - kEps && note.start < to - kEps;
+    const bool sounding = note.start < from - kEps && note.start + note.length > from + kEps;
+    if (!startsInside && !sounding) continue;
+    if (pitchLow && pitchHigh && (note.pitch < *pitchLow || note.pitch > *pitchHigh)) {
+      ++outsideBand;
+      continue;
+    }
+    if (budget == 0) {
+      truncated = true;
+      break;
+    }
+    --budget;
+    if (sounding) {
+      const char* drum = drums ? music::drumNameForPitch(note.pitch) : nullptr;
+      held.push_back(json{{"index", i},
+                          {"note", drum != nullptr ? std::string(drum) : music::noteName(note.pitch)},
+                          {"start", tidy(note.start)},
+                          {"length", tidy(note.length)},
+                          {"velocity", note.velocity}});
+      continue;
+    }
+    Note copy = note;
+    copy.start = notation::snapBeat(note.start - from);
+    shifted.push_back(copy);
+    indices.push_back(i);
+  }
+  notation::PrintOptions options;
+  options.grid = notation::BarGrid::forClip(project, clip.start + from);
+  options.drums = drums;
+  json entry = {{"clip", clip.id},       {"track", track.id},          {"name", clip.name},
+                {"start", tidy(clip.start)}, {"at", tidy(from)},      {"to", tidy(to)},
+                {"noteCount", shifted.size()}, {"notes", notation::print(shifted, options)}, {"indices", indices}};
+  if (!held.empty()) entry["held"] = held;
+  // The pitch band hides the other notes of the window; say how many.
+  if (outsideBand > 0) {
+    entry["outsideBand"] = outsideBand;
+    entry["outsideBandHint"] = "Notes outside pitches " + std::to_string(*pitchLow) + "-" + std::to_string(*pitchHigh) +
+                               " are not shown; clip.get --clip " + clip.id + " --from " + text::formatNumber(tidy(from)) +
+                               " --to " + text::formatNumber(tidy(to)) + " lists them all.";
+  }
+  if (truncated) entry["truncated"] = true;
+  return entry;
+}
+
+std::pair<double, double> clipRange(const Project& project, const Clip& clip, const json& params, const char* command) {
+  constexpr double kEps = 1e-9;
+  double from = params.value("from", 0.0);
+  double to = params.contains("to") ? params.at("to").get<double>() : clip.length;
+  if (const auto bars = params.find("bars"); bars != params.end()) {
+    if (params.contains("from") || params.contains("to"))
+      throw CommandError(errc::invalid, std::string(command) + ": give 'bars' or 'from'/'to', not both",
+                         "bars are project bars (\"12-13\"); from/to are clip beats.");
+    const std::string text = bars->is_string() ? bars->get<std::string>() : bars->dump();
+    const auto [start, end] = comments::parseBars(project, text);
+    if (end <= clip.start + kEps || start >= clip.end() - kEps)
+      throw CommandError(errc::invalid,
+                         std::string(command) + ": bars " + text + " are outside clip " + clip.id + ", which covers " +
+                             comments::positionText(project, clip.start, clip.end()),
+                         "bars are project bars; pick bars inside the clip.");
+    from = std::max(0.0, start - clip.start);
+    to = std::min(clip.length, end - clip.start);
+  }
+  if (to <= from)
+    throw CommandError(errc::invalid, std::string(command) + ": the range is empty: from " + text::formatNumber(from) +
+                                          " to " + text::formatNumber(to),
+                       "from and to are clip-relative beats with from < to.");
+  return {from, to};
 }
 
 bool isDrumTrack(const Track& track) {

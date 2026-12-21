@@ -56,6 +56,7 @@ class PluginHost final : public PluginService,
   bool isKnownPlugin(std::string_view pluginId) const override;
   std::vector<std::string> knownPluginIds() const override;
   json describePlugin(std::string_view pluginId) const override;
+  std::string programName(std::string_view slotId) const override;
 
   // --- PluginInstances -------------------------------------------------------------
   std::vector<std::string> sync(const Project& project) override;
@@ -111,8 +112,9 @@ class PluginHost final : public PluginService,
   // The latency the graph compensates for this slot (the stereo adapter's, which
   // follows the plugin's). Same errors as requireProcessor.
   int latencySamples(std::string_view slotId) const;
-  // [{slot, plugin, owner, role, loaded, error?, loadMs?, latencySamples?, settlingSec?,
-  // editor?}] for every slot of `project`. settlingSec: seconds until a freshly loaded
+  // [{slot, plugin, owner, role, preset?, program?, loaded, error?, loadMs?,
+  // latencySamples?, settlingSec?, editor?}] for every slot of `project`; program is
+  // the plugin's current factory program (programName). settlingSec: seconds until a freshly loaded
   // instrument has settled (an offline render started now waits that long).
   json slotStatus(const Project& project) const;
 
@@ -154,6 +156,11 @@ class PluginHost final : public PluginService,
   Instance* find(std::string_view slotId) const;
   Instance& requireLoaded(std::string_view slotId) const;
   static void applyState(Instance& instance, const std::vector<std::uint8_t>& state);
+  // kReloadProgramAfterState plugins only (see PluginHost.cpp): switch the program
+  // away and back, then apply `state` again. reloadProgramLater does it once the new
+  // instance has been prepared.
+  static void reloadProgram(Instance& instance, const std::vector<std::uint8_t>& state);
+  void reloadProgramLater(const Instance& instance, const std::vector<std::uint8_t>& state);
   double settleSecOf(const PluginSlot& slot) const;
   static std::vector<std::uint8_t> readState(Instance& instance);
   static void flush(Instance& instance);
@@ -166,6 +173,7 @@ class PluginHost final : public PluginService,
   std::map<std::string, std::unique_ptr<Parked>, std::less<>> parked_;
   std::deque<std::string> parkedOrder_;  // oldest first
   std::atomic<int> catalogRevision_{0};
+  std::shared_ptr<int> alive_ = std::make_shared<int>(0);  // expires with the host (callAsync guard)
 };
 
 // What PluginHost::instantiate does, with the caller's format manager (the

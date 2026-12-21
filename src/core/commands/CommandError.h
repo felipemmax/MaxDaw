@@ -20,6 +20,7 @@ inline constexpr const char* internal = "E_INTERNAL";        // unexpected excep
 inline constexpr const char* usage = "E_USAGE";              // malformed command line (CLI exit code 2)
 inline constexpr const char* connection = "E_CONNECTION";    // host unreachable (CLI exit code 3)
 inline constexpr const char* unauthorized = "E_UNAUTHORIZED";  // RPC token missing or wrong
+inline constexpr const char* timeout = "E_TIMEOUT";  // client gave up waiting (--timeout); the host may still finish
 }  // namespace errc
 
 // The one exception type command handlers throw. `what()` is the message, `hint`

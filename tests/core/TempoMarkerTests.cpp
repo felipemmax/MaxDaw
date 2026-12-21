@@ -66,6 +66,11 @@ TEST_CASE("timesig.set / remove / list", "[commands][tempo]") {
   CHECK(expectError([&] { f.run("timesig.set", {{"num", 0}, {"den", 4}}); }).code == errc::invalid);
   CHECK(expectError([&] { f.run("timesig.set", {{"num", 4}, {"den", 4}, {"bar", 0}}); }).code == errc::invalid);
   CHECK(expectError([&] { f.run("timesig.set", {{"num", 4}}); }).code == errc::invalid);
+  // A bar past 2^32 is refused, not wrapped onto bar 1 (the whole song's meter).
+  error = expectError([&] { f.run("timesig.set", {{"num", 3}, {"den", 4}, {"bar", 4294967297LL}}); });
+  CHECK_THAT(error.what(), ContainsSubstring("must be <= 100000"));
+  CHECK(expectError([&] { f.run("timesig.remove", {{"bar", 4294967298LL}}); }).code == errc::invalid);
+  CHECK(f.project().timeSig.front() == TimeSigPoint{0, 3, 4});
 }
 
 TEST_CASE("marker.* and loop.set", "[commands][marker]") {

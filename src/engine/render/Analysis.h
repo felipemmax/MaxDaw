@@ -37,32 +37,60 @@ Loudness measureLoudness(const juce::AudioBuffer<float>& audio, double sampleRat
 // windowed-sinc interpolator, as BS.1770 Annex 2 describes.
 double truePeakDb(const juce::AudioBuffer<float>& audio);
 
+inline constexpr double kQuietDb = -60.0;  // silence regions, the render's automatic tail, a track's active part
+
+struct AnalyzeOptions {
+  // Step of the loudness curve in seconds (rounded to 0.1 s); 0 = whatever gives at
+  // most 64 points. A fixed step is capped at 2000 points (the step grows past that).
+  double loudnessStepSec = 0;
+};
+
 // The full report:
 //   durationSec, sampleRate, channels,
 //   peakDb, truePeakDb, rmsDb, crestDb, lufs, dcOffset, clipping, clippedSamples, silent,
 //   silence:  {leadingSec, trailingSec, regions: [[startSec, endSec], ...]}   (gaps >= 0.5 s below -60 dBFS)
-//   loudness: {stepSec, lufs: [...], maxMomentaryLufs}                        (at most 64 points)
-//   spectrum: {subDb, bassDb, lowMidDb, midDb, highMidDb, highDb, centroidHz} (dB relative to the total energy)
+//   loudness: {stepSec, lufs: [...], maxMomentaryLufs}                        (at most 64 points by default)
+//   spectrum: {subDb, bassDb, lowMidDb, midDb, highMidDb, highDb,             (dB relative to the total energy)
+//              bandRmsDb: {sub, bass, lowMid, mid, highMid, high},            (absolute: RMS dBFS of the band)
+//              centroidHz}
 //   stereo:   {correlation, width, balanceDb}
-// Bands: sub 20-60 Hz, bass 60-250, lowMid 250-500, mid 500-2k, highMid 2k-6k, high 6k-20k.
-// width = side / (mid + side) energy, 0 for mono, 0.5 for uncorrelated channels, 1 for
-// out-of-phase; balanceDb > 0 means the right channel is louder.
-json analyze(const juce::AudioBuffer<float>& audio, double sampleRate);
+// Bands: sub 20-60 Hz, bass 60-250, lowMid 250-500, mid 500-2k, highMid 2k-6k, high 6k-20k,
+// measured on the mid signal (L+R)/2. width = side / (mid + side) energy, 0 for mono,
+// 0.5 for uncorrelated channels, 1 for out-of-phase; balanceDb > 0 means the right
+// channel is louder.
+json analyze(const juce::AudioBuffer<float>& audio, double sampleRate, const AnalyzeOptions& options = {});
 
-// Streaming peak/RMS of one signal, for per-track levels.
+// Streaming peak/RMS of one signal, for per-track levels. It also measures the
+// active part: the windows of `windowSamples` (10 ms at 48 kHz by default) whose peak
+// exceeds kQuietDb, so a part that plays for 4 bars of 64 still reads at its level;
+// and, with keepEnvelope, keeps every window's peak.
 struct LevelAccumulator {
   double peak = 0;
   double sumSquares = 0;
   std::int64_t samples = 0;
+  int windowSamples = 480;
+  double activeSumSquares = 0;
+  std::int64_t activeSamples = 0;
+  std::int64_t lastActiveEnd = 0;  // samples added when the last active window ended; 0 = never active
+  bool keepEnvelope = false;
+  std::vector<float> envelope;  // peak per window, with keepEnvelope
 
   void add(const float* left, const float* right, int numSamples);
-  // As if every sample added so far had been multiplied by `gain`.
-  void applyGain(double gain) {
-    peak *= std::abs(gain);
-    sumSquares *= gain * gain;
-  }
-  // {"peakDb", "rmsDb", "silent"}
-  json toJson() const;
+  // Closes the last, partial window. Call once after the last add().
+  void finish();
+  // As if every sample added so far had been multiplied by `gain` (the active part
+  // keeps the windows it had).
+  void applyGain(double gain);
+  // {"peakDb", "rmsDb", "silent"}; with a sample rate also "activeSec" and
+  // "activeRmsDb" (the RMS over the active part; absent when never active).
+  json toJson(double sampleRate = 0) const;
+
+ private:
+  void closeWindow();
+
+  double windowPeak_ = 0;
+  double windowSum_ = 0;
+  int windowFill_ = 0;
 };
 
 double gainToDb(double gain);

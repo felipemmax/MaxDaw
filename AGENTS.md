@@ -1,122 +1,142 @@
 # AGENTS.md
 
-How to build, test, use and extend MaxDaw. Written for coding agents; humans are welcome.
-`docs/ARCHITECTURE.md` is the contract (read it before changing a public interface);
-`docs/COMMANDS.md` is the generated command reference; `docs/COLLABORATION.md` is how an
-agent works through the human's comments (`comment.*`, MCP `maxdaw_comments`).
+The entry point for every agent working with MaxDaw: Claude Code, Codex, Cursor, Gemini CLI,
+Copilot, local-model agents, MCP-only clients. (`CLAUDE.md`, `GEMINI.md`,
+`.github/copilot-instructions.md` and `.cursor/rules/` only point here.) Humans are welcome.
 
-## What this is
+**MaxDaw** is a DAW where AI agents and humans compose **together**. Every capability is a
+**command** in one registry, reached by three front-ends that share it: the `maxdaw` CLI, the
+MCP server (`maxdaw mcp`) and the GUI. `maxdaw-host.exe` owns the project, the audio engine,
+plugins and the window; `maxdaw.exe` is a thin client that talks to it over local JSON-RPC and
+starts it when needed. The human listens and decides; agents write, arrange, mix and measure;
+both see each other's edits live and talk through comments anchored to exact places.
+C++20, JUCE 8, Windows x64.
 
-An agent-first DAW in C++20 on JUCE 8. Every capability is a **command** in one registry.
-Three front-ends call the same registry: the CLI (`maxdaw`), the MCP server (`maxdaw mcp`)
-and the GUI. `maxdaw-host.exe` owns the project, engine and window; `maxdaw.exe` is a thin
-client that talks to it over local JSON-RPC and starts it when needed.
+## Pick your role
 
-## Build and test (Windows, Visual Studio 2022)
+| You want to | Read |
+|---|---|
+| **Use** MaxDaw: compose, arrange, mix with a human | [docs/AGENT-GUIDE.md](docs/AGENT-GUIDE.md), then [docs/COLLABORATION.md](docs/COLLABORATION.md) (the comment queue) |
+| Connect an MCP client | [docs/MCP.md](docs/MCP.md) |
+| **Develop** MaxDaw: commands, devices, UI, engine | [docs/DEVELOPING.md](docs/DEVELOPING.md), then [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (the contract) |
+| Look up a command | `maxdaw help`, `maxdaw help <group>`, `maxdaw help <command> --text`; [docs/COMMANDS.md](docs/COMMANDS.md) is generated from the same registry |
 
-```powershell
-scripts/build.ps1                       # configure (first time) + build everything into ./build
-scripts/build.ps1 -Target maxdaw_core_tests
-scripts/test.ps1                        # all tests through CTest
-scripts/test.ps1 -Filter '^core\.'      # CTest regex; names are <suite>.<test case>
-scripts/gen-docs.ps1                    # regenerate docs/COMMANDS.md after changing a command
-```
+## Quick start: using it
 
-* The scripts load the VS toolchain themselves; nothing needs to be on PATH.
-* Dependencies (JUCE 8.0.15, nlohmann_json, Catch2) are fetched once into `.deps/`.
-* Working in parallel with someone else? Use your own build directory:
-  `scripts/build.ps1 -BuildDir build-<you>` and `scripts/test.ps1 -BuildDir build-<you>`.
-* Our own code must compile with zero warnings (`/W4`).
-* VST2 hosting is on by default (`MAXDAW_VST2`, headers from FST fetched into `.deps/`, see `third_party/vst2-fst-shim`); `-DMAXDAW_VST2=OFF` turns it off (VST2 files then appear under `skipped`), `-DMAXDAW_VST2_SDK_DIR=<folder with Steinberg's pluginterfaces/vst2.x>` (or that environment variable before the first configure) uses Steinberg's headers instead.
-* Binaries land in `<build>/bin`: `maxdaw.exe`, `maxdaw-host.exe`, `maxdaw_*_tests.exe`.
-
-## Using it
+Needs `build/bin/maxdaw.exe` (build it below) or `maxdaw.exe` from a release zip. Every command
+starts a headless host when none runs. CLI lines below; over MCP the same commands run through
+`maxdaw_run` (see docs/MCP.md).
 
 ```powershell
-maxdaw help                      # command names; `maxdaw help track`, `maxdaw help track.add`
-maxdaw project.new --name Demo --dir C:/Music/Demo
-maxdaw track.add --name Piano
-maxdaw project.overview --text   # compact outline: the cheapest way to see the project
-maxdaw host start --gui          # open the window on the SAME host the agent is using
-maxdaw host stop --save          # or --discard
+$env:MAXDAW_AUTHOR = "composer"                                        # sign your edits (bash: export MAXDAW_AUTHOR=composer)
+maxdaw project.new --name Demo --bpm 92 --key "D minor" --dir C:/Music/Demo
+maxdaw track.add --name Keys                                           # -> {"id":"t1",...}: always use the ids you get back
+maxdaw instrument.list --tag keys                                      # ready-to-play sounds; plugin.list --kind instrument for plugins
+maxdaw track.setInstrument --track t1 --instrument Keys
+maxdaw clip.write --track t1 --notes "[D3 F3 A3]:w | [Bb2 D3 F3] | [C3 E3 G3] | [A2 C#3 E3]"
+maxdaw render --spectrogram C:/Music/Demo/renders/mix.png              # agents cannot hear: read lufs, truePeakDb, perTrack, spectrum, warnings
+maxdaw project.overview --text                                         # the whole project and its open comments, in a few lines
+maxdaw comment.list                                                    # the human's requests; comment.get --id n7, act, comment.resolve --id n7 --resolution "..."
+maxdaw host stop --save                                                # saves; never leave a host you started running
 ```
 
-* stdout is the JSON result only. Errors go to stderr as `{"error":{"code","message","hint"}}`.
-  Exit code: 0 ok, 1 command failed, 2 usage, 3 host unreachable.
-* `maxdaw batch` runs many commands as one atomic undo step (stdin or `--file`).
-* MCP: register `maxdaw mcp` as a stdio server. Tools: `maxdaw_help`, `maxdaw_run`,
-  `maxdaw_overview`, `maxdaw_comments`, `maxdaw_write_notes`, `maxdaw_render`.
-* Identity: your comments, replies and undo steps are signed with `--author <name>` /
-  `MAXDAW_AUTHOR` (`--as human|agent` / `MAXDAW_AUTHOR_KIND`); the MCP server uses the
-  client's name. When several agents work on one project, give each its own
-  `MAXDAW_AUTHOR`: under the shared default (`cli`) `comment.wait` cannot tell your own
-  changes from the others' (it then wakes you for both and says so in a `hint`).
-* Never leave a `maxdaw-host` you started running after a test session: `maxdaw host stop`.
-  Use `--instance <name>` and `MAXDAW_DATA_DIR=<dir>` to stay away from the user's host.
-* Data lives in `%USERPROFILE%\.maxdaw` (`MAXDAW_DATA_DIR` overrides). Host and client must
-  agree on it, or they will not find each other.
+* stdout is the JSON result only; errors go to stderr as `{"error":{"code","message","hint"}}`
+  (the hint says how to recover); exit code 0 ok, 1 failed, 2 usage, 3 host unreachable.
+* Time is in beats (quarter notes) from beat 0; bars are 1-based (`--bars 5-6`, `--at 5.3`).
+  Ids (`t1`, `c4`, `p2`, `n7`) are never reused, so expect gaps.
+* `maxdaw host start --gui` shows the window on the same host, so the human watches you work.
+  `--instance <name>` / `MAXDAW_INSTANCE` picks a host; the human's is `default`.
+* Subjective choices (sound, voicing, how busy) belong to the human: ask with
+  `comment.add --tags question --message "..."` and wait with `comment.wait`.
 
-## Adding a command
+## Quick start: developing it
 
-1. Model-only command: create or extend `src/core/commands/<Family>Commands.cpp`, which
-   defines `void register<Family>Commands(CommandRegistry& registry)`.
-   Engine command: `src/engine/commands/<Family>Commands.cpp` with
-   `void register<Family>Commands(CommandRegistry& registry, Engine& engine)`.
-   **Nothing else to edit**: CMake finds the file by name and generates the call. Do not
-   add a list of includes or calls anywhere.
-2. Copy the style of `src/core/commands/TrackCommands.cpp`: schema via `schema::object`,
-   terse results (ids plus what changed), `CommandError` with a code and an actionable hint.
-3. `spec.mutates = true` and edit through `context.edit()`; that is one undo step.
-4. Add tests in `tests/core/CommandTests.cpp` (or `tests/engine`).
-5. Run `scripts/gen-docs.ps1` and commit `docs/COMMANDS.md`; a test fails if it is stale.
+```powershell
+scripts/build.ps1 -BuildDir build-me                     # first run fetches JUCE, json, Catch2, FST into .deps/ (~5-10 min)
+scripts/build.ps1 -BuildDir build-me -Target maxdaw_core_tests
+scripts/test.ps1  -BuildDir build-me                     # all tests (CTest); -Filter '^core\.' | '^engine\.' | e2e | docs
+scripts/gen-docs.ps1 -BuildDir build-me                  # after ANY command change: regenerates docs/COMMANDS.md
+```
 
-Rules the registry enforces at startup (a broken spec throws, so the tests catch it):
+The scripts import the Visual Studio 2022 toolchain themselves (`cl`, `cmake`, `ninja` are not on
+`PATH`). Binaries land in `<build>/bin`. Use your own build directory and host instance, and
+stop the hosts you start (`maxdaw --instance me host stop --discard`). VST2 hosting is on by
+default (`MAXDAW_VST2`, interface headers from FST fetched into `.deps/`, see
+`third_party/vst2-fst-shim`); `-DMAXDAW_VST2=OFF` turns it off (VST2 files are then listed
+under `skipped` by `plugin.scan`), `-DMAXDAW_VST2_SDK_DIR=<folder with Steinberg's
+pluginterfaces/vst2.x>` uses Steinberg's headers instead. Style: `.clang-format`,
+`.editorconfig`; LF line endings (PowerShell scripts CRLF).
 
-* Names are `group.verbCamel`; summary at most 80 characters; every param has a description.
-* A param that names a file or directory uses `schema::path`. Clients resolve relative
-  paths against their own working directory; the host rejects relative ones.
-* Reserved param names (taken by the front-ends): `json pretty text instance timeout help
-  autostart noAutostart gesture as`.
-* A command cannot be both `Worker` and `mutates`. A long-running command does its slow
-  part on the worker thread, reading `session.snapshotOnMainThread()`, then applies the
-  result with a separate Main command through `session.callOnMainThread(...)`.
-* Commands that replace the project or end the host set `allowInBatch = false`.
+## Repository map
 
-## Rules of the model
+```
+src/core/       maxdaw_core: model, project.json, notation, session/undo, comments, command registry,
+                model commands (commands/<Family>Commands.cpp), engine service interfaces, RPC, MIDI files
+src/engine/     maxdaw_engine: plugin host + instrument library, playback graph, built-in devices,
+                audio/MIDI devices + transport, offline render + analysis, engine commands
+src/ui/         maxdaw_ui: the JUCE window (arrange, piano roll, mixer, comments) and ui.* commands
+src/host/       maxdaw-host.exe: session + engine + RPC server + window
+src/cli/        maxdaw.exe: the CLI; mcp/ is the MCP server
+tests/          core/, engine/, e2e/ (Catch2; CTest names <suite>.<test case>)
+docs/           ARCHITECTURE (contract), AGENT-GUIDE, COLLABORATION, MCP, DEVELOPING, COMMANDS (generated)
+scripts/        build, test, gen-docs, package, release-notes (PowerShell)
+cmake/, third_party/, examples/demo (a small project), .github/ (CI, release, templates)
+```
 
-* Beats (quarter notes, `double`) are the time unit everywhere.
-* Ids (`t1`, `c4`, `p2`, ...) come from `Project::allocId` and are **never reused**; the
-  counter does not go back on undo or after a failed command, so expect gaps.
-* All edits go through `Session::transact` (the registry does this for `mutates`
-  commands). A transaction that leaves the project invalid is rolled back.
-* `Session::Listener::projectChanged(changes, before)` must not throw.
-* The GUI holds no project state. A drag issues the same command repeatedly with one
-  `gesture` key per drag, which folds the whole drag into one undo step:
-  `registry.run(context, "track.set", {{"id", id}, {"volumeDb", db}, {"gesture", key}})`.
+## Non-negotiable rules
 
-## Where things plug in (no shared files to fight over)
+1. **One command registry.** Every capability is a command, the same for CLI, MCP and GUI. No
+   feature exists only in the window, only in the CLI or only over MCP; the GUI edits by running
+   commands. Command families are found by file name (`<Family>Commands.cpp`): there is no
+   central list to edit.
+2. **Own your module.** Plug in through your module's entry point (docs/DEVELOPING.md section 2);
+   never edit `Engine.h/.cpp` to add one. Dependencies point `core <- engine <- ui <- host`,
+   `core <- cli`, never back. The UI and core reach the engine only through
+   `core/commands/services/*Service.h` and commands: no engine-internal headers
+   (`engine/plugins/...`, `engine/graph/...`) in `src/ui` or `src/core`, and no UI-specific
+   additions to them.
+3. **Threads.** The `Session` lives on the message thread. Worker commands read
+   `snapshotOnMainThread()`, never mutate, never run in a batch. The audio thread never locks,
+   allocates or touches the model. Listeners never throw.
+4. **Tests with every change**, in `tests/core`, `tests/engine` or `tests/e2e`. Tests never need a
+   third-party plugin or an audio device. MSVC: never put a raw string literal inside a Catch2
+   `CHECK`/`REQUIRE`.
+5. **Docs stay true.** Changed a command: `scripts/gen-docs.ps1` (a test fails on a stale
+   `docs/COMMANDS.md`). Code and `docs/ARCHITECTURE.md` disagree: fix one in the same change.
+   User-visible change: a line under `## [Unreleased]` in `CHANGELOG.md`. Examples in docs are
+   run against a real host before they are written down.
+6. **Zero warnings** at `/W4` in our code; no TODO stubs or placeholder code; comments explain
+   constraints the code cannot show.
+7. **UTF-8 everywhere.** Names, comments, notation, paths and output round-trip accents
+   (`"Refrão"`, `"virada mais agressiva"`); the human speaks Brazilian Portuguese.
+8. **Token-cheap, unambiguous I/O.** Terse results (ids and what changed), stable short ids,
+   errors with a code and one actionable hint, summaries of at most 80 characters, every param
+   described, file params as `schema::path`, a `--text` form where a human-readable one helps.
+9. **Agent edits are visible to the human.** Everything goes through the `Session`, so the
+   window repaints, the status bar names the change, and undo steps are signed (`by`). Agents
+   sign with `MAXDAW_AUTHOR`, one name per agent.
+10. **Shared machines.** Your own build directory and `--instance`; never use, stop or build into
+    someone else's (`default` and `build/` belong to the human); stop every host you started.
 
-| You are building | You own | Entry point |
-|---|---|---|
-| Plugin hosting | `src/engine/plugins/` | `createPluginModule` in `plugins/PluginModule.cpp` |
-| Audio/MIDI devices | `src/engine/io/` | `createDeviceModule` in `io/DeviceModule.cpp` |
-| Transport, recording | `src/engine/io/`, `graph/` | `createTransportModule` in `io/TransportModule.cpp` |
-| Offline render, analysis | `src/engine/render/` | `createRenderModule` in `render/RenderModule.cpp` |
-| Engine commands | `src/engine/commands/` | `<Family>Commands.cpp` |
-| Model commands | `src/core/commands/` | `<Family>Commands.cpp` |
-| An interface core/UI needs from the engine | `src/core/commands/services/<X>Service.h` | |
-| GUI | `src/ui/` | `createMainWindow` in `ui/MainWindow.cpp` |
-| MCP | `src/cli/mcp/` | `runMcpServer` |
+## Where to find what
 
-Each `*Module.cpp` starts as a stub returning `nullptr`; replace the stub in your module,
-never `Engine.cpp`. Dependency direction: `core <- engine <- ui <- host`, `core <- cli`.
+| Topic | Where |
+|---|---|
+| Every command, params, examples | `maxdaw help <command> --text`, docs/COMMANDS.md |
+| Note notation (full grammar) | `maxdaw help clip.write`; cheat-sheet in docs/AGENT-GUIDE.md section 2 |
+| Instruments, sample players, BBC SO CC1/CC11, `instrument.save` | docs/AGENT-GUIDE.md section 3 |
+| Render/analyze fields and mix targets | docs/AGENT-GUIDE.md section 4, `maxdaw help render` |
+| Comments, questions, `comment.wait` | docs/COLLABORATION.md, docs/ARCHITECTURE.md section 11 |
+| MCP clients, tools, environment | docs/MCP.md |
+| Processes, RPC, project.json, threading, engine | docs/ARCHITECTURE.md |
+| Adding a command, device, UI component, test | docs/DEVELOPING.md |
+| Releases, pull requests | CONTRIBUTING.md, docs/DEVELOPING.md section 11 |
+| What changed | CHANGELOG.md |
 
-## Conventions
-
-* `.clang-format` and `.editorconfig` describe the style; LF line endings (PowerShell
-  scripts are CRLF).
-* Comments explain constraints that are not obvious from the code, nothing else.
-* If code and `docs/ARCHITECTURE.md` disagree, fix one of them in the same change.
-* User-visible changes get a line under `## [Unreleased]` in `CHANGELOG.md`; releases are
-  published by pushing a `v<version>` tag (see "Releasing" in `CONTRIBUTING.md`).
-* Tests never need third-party plugins or an audio device.
+| Environment variable | Meaning |
+|---|---|
+| `MAXDAW_AUTHOR`, `MAXDAW_AUTHOR_KIND` | who you are (`--author`, `--as agent\|human`); default `cli` / `agent` |
+| `MAXDAW_INSTANCE` | which host (`--instance`); default `default` |
+| `MAXDAW_DATA_DIR` | data root (default `%USERPROFILE%\.maxdaw`: plugin cache, instruments, instances); host and clients must agree |
+| `MAXDAW_AUDIO=off` | a host started with it opens no audio device (render still works) |
+| `MAXDAW_MCP_TOOLS=all` | the MCP server also lists every command as its own tool |

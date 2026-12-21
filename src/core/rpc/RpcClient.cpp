@@ -23,11 +23,16 @@ struct RpcClient::Impl {
   long long nextId = 1;
   std::string identityName;
   std::string identityKind = "agent";
+  bool refused = false;
 
-  [[noreturn]] void drop(const std::string& message) {
+  void reset() {
     socket.close();
     buffer.clear();
     scanned = 0;
+  }
+
+  [[noreturn]] void drop(const std::string& message) {
+    reset();
     throw CommandError(errc::connection, message, "Check 'maxdaw host status'; 'maxdaw host start' starts a host.");
   }
 
@@ -56,7 +61,15 @@ struct RpcClient::Impl {
       int wait = kPollMs;
       if (timeoutMs > 0) {
         const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count();
-        if (remaining <= 0) drop("Timed out after " + std::to_string(timeoutMs) + " ms waiting for the host");
+        if (remaining <= 0) {
+          // The reply to the abandoned request would arrive later and be mistaken
+          // for the next one's: the connection cannot be reused.
+          reset();
+          throw CommandError(errc::timeout,
+                             "No answer from the host within " + std::to_string(timeoutMs) + " ms; gave up waiting",
+                             "The host may still finish the command: check its state before retrying, or allow "
+                             "more time (--timeout).");
+        }
         wait = static_cast<int>(std::min<long long>(remaining, kPollMs));
       }
       const int ready = socket.waitUntilReady(true, wait);
@@ -74,21 +87,22 @@ RpcClient::~RpcClient() { close(); }
 
 bool RpcClient::isConnected() const { return impl_->socket.isConnected(); }
 
-void RpcClient::close() {
-  impl_->socket.close();
-  impl_->buffer.clear();
-  impl_->scanned = 0;
-}
+void RpcClient::close() { impl_->reset(); }
 
-void RpcClient::connect(int port, const std::string& token, int timeoutMs) {
+bool RpcClient::connectRefused() const { return impl_->refused; }
+
+void RpcClient::connect(int port, const std::string& token, int timeoutMs, int authTimeoutMs) {
   close();
-  if (!impl_->socket.connect("127.0.0.1", port, timeoutMs))
+  impl_->refused = false;
+  if (!impl_->socket.connect("127.0.0.1", port, timeoutMs)) {
+    impl_->refused = true;
     throw CommandError(errc::connection, "No MaxDaw host is listening on 127.0.0.1:" + std::to_string(port),
                        "Start one with 'maxdaw host start'.");
+  }
   json auth = {{"token", token}};
   if (!impl_->identityName.empty()) auth["client"] = json{{"name", impl_->identityName}, {"kind", impl_->identityKind}};
   try {
-    call(rpc::kAuthMethod, auth, timeoutMs);
+    call(rpc::kAuthMethod, auth, authTimeoutMs > 0 ? authTimeoutMs : timeoutMs);
   } catch (...) {
     close();
     throw;

@@ -172,8 +172,10 @@ class Session {
   void setUndoLimit(std::size_t limit);
 
   // --- project lifecycle (all throw E_STATE inside a transaction) --------------
-  // Replaces the project with `initial`, forgets the directory and the history.
-  void newProject(Project initial = {});
+  // Replaces the project with `initial`, forgets the directory and the history. With a
+  // `directory` the new project is saved there, and written BEFORE the open project is
+  // replaced: when that fails (E_IO) the session is untouched.
+  void newProject(Project initial = {}, const std::filesystem::path& directory = {});
   // Reads <dir>/project.json (also accepts the path of the json file itself),
   // validates it and makes it the current project. History is cleared.
   // Throws E_NOT_FOUND / E_INVALID / E_IO and leaves the session untouched on failure.

@@ -31,6 +31,13 @@ class ArrangeView final : public juce::Component,
   void zoomHorizontally(double factor);
   void zoomVertically(int deltaPixels);
   void zoomToFit();
+  // Zooms so beats [start, end) fill the lanes, scrolled to `start`.
+  void showRange(double start, double end);
+  // Track rows as tall as fits every track in the lanes (within the height limits:
+  // with many tracks the rows stay at their minimum and not all of them fit).
+  void fitTrackHeights();
+  // Indices of the first and last track rows wholly in view; {0, -1} when none is.
+  std::pair<int, int> rowsInView() const;
   // Scrolls so `beat` (when >= 0) and track row `trackIndex` (when >= 0) are in view.
   void reveal(double beat, int trackIndex);
   // Where the comment's flag is drawn right now (lanes or the comments strip), in

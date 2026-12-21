@@ -58,6 +58,19 @@ void removeInstanceFileIfMatches(const InstanceInfo& seen, const std::filesystem
 // All live instances in the directory, sorted by name.
 std::vector<InstanceInfo> listInstances(const std::filesystem::path& directory);
 
+// Name of the system-wide lock a host holds for the life of its process: one host per
+// instance name per instances directory.
+std::string instanceLockName(const std::string& name, const std::filesystem::path& directory);
+
+// A host that has taken the lock but is not ready yet (loading its project can take a
+// while) says so in <instance>.starting = {"pid", "startedAt"}, so a client whose own
+// host lost the race keeps waiting for it instead of giving up. The host removes the
+// marker once its discovery file is written, or when it fails.
+void writeStartingMarker(const std::string& name, const std::filesystem::path& directory);  // this process; never throws
+void removeStartingMarker(const std::string& name, const std::filesystem::path& directory);  // never throws
+// The pid of the live process that is starting this instance, if there is one.
+std::optional<long long> startingHost(const std::string& name, const std::filesystem::path& directory);
+
 long long currentProcessId();
 bool isProcessAlive(long long pid);
 // Opaque creation time of a running process; 0 when it cannot be told (no such

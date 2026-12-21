@@ -58,6 +58,14 @@ class ObjectReader {
     return toInteger(*found, child(key));
   }
 
+  // An integer that must fit in an int: a larger value is an error, never wrapped into
+  // a valid-looking one.
+  int smallInteger(const char* key, int fallback) {
+    const json* found = take(key);
+    if (found == nullptr) return fallback;
+    return toInt(*found, child(key));
+  }
+
   bool boolean(const char* key, bool fallback) {
     const json* found = take(key);
     if (found == nullptr) return fallback;
@@ -102,6 +110,14 @@ class ObjectReader {
     typeError(path, "integer", value);
   }
 
+  static int toInt(const json& value, const std::string& path) {
+    const long long number = toInteger(value, path);
+    if (number < std::numeric_limits<int>::min() || number > std::numeric_limits<int>::max())
+      throw CommandError(errc::invalid, "project.json: " + path + ": value " + std::to_string(number) + " is out of range",
+                         "Fix the value in project.json and run project.reload.");
+    return static_cast<int>(number);
+  }
+
  private:
   const json* take(const char* key) {
     seen_.insert(key);
@@ -134,7 +150,7 @@ const json& numberRow(const json& row, const std::string& path, std::size_t minS
 }
 
 int rowInt(const json& row, std::size_t index, const std::string& path) {
-  return static_cast<int>(ObjectReader::toInteger(row[index], indexPath(path, index)));
+  return ObjectReader::toInt(row[index], indexPath(path, index));
 }
 
 template <typename T, typename Fn>
@@ -593,8 +609,8 @@ Project projectFromJson(const json& value) {
           ObjectReader pointReader(element, path);
           TimeSigPoint point;
           point.beat = pointReader.number("beat", 0);
-          point.num = static_cast<int>(pointReader.integer("num", 4));
-          point.den = static_cast<int>(pointReader.integer("den", 4));
+          point.num = pointReader.smallInteger("num", 4);
+          point.den = pointReader.smallInteger("den", 4);
           return point;
         });
   }

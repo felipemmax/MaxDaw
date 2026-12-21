@@ -6,13 +6,15 @@
 //   stderr  {"error":{"code","message","hint"}}; progress of long commands when
 //           stderr is a terminal (one line, rewritten) or --progress is given
 //           (then a JSON line per second: {"progress":0.42,"message":"..."})
-//   exit    0 ok | 1 command failed | 2 usage | 3 host unreachable
+//   exit    0 ok | 1 command failed (or --timeout expired) | 2 usage | 3 host unreachable
 
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <initializer_list>
 #include <iostream>
 #include <map>
 #include <sstream>
@@ -45,6 +47,10 @@ constexpr int kExitCommandFailed = 1;
 constexpr int kExitUsage = 2;
 constexpr int kExitHostUnreachable = 3;
 
+// The window's first start can take many seconds (graphics initialisation).
+constexpr int kShowWindowTimeoutMs = 60000;
+constexpr double kMaxTimeoutSeconds = 86400.0;
+
 constexpr const char* kUsage = R"(maxdaw - agent-first DAW, command-line client
 
   maxdaw <command> [--param value ...] [--json '{...}']   run one command
@@ -55,20 +61,25 @@ constexpr const char* kUsage = R"(maxdaw - agent-first DAW, command-line client
   maxdaw host status                                       is it running, which project is open
   maxdaw mcp                                               stdio MCP server (tools: maxdaw_run, maxdaw_help, ...)
 
-Params come from each command's schema: --volumeDb -6, booleans as --mute / --no-mute,
-arrays and objects as JSON. Relative paths are resolved against the current directory.
-A headless host is started automatically when none is running; 'maxdaw host start --gui'
-opens the window on it so a human can watch and edit the same project.
+Commands are group.verb (track.add); 'maxdaw track add' means the same. Params come from
+each command's schema: --volumeDb -6, booleans as --mute / --no-mute, arrays and objects
+as JSON. Relative paths are resolved against the current directory.
+A headless host is started automatically when none is running, by every command (help
+too: the host owns the command list) except 'host status' and 'host stop', which never
+start one; 'maxdaw host start --gui' opens the window on it so a human can watch and edit
+the same project.
 
 Options (anywhere on the line):
   --instance <name>   talk to this host instance (default: $MAXDAW_INSTANCE or "default")
   --pretty            indent the JSON result
-  --text              print the result's "text" member raw (e.g. project.overview)
-  --timeout <sec>     give up waiting for the result after this long (default: no limit)
+  --text              print the result's "text" member raw (e.g. project.overview); with
+                      help, a command's params as one line each instead of JSON Schema
+  --timeout <sec>     give up waiting for the result after this long (default: no limit);
+                      then E_TIMEOUT, exit 1: the host may still finish the command
   --author <name>     who you are: author of your comments, "by" of your undo steps
                       (default: $MAXDAW_AUTHOR or "cli")
   --as agent|human    what you are (default: $MAXDAW_AUTHOR_KIND or agent)
-  --no-autostart      fail (exit 3) instead of starting a host
+  --no-autostart      fail (exit 3) instead of starting a host (also --noAutostart)
   --progress          report progress of long commands (render, analyze, plugin.scan,
                       selftest.plugins) on stderr even when it is not a terminal
   --version           print the client version
@@ -78,7 +89,38 @@ Batch lines are either JSON ({"cmd":"track.add","params":{"name":"Bass"}}) or CL
 
 Output: stdout = JSON result. stderr = {"error":{"code","message","hint"}}, and progress
 (a line rewritten in place on a terminal; JSON lines {"progress","message"} with --progress).
-Exit codes: 0 ok, 1 command failed, 2 usage error, 3 host unreachable.
+Exit codes: 0 ok, 1 command failed (or --timeout expired), 2 usage error, 3 host unreachable.
+Any command with --help shows its params and examples ('maxdaw help <command>').
+)";
+
+constexpr const char* kHostUsage = R"(maxdaw host - start, stop or inspect the host of an instance
+
+  maxdaw host start [--gui] [--project <dir>]   start a host (headless unless --gui); when one is
+                                                already running, --gui opens its window
+  maxdaw host stop [--save|--discard]           stop it; unsaved changes need one of the two
+  maxdaw host status                            is it running, which project is open
+
+'host status' and 'host stop' never start a host. Global options (--instance, --pretty, ...)
+apply as usual; see 'maxdaw --help'.
+)";
+
+constexpr const char* kBatchUsage = R"(maxdaw batch - run many commands as one undo step
+
+  maxdaw batch [--file cmds.jsonl] [--no-atomic]   commands from the file, or from stdin
+
+One command per line, either JSON ({"cmd":"track.add","params":{"name":"Bass"}}) or CLI
+style (track.add --name Bass); blank lines and lines starting with # are skipped. Atomic by
+default: the first failure undoes the whole batch. --no-atomic runs every line and reports
+each result; the exit code is 1 when any of them failed.
+)";
+
+constexpr const char* kMcpUsage = R"(maxdaw mcp - Model Context Protocol server on stdin/stdout
+
+  maxdaw mcp [--instance <name>] [--author <name>]
+
+Speaks MCP (JSON-RPC 2.0, one message per line) on stdin/stdout and drives the host of the
+instance, starting it when needed. Register it with an MCP client as the command
+'maxdaw mcp'; docs/MCP.md has the tools and the setup for common clients.
 )";
 
 struct GlobalOptions {
@@ -230,11 +272,14 @@ std::vector<std::string> extractGlobalOptions(const std::vector<std::string>& ar
     if (valueOf("--instance", value)) {
       instance = value;
     } else if (valueOf("--timeout", value)) {
-      try {
-        options.timeoutMs = static_cast<int>(std::stod(value) * 1000.0);
-      } catch (const std::exception&) {
-        usageError("--timeout needs a number of seconds, got '" + value + "'");
-      }
+      double seconds = 0.0;
+      const char* end = value.data() + value.size();
+      const auto parsed = std::from_chars(value.data(), end, seconds);
+      if (parsed.ec != std::errc() || parsed.ptr != end || !std::isfinite(seconds) || seconds < 0.001 ||
+          seconds > kMaxTimeoutSeconds)
+        usageError("--timeout needs a number of seconds from 0.001 to 86400, got '" + value + "'",
+                   "Example: --timeout 30. Leave it out to wait as long as the command runs.");
+      options.timeoutMs = std::max(1, static_cast<int>(std::lround(seconds * 1000.0)));
     } else if (valueOf("--author", value)) {
       options.host.clientName = juce::String::fromUTF8(value.c_str()).trim().toStdString();
       if (options.host.clientName.empty()) usageError("--author needs a name");
@@ -245,7 +290,7 @@ std::vector<std::string> extractGlobalOptions(const std::vector<std::string>& ar
       options.pretty = true;
     } else if (arg == "--text") {
       options.text = true;
-    } else if (arg == "--no-autostart") {
+    } else if (arg == "--no-autostart" || arg == "--noAutostart") {
       options.host.autoStart = false;
     } else if (arg == "--progress") {
       options.progress = true;
@@ -317,18 +362,37 @@ json withAbsolutePaths(const json& paramsSchema, json params) {
   return schema::absolutizePaths(paramsSchema, std::move(params), here);
 }
 
-int runCommand(const std::string& command, std::vector<std::string> args, const GlobalOptions& options) {
+int runCommand(std::string command, std::vector<std::string> args, const GlobalOptions& options) {
   // `maxdaw help track` — the one positional argument the CLI accepts.
   if (command == "help" && !args.empty() && args.front().rfind("--", 0) != 0) {
     const std::string topic = args.front();
     args.erase(args.begin());
     args.insert(args.begin(), {"--topic", topic});
   }
+  // `maxdaw help clip.write --text`: the compact text form instead of JSON Schema.
+  if (command == "help" && options.text && std::find(args.begin(), args.end(), "--markdown") == args.end() &&
+      std::find(args.begin(), args.end(), "--format") == args.end())
+    args.insert(args.end(), {"--format", "text"});
 
   RpcClient client;
   identify(client, options);
   connectToHost(client, options.host);
   SchemaCache schemas(client);
+  // `maxdaw project open --dir ...` is `maxdaw project.open --dir ...`: a group name
+  // followed by a bare word, when the group itself is not a command.
+  if (command.find('.') == std::string::npos && command != "help" && !args.empty() && !args.front().empty() &&
+      args.front().rfind("-", 0) != 0 && schemas.paramsSchema(command).empty()) {
+    command += "." + args.front();
+    args.erase(args.begin());
+  }
+  // `maxdaw track.add --help` == `maxdaw help track.add`, unless "--help" is the
+  // value of a param (`--text --help`).
+  if (requestsHelp(schemas.paramsSchema(command), args)) {
+    std::vector<std::string> helpArgs = {"--topic", command};
+    if (options.text) helpArgs.insert(helpArgs.end(), {"--format", "text"});
+    command = "help";
+    args = std::move(helpArgs);
+  }
   json params = json::object();
   if (!args.empty()) {
     const json& paramsSchema = schemas.paramsSchema(command);
@@ -447,7 +511,8 @@ int runHost(const std::vector<std::string>& args, GlobalOptions options) {
                            "Open the project with 'maxdaw project.open --dir <dir>'.");
       json result = {{"instance", instance}, {"running", true}, {"started", false}, {"pid", running->pid}, {"port", running->port}};
       // An agent's headless host is already up: --gui opens the window on it.
-      if (options.host.gui) result["window"] = client.call("host.showWindow", json::object(), 10000).value("window", false);
+      if (options.host.gui)
+        result["window"] = client.call("host.showWindow", json::object(), kShowWindowTimeoutMs).value("window", false);
       printResult(result, options);
       return kExitOk;
     }
@@ -509,9 +574,23 @@ int run(const std::vector<std::string>& rawArgs) {
   args.erase(args.begin());
   if (command.rfind("--", 0) == 0) usageError("Unknown option '" + command + "'");
 
-  // `maxdaw track.add --help` == `maxdaw help track.add`
-  for (const auto& arg : args)
-    if (arg == "--help" || arg == "-h") return runCommand("help", {"--topic", command}, options);
+  // The client's own commands answer --help themselves, without a host. Commands of
+  // the host get theirs from it (runCommand), since the host owns the command list.
+  const auto wantsLocalHelp = [&](std::initializer_list<const char*> valueFlags) {
+    for (std::size_t i = 0; i < args.size(); ++i) {
+      if (args[i] == "--help" || args[i] == "-h") return true;
+      if (std::any_of(valueFlags.begin(), valueFlags.end(), [&](const char* flag) { return args[i] == flag; })) ++i;
+    }
+    return false;
+  };
+  const char* localUsage = nullptr;
+  if (command == "host" && wantsLocalHelp({"--project"})) localUsage = kHostUsage;
+  if (command == "batch" && wantsLocalHelp({"--file"})) localUsage = kBatchUsage;
+  if (command == "mcp" && wantsLocalHelp({})) localUsage = kMcpUsage;
+  if (localUsage != nullptr) {
+    writeStdout(localUsage);
+    return kExitOk;
+  }
 
   if (command == "mcp") return runMcpServer(options.host);
   if (command == "host") return runHost(args, options);

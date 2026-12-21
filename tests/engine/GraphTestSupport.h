@@ -109,6 +109,48 @@ class GateSynth final : public TestProcessor {
   std::int64_t processed_ = 0;
 };
 
+// Instrument with a playing range, like a sample library patch: while notes with
+// pitches in [low, high] are held it outputs the sum of their velocity/127; other
+// notes make no sound. low > high: a patch with nothing loaded.
+class RangedSynth final : public TestProcessor {
+ public:
+  RangedSynth(int low, int high) : TestProcessor(true), low_(low), high_(high) {}
+
+  void reset() override { held_.clear(); }
+
+  void processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi) override {
+    auto it = midi.begin();
+    for (int i = 0; i < buffer.getNumSamples(); ++i) {
+      for (; it != midi.end() && (*it).samplePosition <= i; ++it) {
+        const auto message = (*it).getMessage();
+        if (message.isNoteOn() && message.getNoteNumber() >= low_ && message.getNoteNumber() <= high_)
+          held_[message.getNoteNumber()] = message.getVelocity() / 127.0f;
+        else if (message.isNoteOff())
+          held_.erase(message.getNoteNumber());
+        else if (message.isAllNotesOff() || message.isAllSoundOff())
+          held_.clear();
+      }
+      float level = 0;
+      for (const auto& note : held_) level += note.second;
+      for (int ch = 0; ch < buffer.getNumChannels(); ++ch) buffer.setSample(ch, i, level);
+    }
+  }
+
+ private:
+  int low_, high_;
+  std::map<int, float> held_;
+};
+
+// Effect: adds a constant hum (-40 dBFS), so the output never goes quiet.
+class HumFx final : public TestProcessor {
+ public:
+  HumFx() : TestProcessor(false) {}
+  void processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer&) override {
+    for (int ch = 0; ch < buffer.getNumChannels(); ++ch)
+      for (int i = 0; i < buffer.getNumSamples(); ++i) buffer.setSample(ch, i, buffer.getSample(ch, i) + 0.01f);
+  }
+};
+
 // Effect: multiplies by 2 * the value of its one parameter ("Gain", default 0.5 = unity).
 class GainFx final : public TestProcessor {
  public:

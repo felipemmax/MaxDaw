@@ -1,5 +1,7 @@
 #pragma once
 
+#include <chrono>
+#include <cstddef>
 #include <functional>
 #include <memory>
 #include <string>
@@ -16,13 +18,29 @@ namespace maxdaw {
 // Progress: while the handler runs a request that has an id, currentRpcProgress()
 // (below) gives a sink that sends "progress" notifications for it on the same
 // connection, before the response. Clients that do not look at them still work.
+//
+// Hardening (any local process can connect, the token is the only gate): before auth
+// a connection may send only a short line and must authenticate within a deadline;
+// the number of connections is capped; a request nested deeper than a few dozen levels
+// is refused before it is parsed, and an id that is not a string, number or null is
+// never echoed (JSON-RPC 2.0 allows nothing else), so no request can make the server
+// recurse deeply. A connection whose thread runs out of resources is dropped alone.
 class RpcServer {
  public:
   // Called on a connection thread for each authenticated request; several
   // connections may call it at once. Returns the result or throws CommandError.
   using Handler = std::function<json(const std::string& method, const json& params)>;
 
+  struct Limits {
+    std::size_t maxUnauthenticatedBytes = 64 * 1024;  // a longer line before auth closes the connection
+    std::chrono::milliseconds authTimeout{10000};       // not authenticated by then: closed
+    int maxConnections = 128;                           // a connection beyond this is closed at once
+    int maxNestingDepth = 64;                           // deeper requests: Invalid Request, id null
+  };
+
   RpcServer(std::string token, Handler handler);
+  // Before start().
+  void setLimits(const Limits& limits);
   ~RpcServer();  // calls stop()
   RpcServer(const RpcServer&) = delete;
   RpcServer& operator=(const RpcServer&) = delete;

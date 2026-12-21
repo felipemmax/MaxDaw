@@ -14,9 +14,9 @@ using Catch::Approx;
 
 namespace {
 
-RecordedMidi recorded(std::int64_t sample, int status, int data1, int data2) {
+RecordedMidi recorded(const Timebase& timebase, std::int64_t sample, int status, int data1, int data2) {
   RecordedMidi event;
-  event.sample = sample;
+  event.beat = timebase.sampleToBeat(sample);
   event.data = {static_cast<std::uint8_t>(status), static_cast<std::uint8_t>(data1), static_cast<std::uint8_t>(data2)};
   return event;
 }
@@ -77,14 +77,14 @@ TEST_CASE("a recorded take becomes a clip snapped to bar lines", "[transport][re
 
   SECTION("notes, controllers and bend keep their place") {
     const std::vector<RecordedMidi> events = {
-        recorded(96000 + 24000, 0x90, 60, 100),   // bar 2, beat 2
-        recorded(96000 + 36000, 0xB0, 1, 64),
-        recorded(96000 + 48000, 0x80, 60, 0),
-        recorded(96000 + 48000, 0xE0, 0x00, 0x50),  // bend +2048
-        recorded(96000 + 60000, 0x90, 64, 0x7F),
-        recorded(96000 + 61200, 0x90, 64, 0),  // note-on with velocity 0 is a note-off
+        recorded(timebase, 96000 + 24000, 0x90, 60, 100),   // bar 2, beat 2
+        recorded(timebase, 96000 + 36000, 0xB0, 1, 64),
+        recorded(timebase, 96000 + 48000, 0x80, 60, 0),
+        recorded(timebase, 96000 + 48000, 0xE0, 0x00, 0x50),  // bend +2048
+        recorded(timebase, 96000 + 60000, 0x90, 64, 0x7F),
+        recorded(timebase, 96000 + 61200, 0x90, 64, 0),  // note-on with velocity 0 is a note-off
     };
-    const auto clip = buildRecordedClip(events, timebase, 300000);
+    const auto clip = buildRecordedClip(events, timebase, timebase.sampleToBeat(300000));
     REQUIRE(clip.has_value());
     CHECK(clip->type == ClipType::Midi);
     CHECK(clip->start == 4.0);
@@ -98,8 +98,8 @@ TEST_CASE("a recorded take becomes a clip snapped to bar lines", "[transport][re
     CHECK(clip->bend[0] == BendEvent{2.0, 2048});
   }
   SECTION("a note still held at stop ends there; a take across a bar line covers both bars") {
-    const std::vector<RecordedMidi> events = {recorded(72000, 0x90, 48, 90)};
-    const auto clip = buildRecordedClip(events, timebase, 96000 + 12000);
+    const std::vector<RecordedMidi> events = {recorded(timebase, 72000, 0x90, 48, 90)};
+    const auto clip = buildRecordedClip(events, timebase, timebase.sampleToBeat(96000 + 12000));
     REQUIRE(clip.has_value());
     CHECK(clip->start == 0.0);
     CHECK(clip->length == 8.0);
@@ -108,11 +108,11 @@ TEST_CASE("a recorded take becomes a clip snapped to bar lines", "[transport][re
   }
   SECTION("a pedal already down before the clip starts is carried to its start") {
     const std::vector<RecordedMidi> events = {
-        recorded(1000, 0xB0, 64, 127), recorded(2000, 0xE0, 0x00, 0x60),  // during bar 1
-        recorded(96000, 0x90, 60, 100), recorded(120000, 0x80, 60, 0),    // the first note is in bar 2
-        recorded(130000, 0xB0, 64, 0),
+        recorded(timebase, 1000, 0xB0, 64, 127), recorded(timebase, 2000, 0xE0, 0x00, 0x60),  // during bar 1
+        recorded(timebase, 96000, 0x90, 60, 100), recorded(timebase, 120000, 0x80, 60, 0),    // the first note is in bar 2
+        recorded(timebase, 130000, 0xB0, 64, 0),
     };
-    const auto clip = buildRecordedClip(events, timebase, 200000);
+    const auto clip = buildRecordedClip(events, timebase, timebase.sampleToBeat(200000));
     REQUIRE(clip.has_value());
     CHECK(clip->start == 4.0);
     REQUIRE(clip->cc.size() == 2);
@@ -122,16 +122,16 @@ TEST_CASE("a recorded take becomes a clip snapped to bar lines", "[transport][re
     CHECK(clip->bend[0] == BendEvent{0.0, 4096});
   }
   SECTION("nothing played, nothing recorded") {
-    CHECK_FALSE(buildRecordedClip({}, timebase, 96000).has_value());
-    CHECK_FALSE(buildRecordedClip({recorded(100, 0xB0, 1, 5), recorded(200, 0x80, 60, 0)}, timebase, 96000).has_value());
+    CHECK_FALSE(buildRecordedClip({}, timebase, 4.0).has_value());
+    CHECK_FALSE(buildRecordedClip({recorded(timebase, 100, 0xB0, 1, 5), recorded(timebase, 200, 0x80, 60, 0)}, timebase, 4.0).has_value());
   }
   SECTION("bar lines follow the time signature and the tempo map") {
     project.timeSig = {{0, 4, 4}, {4, 3, 4}};
     project.tempo = {{0, 120}, {4, 60}};
     const Timebase mapped(project, kRate);
     // Beat 8 = 96000 + 4 * 48000; it lies in the second 3/4 bar (beats 7..10).
-    const auto clip = buildRecordedClip({recorded(96000 + 4 * 48000, 0x90, 60, 100), recorded(96000 + 5 * 48000, 0x80, 60, 0)},
-                                        mapped, 96000 + 6 * 48000);
+    const auto clip = buildRecordedClip({recorded(mapped, 96000 + 4 * 48000, 0x90, 60, 100), recorded(mapped, 96000 + 5 * 48000, 0x80, 60, 0)},
+                                        mapped, mapped.sampleToBeat(96000 + 6 * 48000));
     REQUIRE(clip.has_value());
     CHECK(clip->start == 7.0);
     CHECK(clip->length == 3.0);
@@ -495,4 +495,111 @@ TEST_CASE("transport and device commands work in an engine without an audio devi
   CHECK(run("midi.panic")["panic"] == true);
   CHECK(test::expectError([&] { run("midi.send", {{"track", "t1"}, {"pitch", 60}}); }).code == errc::state);
   CHECK(test::expectError([&] { run("device.audio.set"); }).code == errc::invalid);
+}
+
+TEST_CASE("a tempo change while recording leaves what was played where it was played", "[transport][record]") {
+  RecordingRig rig;
+  const std::string track = rig.addArmedTrack();
+  rig.start();
+  rig.transport->recordFrom(0.0, 0);
+  rig.playAt(48000, on(60));   // beat 2 at 120 bpm
+  rig.playAt(72000, off(60));  // beat 3
+  rig.runTo(80000);
+  // An agent halves the tempo mid-take: the samples already played now map to other beats.
+  rig.session.transact("tempo", [&](Project& project) { project.tempo = {{0, 60}}; });
+  rig.driver->run(10);
+  rig.transport->stop();
+  const Track& recordedTrack = *rig.session.project().findTrack(track);
+  REQUIRE(recordedTrack.clips.size() == 1);
+  REQUIRE(recordedTrack.clips[0].notes.size() == 1);
+  CHECK(recordedTrack.clips[0].start == 0.0);
+  CHECK(recordedTrack.clips[0].notes[0] == Note{2.0, 1.0, 60, 100});
+}
+
+TEST_CASE("an instrument bypassed while it holds a note does not hang it", "[transport]") {
+  RecordingRig rig;
+  std::shared_ptr<GateSynth> synth;
+  rig.session.transact("setup", [&](Project& project) { synth = addSynthTrack(project, rig.instances, {{0, 4, 60, 127}}); });
+  rig.start();
+  rig.transport->playFrom(0.0);
+  rig.driver->run(50);  // half a second: beat 1, the note sounds
+  CHECK(synth->heldNotes() == 1);
+  rig.session.transact("bypass", [&](Project& project) { project.tracks[0].instrument->bypass = true; });
+  rig.driver->run(200);  // past the note's end at beat 4: its note-off went nowhere
+  CHECK(rig.driver->out.left.back() == 0.0f);
+  rig.session.transact("enable", [&](Project& project) { project.tracks[0].instrument->bypass = false; });
+  rig.transport->stop();
+  rig.driver->run(100);
+  CHECK(synth->heldNotes() == 0);
+  CHECK(rig.driver->out.left.back() == 0.0f);
+
+  // Enabled again while the sequence still holds a note: it is cut, never stuck.
+  rig.transport->playFrom(0.0);
+  rig.driver->run(10);
+  CHECK(synth->heldNotes() == 1);
+  rig.session.transact("bypass", [&](Project& project) { project.tracks[0].instrument->bypass = true; });
+  rig.driver->run(10);
+  rig.session.transact("enable", [&](Project& project) { project.tracks[0].instrument->bypass = false; });
+  rig.driver->run(10);
+  CHECK(synth->heldNotes() == 0);
+  rig.driver->run(200);
+  CHECK(synth->heldNotes() == 0);
+  rig.transport->stop();
+}
+
+TEST_CASE("live input during a render is dropped, and nothing it released hangs", "[transport]") {
+  RecordingRig rig;
+  rig.addArmedTrack();
+  rig.start();
+  const auto synth = std::static_pointer_cast<GateSynth>(rig.instances.processors.begin()->second);
+  const auto ccOnesAfter = [&](std::size_t from) {
+    int count = 0;
+    for (std::size_t i = from; i < synth->events.size(); ++i)
+      if (synth->events[i].status == 0xB0 && synth->events[i].data1 == 1) ++count;
+    return count;
+  };
+
+  SECTION("a key held into a render and released during it") {
+    rig.transport->player().pushLiveMidi(on(60), rig.driver->seconds);
+    rig.driver->run(2);
+    REQUIRE(synth->heldNotes() == 1);
+    rig.transport->beginOffline();
+    double at = rig.driver->seconds;
+    for (int i = 0; i < 600; ++i) {
+      at += 0.005;
+      rig.transport->player().pushLiveMidi(juce::MidiMessage::controllerEvent(1, 1, i % 128), at);
+    }
+    rig.transport->player().pushLiveMidi(off(60), at + 0.005);
+    rig.driver->seconds += 5.0;
+    rig.driver->run(10);
+    rig.transport->endOffline();
+    const std::size_t before = synth->events.size();
+    rig.driver->run(5);
+    CHECK(synth->heldNotes() == 0);
+    CHECK(ccOnesAfter(before) == 0);  // no burst of what was played during the render
+    CHECK(rig.driver->out.left.back() == 0.0f);
+  }
+  SECTION("more input than one block holds waits for the next block; releases are never dropped") {
+    const double now = rig.driver->seconds;
+    rig.transport->player().pushLiveMidi(on(64), now);
+    for (int i = 0; i < 600; ++i)
+      rig.transport->player().pushLiveMidi(juce::MidiMessage::controllerEvent(1, 1, i % 128), now);
+    rig.transport->player().pushLiveMidi(off(64), now);
+    const std::size_t before = synth->events.size();
+    rig.driver->run(1);
+    CHECK(ccOnesAfter(before) < 600);
+    rig.driver->run(2);
+    CHECK(ccOnesAfter(before) == 600);
+    CHECK(synth->heldNotes() == 0);
+  }
+  SECTION("a note-on that waited too long is not played late; its release still arrives") {
+    rig.transport->player().pushLiveMidi(on(60), rig.driver->seconds);
+    rig.driver->run(1);
+    REQUIRE(synth->heldNotes() == 1);
+    // The processing thread stalled for a second while a key was released and pressed.
+    rig.transport->player().pushLiveMidi(off(60), rig.driver->seconds - 1.0);
+    rig.transport->player().pushLiveMidi(on(62), rig.driver->seconds - 0.9);
+    rig.driver->run(1);
+    CHECK(synth->heldNotes() == 0);
+  }
 }

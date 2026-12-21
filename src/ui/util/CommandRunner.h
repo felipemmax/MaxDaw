@@ -52,6 +52,10 @@ class CommandRunner {
   std::optional<json> query(std::string_view name, json params = json::object());
   // [{"cmd", "params"}...] as one atomic undo step. An empty list does nothing.
   std::optional<json> runBatch(json commands, const juce::String& what);
+  // run() and runBatch() that also hand back what went wrong ("E_CODE: message
+  // (hint)"; empty on success), for a component that shows the error in place too.
+  std::optional<json> run(std::string_view name, json params, juce::String& failure);
+  std::optional<json> runBatch(json commands, const juce::String& what, juce::String& failure);
   // Worker commands (render, plugin.scan, analyze) must not block the message
   // thread: this runs one on a background thread and calls `done` on the message
   // thread afterwards (not at all when the runner is destroyed first). `progress`,
@@ -74,7 +78,7 @@ class CommandRunner {
   void removeListener(Listener* listener) { listeners_.remove(listener); }
 
  private:
-  std::optional<json> execute(std::string_view name, json params, bool quiet);
+  std::optional<json> execute(std::string_view name, json params, bool quiet, juce::String* failureOut = nullptr);
 
   UiContext context_;
   int depth_ = 0;

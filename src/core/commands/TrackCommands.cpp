@@ -106,12 +106,35 @@ json trackList(CommandContext& context, const json&) {
   return json{{"tracks", tracks}};
 }
 
+// The master bus answers to "master" wherever a track id is read: it has a fader and
+// effects, nothing else.
+json masterJson(const Project& project) {
+  json fx = json::array();
+  for (const auto& slot : project.master.fx) fx.push_back(json(slotToJson(slot)));
+  return json{{"id", kMasterId}, {"name", "Master"}, {"volumeDb", project.master.volumeDb}, {"fx", fx}};
+}
+
 json trackGet(CommandContext& context, const json& params) {
-  const Track& track = context.project().requireTrack(params.at("id").get<std::string>());
+  const std::string id = params.at("id").get<std::string>();
+  if (id == kMasterId) return masterJson(context.project());
+  const Track& track = context.project().requireTrack(id);
   return json(trackToJson(track, params.value("events", false)));
 }
 
+json masterSet(CommandContext& context, const json& params) {
+  for (const char* key : {"name", "color", "pan", "mute", "solo", "arm", "output"})
+    if (params.contains(key))
+      throw CommandError(errc::invalid, std::string("track.set: the master bus has no '") + key + "'",
+                         "Only volumeDb applies to master (its effects are fx.*).");
+  if (!params.contains("volumeDb"))
+    throw CommandError(errc::invalid, "track.set: nothing to change", "Pass volumeDb for the master bus.");
+  Project& project = context.edit();
+  project.master.volumeDb = params.at("volumeDb").get<double>();
+  return json{{"id", kMasterId}, {"volumeDb", project.master.volumeDb}};
+}
+
 json trackSet(CommandContext& context, const json& params) {
+  if (params.at("id").get<std::string>() == kMasterId) return masterSet(context, params);
   Project& project = context.edit();
   Track& track = project.requireTrack(params.at("id").get<std::string>());
   json applied = applyTrackParams(project, track, params);
@@ -211,21 +234,26 @@ void registerTrackCommands(CommandRegistry& registry) {
     CommandSpec spec;
     spec.name = "track.get";
     spec.summary = "Everything about one track (clips summarised unless --events)";
+    spec.details = "id 'master' gives the master bus: {id, name, volumeDb, fx}.";
     spec.params = schema::object(
-        {idParam(), schema::boolean("events", "Include the notes/cc/bend arrays of MIDI clips").def(false)});
-    spec.examples = {"maxdaw track.get --id t1", "maxdaw track.get --id t1 --events"};
+        {schema::str("id", "Track id, e.g. t1, or 'master'").required(),
+         schema::boolean("events", "Include the notes/cc/bend arrays of MIDI clips").def(false)});
+    spec.examples = {"maxdaw track.get --id t1", "maxdaw track.get --track t1 --events", "maxdaw track.get --id master"};
     registry.add(std::move(spec), trackGet);
   }
   {
     CommandSpec spec;
     spec.name = "track.set";
     spec.summary = "Change a track's name, colour, volume, pan, mute/solo/arm or output";
-    spec.details = "Only the params you pass are changed. The result echoes the new values.";
-    spec.params = schema::object({idParam(), nameParam(), colorParam(), volumeParam(), panParam(), muteParam(),
-                                  soloParam(), armParam(), outputParam()});
+    spec.details =
+        "Only the params you pass are changed. The result echoes the new values. id 'master' sets the master "
+        "fader (volumeDb only).";
+    spec.params = schema::object({schema::str("id", "Track id, e.g. t1, or 'master'").required(), nameParam(),
+                                  colorParam(), volumeParam(), panParam(), muteParam(), soloParam(), armParam(),
+                                  outputParam()});
     spec.mutates = true;
-    spec.examples = {"maxdaw track.set --id t1 --volumeDb -6 --pan 0.2", "maxdaw track.set --id t2 --mute",
-                     "maxdaw track.set --id t2 --no-mute --output t5"};
+    spec.examples = {"maxdaw track.set --id t1 --volumeDb -6 --pan 0.2", "maxdaw track.set --track t2 --mute",
+                     "maxdaw track.set --id t2 --no-mute --output t5", "maxdaw track.set --id master --volumeDb -2"};
     registry.add(std::move(spec), trackSet);
   }
   {

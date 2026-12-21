@@ -11,6 +11,7 @@
 #include <catch2/matchers/catch_matchers_string.hpp>
 
 #include "TestSupport.h"
+#include "core/model/ProjectJson.h"
 
 using namespace maxdaw;
 using namespace maxdaw::test;
@@ -174,4 +175,50 @@ TEST_CASE("a cursor from an earlier host starts over", "[comments][wait]") {
   CHECK(result["reset"] == true);
   CHECK(result["cursor"] == 1);
   CHECK(result["open"].size() == 1);
+}
+
+TEST_CASE("a project opened, created or reloaded under a waiting agent wakes it with reset", "[comments][wait]") {
+  WaitFixture f;
+  TempDir temp;
+  const std::string dir = temp.utf8() + "/proj2";
+  f.as(kFelipe, "comment.add", {{"message", "Pode revisar o baixo?"}});
+  f.as(kFelipe, "project.save", {{"dir", dir}});
+  f.as(kFelipe, "project.new", {{"name", "Outro"}});
+
+  std::uint64_t cursor = f.as(kClaude, "comment.wait")["cursor"];
+  auto waiting = f.waitAs(kClaude, {{"since", cursor}, {"timeoutSec", 600}});
+  CHECK(waiting.wait_for(200ms) == std::future_status::timeout);
+  f.as(kFelipe, "project.open", {{"dir", dir}});
+  REQUIRE(waiting.wait_for(5s) == std::future_status::ready);
+  json result = waiting.get();
+  CHECK(result["reset"] == true);
+  CHECK(result["changes"].empty());
+  CHECK_FALSE(result.contains("timedOut"));
+  REQUIRE(result["open"].size() == 1);
+  CHECK(result["open"][0]["text"] == "Pode revisar o baixo?");
+
+  // A cursor taken before the switch, used after it, resets at once too.
+  cursor = result["cursor"];
+  f.as(kFelipe, "project.new", {{"name", "Terceiro"}});
+  result = f.as(kClaude, "comment.wait", {{"since", cursor}, {"timeoutSec", 600}});
+  CHECK(result["reset"] == true);
+  CHECK(result["open"].empty());
+
+  // Reloading a file whose comments were edited by hand is a reset; one that only
+  // changed the music is not.
+  f.as(kFelipe, "project.open", {{"dir", dir}, {"discard", true}});
+  cursor = f.as(kClaude, "comment.wait")["cursor"];
+  Project edited = parseProject(files::readText(temp.path() / "proj2" / "project.json"));
+  edited.name = "Renomeado";
+  files::writeTextAtomic(temp.path() / "proj2" / "project.json", serializeProject(edited));
+  f.as(kFelipe, "project.reload");
+  result = f.as(kClaude, "comment.wait", {{"since", cursor}, {"timeoutSec", 0.2}});
+  CHECK(result["timedOut"] == true);
+  cursor = result["cursor"];
+  edited.comments[0].text = "Pode revisar o baixo e a bateria?";
+  files::writeTextAtomic(temp.path() / "proj2" / "project.json", serializeProject(edited));
+  f.as(kFelipe, "project.reload");
+  result = f.as(kClaude, "comment.wait", {{"since", cursor}, {"timeoutSec", 600}});
+  CHECK(result["reset"] == true);
+  CHECK(result["open"][0]["text"] == "Pode revisar o baixo e a bateria?");
 }

@@ -1,6 +1,7 @@
 #include "core/rpc/InstanceDiscovery.h"
 
 #include <algorithm>
+#include <functional>
 #include <system_error>
 
 #if defined(_WIN32)
@@ -22,6 +23,10 @@ namespace {
 
 std::filesystem::path instanceFile(const std::string& name, const std::filesystem::path& directory) {
   return directory / files::fromUtf8(name + ".json");
+}
+
+std::filesystem::path startingFile(const std::string& name, const std::filesystem::path& directory) {
+  return directory / files::fromUtf8(name + ".starting");
 }
 
 }  // namespace
@@ -109,6 +114,44 @@ std::vector<InstanceInfo> listInstances(const std::filesystem::path& directory) 
   for (const auto& name : names)
     if (auto info = readInstanceFile(name, directory)) instances.push_back(std::move(*info));
   return instances;
+}
+
+std::string instanceLockName(const std::string& name, const std::filesystem::path& directory) {
+  return "MaxDawHost:" + name + ":" + std::to_string(std::hash<std::string>{}(files::toUtf8(directory)));
+}
+
+void writeStartingMarker(const std::string& name, const std::filesystem::path& directory) {
+  if (!isValidInstanceName(name)) return;
+  try {
+    files::createDirectories(directory);
+    const long long pid = currentProcessId();
+    files::writeTextAtomic(startingFile(name, directory),
+                           json{{"pid", pid}, {"startedAt", processStartTime(pid)}}.dump() + "\n");
+  } catch (const CommandError&) {
+    // Only a courtesy to waiting clients: they fall back to a shorter wait.
+  }
+}
+
+void removeStartingMarker(const std::string& name, const std::filesystem::path& directory) {
+  if (!isValidInstanceName(name)) return;
+  std::error_code ec;
+  std::filesystem::remove(startingFile(name, directory), ec);
+}
+
+std::optional<long long> startingHost(const std::string& name, const std::filesystem::path& directory) {
+  if (!isValidInstanceName(name)) return std::nullopt;
+  json content;
+  try {
+    content = json::parse(files::readText(startingFile(name, directory)), nullptr, /*allow_exceptions=*/false);
+  } catch (const CommandError&) {
+    return std::nullopt;
+  }
+  if (!content.is_object() || !content.contains("pid") || !content["pid"].is_number_integer()) return std::nullopt;
+  const long long pid = content["pid"].get<long long>();
+  const long long startedAt =
+      content.contains("startedAt") && content["startedAt"].is_number_integer() ? content["startedAt"].get<long long>() : 0;
+  if (!isSameProcess(pid, startedAt)) return std::nullopt;
+  return pid;
 }
 
 long long currentProcessId() {

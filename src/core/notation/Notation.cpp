@@ -225,8 +225,11 @@ class Parser {
                        hint);
   }
 
-  void step(std::size_t offset, std::string_view token) {
-    if (++steps_ > kMaxSteps)
+  // Counts the work the text expands to: every item, every pass through a group and
+  // every *N repeat, so no short text (nested empty groups) can keep the parser busy.
+  void step(std::size_t offset, std::string_view token, long long count = 1) {
+    steps_ += count;
+    if (steps_ > kMaxSteps)
       fail(offset, token, "the repeats expand to more than " + std::to_string(kMaxSteps) + " items",
            "Use smaller repeat counts.");
   }
@@ -241,7 +244,10 @@ class Parser {
     return text_.substr(begin, pos_ - begin);
   }
 
-  void advance(double amount) {
+  void advance(double amount, std::size_t offset, std::string_view token) {
+    if (cursor_ + amount > kMaxBeat)
+      fail(offset, token, "the cursor would pass beat " + numberText(kMaxBeat),
+           "A clip's notation reaches at most beat " + numberText(kMaxBeat) + ": use fewer or shorter repeats.");
     cursor_ = snapBeat(cursor_ + amount);
     result_.end = std::max(result_.end, cursor_);
   }
@@ -299,6 +305,7 @@ class Parser {
   void group(int depth, std::size_t openOffset) {
     if (depth >= kMaxGroupDepth)
       fail(openOffset, "(", "groups are nested more than " + std::to_string(kMaxGroupDepth) + " deep", "Flatten the groups.");
+    step(openOffset, "(");
     const std::size_t bodyBegin = pos_;
     const int tokenAtOpen = tokenIndex_;
     groupToken_ = tokenAtOpen;
@@ -323,6 +330,7 @@ class Parser {
       pos_ = bodyBegin;
       tokenIndex_ = tokenAtOpen;
       groupToken_ = tokenAtOpen;
+      step(openOffset, "(");
       parseSequence(depth + 1, openOffset);
     }
     pos_ = after;
@@ -344,7 +352,7 @@ class Parser {
 
   void barLine(std::size_t offset) {
     if (grid_.isBarLine(cursor_)) {
-      if (lastWasBar_) advance(grid_.next(cursor_) - cursor_);  // "| |" = one empty bar
+      if (lastWasBar_) advance(grid_.next(cursor_) - cursor_, offset, "|");  // "| |" = one empty bar
     } else {
       const double lineAfterAnchor = grid_.next(anchor_);
       if (lineAfterAnchor < cursor_ - kLineEps && result_.warnings.size() < kMaxWarnings) {
@@ -360,7 +368,7 @@ class Parser {
             "), so the '|' skipped to beat " + numberText(target) + " and left " + numberText(target - cursor_) +
             " beats silent. Check the durations in that bar (they are sticky) or remove the '|'.");
       }
-      advance(grid_.next(cursor_) - cursor_);
+      advance(grid_.next(cursor_) - cursor_, offset, "|");
     }
     anchor_ = cursor_;
     lastWasBar_ = true;
@@ -539,7 +547,8 @@ class Parser {
       if (suffixes.velocity) fail(offset, word, "a rest cannot have a velocity", "Write r:q for a quarter rest.");
       if (suffixes.hold) fail(offset, word, "a rest cannot be held with '~'", "Use @ to move the cursor instead.");
       applySticky(suffixes);
-      for (int i = 0; i < suffixes.repeat; ++i) advance(duration_);
+      step(offset, word, suffixes.repeat - 1);
+      for (int i = 0; i < suffixes.repeat; ++i) advance(duration_, offset, word);
       lastWasBar_ = false;
       return;
     }
@@ -547,9 +556,10 @@ class Parser {
     const auto [pitch, used] = parsePitch(offset, word, word);
     const Suffixes suffixes = parseTail(word, word.substr(used), offset + used);
     applySticky(suffixes);
+    step(offset, word, suffixes.repeat - 1);
     for (int i = 0; i < suffixes.repeat; ++i) {
       addNote(offset, word, pitch, duration_, velocity_);
-      if (!suffixes.hold) advance(duration_);
+      if (!suffixes.hold) advance(duration_, offset, word);
     }
     lastWasBar_ = false;
   }
@@ -602,10 +612,11 @@ class Parser {
            "Leave a space after ']' or add a suffix: [C4 E4 G4]:h!mf.");
     const Suffixes suffixes = parseTail(token, suffixText, close + 1);
     applySticky(suffixes);
+    step(offset, token, suffixes.repeat - 1);
     for (int n = 0; n < suffixes.repeat; ++n) {
       for (const auto& member : members)
         addNote(offset, token, member.pitch, duration_, member.velocity.value_or(velocity_));
-      if (!suffixes.hold) advance(duration_);
+      if (!suffixes.hold) advance(duration_, offset, token);
     }
     lastWasBar_ = false;
   }

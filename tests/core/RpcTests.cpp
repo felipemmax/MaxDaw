@@ -1,6 +1,8 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
+#include <filesystem>
 #include <stdexcept>
 #include <thread>
 #include <utility>
@@ -18,6 +20,7 @@
 #include "core/rpc/Protocol.h"
 #include "core/rpc/RpcClient.h"
 #include "core/rpc/RpcServer.h"
+#include "core/util/AppPaths.h"
 
 using namespace maxdaw;
 using namespace maxdaw::test;
@@ -141,6 +144,14 @@ TEST_CASE("RPC round-trip: commands, errors, batch", "[rpc]") {
     second.close();
     CHECK(client.call("version")["version"] == kVersion);
   }
+  SECTION("a call that outlives its timeout is E_TIMEOUT, not a lost host") {
+    const auto error = expectError([&] { client.call("test.progress", {{"steps", 2}, {"pauseMs", 300}}, 100); });
+    CHECK(error.code == errc::timeout);
+    CHECK_THAT(error.hint, ContainsSubstring("may still finish"));
+    CHECK_FALSE(client.isConnected());  // a late reply must not be taken for the next call's
+    client.connect(f.server->port(), kToken);
+    CHECK(client.call("version")["version"] == kVersion);
+  }
   SECTION("stopping the server drops clients cleanly") {
     f.server->stop();
     CHECK_FALSE(f.server->isRunning());
@@ -158,6 +169,7 @@ TEST_CASE("RPC refuses clients without the right token", "[rpc]") {
     RpcClient client;
     const auto error = expectError([&] { client.connect(f.server->port(), "wrong-token"); });
     CHECK(error.code == errc::unauthorized);
+    CHECK_FALSE(client.connectRefused());
     CHECK_FALSE(client.isConnected());
   }
   SECTION("a command before auth is rejected and the connection is closed") {
@@ -184,6 +196,7 @@ TEST_CASE("RPC refuses clients without the right token", "[rpc]") {
     f.server->stop();
     RpcClient client;
     CHECK(expectError([&] { client.connect(port, kToken, 500); }).code == errc::connection);
+    CHECK(client.connectRefused());
     CHECK(expectError([&] { client.call("version"); }).code == errc::connection);
   }
 }
@@ -246,6 +259,119 @@ TEST_CASE("RPC protocol edge cases", "[rpc]") {
   CHECK(failed["error"]["code"] == rpc::kCommandFailed);
   CHECK(failed["error"]["data"]["code"] == errc::invalid);
   CHECK_FALSE(failed["error"]["data"]["hint"].get<std::string>().empty());
+}
+
+namespace {
+
+// A raw connection for the hostile-client tests: writes bytes, then reads until the
+// server closes the connection or `waitMs` passes without data.
+struct RawConnection {
+  juce::StreamingSocket socket;
+  explicit RawConnection(int port) { REQUIRE(socket.connect("127.0.0.1", port, 2000)); }
+
+  bool write(const std::string& data) {
+    std::size_t sent = 0;
+    while (sent < data.size()) {
+      const int n = socket.write(data.data() + sent, static_cast<int>(std::min<std::size_t>(data.size() - sent, 65536)));
+      if (n <= 0) return false;
+      sent += static_cast<std::size_t>(n);
+    }
+    return true;
+  }
+  // {what arrived, whether the server closed the connection}
+  std::pair<std::string, bool> readUntilClosed(int waitMs = 3000) {
+    std::string received;
+    char chunk[4096];
+    for (;;) {
+      const int ready = socket.waitUntilReady(true, waitMs);
+      if (ready != 1) return {received, ready < 0};
+      const int n = socket.read(chunk, sizeof(chunk), false);
+      if (n <= 0) return {received, true};
+      received.append(chunk, static_cast<std::size_t>(n));
+    }
+  }
+};
+
+}  // namespace
+
+TEST_CASE("RPC survives hostile clients", "[rpc][security]") {
+  RpcFixture f;
+  RpcServer::Limits limits;
+  limits.authTimeout = std::chrono::milliseconds(400);
+  limits.maxConnections = 3;
+  f.server = std::make_unique<RpcServer>(kToken, makeCommandHandler(f.registry, f.context, {}));
+  f.server->setLimits(limits);
+  f.server->start();
+  const int port = f.server->port();
+  const auto healthy = [&] {
+    RpcClient client;
+    client.connect(port, kToken);
+    return client.call("version")["version"] == kVersion;
+  };
+
+  SECTION("a deeply nested id before auth is refused without echoing it") {
+    RawConnection raw(port);
+    // 30000 levels: within the pre-auth line limit, and deep enough that copying or
+    // printing it recursively would overflow a connection thread's stack.
+    const std::string id = std::string(30000, '[') + std::string(30000, ']');
+    REQUIRE(raw.write("{\"jsonrpc\":\"2.0\",\"id\":" + id + ",\"method\":\"auth\",\"params\":{\"token\":\"x\"}}\n"));
+    const auto [received, closed] = raw.readUntilClosed();
+    CHECK(closed);
+    const json response = json::parse(received.substr(0, received.find('\n')));
+    CHECK(response["id"].is_null());
+    CHECK(response["error"]["code"] == rpc::kInvalidRequest);
+    CHECK(healthy());
+  }
+  SECTION("an id that is not a string, number or null is not echoed") {
+    RawConnection raw(port);
+    REQUIRE(raw.write("{\"jsonrpc\":\"2.0\",\"id\":{\"a\":[1]},\"method\":\"auth\",\"params\":{\"token\":\"" +
+                      std::string(kToken) + "\"}}\n"));
+    const auto [received, closed] = raw.readUntilClosed();
+    CHECK(closed);
+    const json response = json::parse(received.substr(0, received.find('\n')));
+    CHECK(response["id"].is_null());
+    CHECK(response["error"]["code"] == rpc::kInvalidRequest);
+  }
+  SECTION("deep params after auth are refused and the connection stays usable") {
+    RawConnection raw(port);
+    REQUIRE(raw.write("{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"auth\",\"params\":{\"token\":\"" + std::string(kToken) +
+                      "\"}}\n"));
+    REQUIRE(raw.write("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"test.echo\",\"params\":{\"payload\":" +
+                      std::string(5000, '[') + std::string(5000, ']') + "}}\n"));
+    REQUIRE(raw.write("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"version\"}\n"));
+    const auto [received, closed] = raw.readUntilClosed(500);
+    CHECK_FALSE(closed);
+    CHECK_THAT(received, ContainsSubstring("nested more than 64 levels"));
+    CHECK_THAT(received, ContainsSubstring("\"id\":2"));
+  }
+  SECTION("a long line before auth closes the connection instead of filling memory") {
+    RawConnection raw(port);
+    raw.write(std::string(200 * 1024, ' '));
+    const auto [received, closed] = raw.readUntilClosed();
+    CHECK(closed);
+    CHECK(received.empty());
+    CHECK(healthy());
+  }
+  SECTION("a connection that never authenticates is closed after the deadline") {
+    RawConnection raw(port);
+    const auto started = std::chrono::steady_clock::now();
+    const auto [received, closed] = raw.readUntilClosed(5000);
+    CHECK(closed);
+    CHECK(std::chrono::steady_clock::now() - started < std::chrono::seconds(3));
+  }
+  SECTION("connections beyond the cap are closed at once; freed places are reused") {
+    std::vector<std::unique_ptr<RpcClient>> clients;
+    for (int i = 0; i < 3; ++i) {
+      clients.push_back(std::make_unique<RpcClient>());
+      clients.back()->connect(port, kToken);
+    }
+    RawConnection extra(port);
+    CHECK(extra.readUntilClosed(1000).second);
+    clients.pop_back();
+    std::this_thread::sleep_for(std::chrono::milliseconds(400));  // the server notices and frees the place
+    CHECK(healthy());
+    CHECK(clients.front()->call("version")["version"] == kVersion);
+  }
 }
 
 TEST_CASE("long-running commands report progress on the caller's connection", "[rpc][progress]") {
@@ -373,6 +499,24 @@ TEST_CASE("tokens are random", "[rpc]") {
   CHECK(a.find_first_not_of("0123456789abcdef") == std::string::npos);
 }
 
+TEST_CASE("a relative MAXDAW_DATA_DIR is pinned to an absolute path for child processes", "[rpc][discovery]") {
+  const auto setData = [](const std::string& value) {
+#if defined(_WIN32)
+    _putenv_s("MAXDAW_DATA_DIR", value.c_str());
+#else
+    setenv("MAXDAW_DATA_DIR", value.c_str(), 1);
+#endif
+  };
+  const std::string before = environmentVariable("MAXDAW_DATA_DIR");
+  setData("relative-dados");
+  const auto expected = (std::filesystem::current_path() / "relative-dados").lexically_normal();
+  CHECK(appDataDirectory() == expected);
+  CHECK(instancesDirectory() == expected / "instances");
+  exportAbsoluteDataDirectory();
+  CHECK(files::fromUtf8(environmentVariable("MAXDAW_DATA_DIR")) == expected);
+  setData(before);
+}
+
 TEST_CASE("instance discovery files", "[rpc][discovery]") {
   TempDir temp;
   const auto dir = temp.path() / "instances";
@@ -431,6 +575,21 @@ TEST_CASE("instance discovery files", "[rpc][discovery]") {
     CHECK_FALSE(readInstanceFile("recycled", dir));
     const auto instances = listInstances(dir);
     CHECK(std::none_of(instances.begin(), instances.end(), [](const InstanceInfo& i) { return i.name == "recycled"; }));
+  }
+  SECTION("a host that is still starting says so; a dead one does not count") {
+    CHECK_FALSE(startingHost("default", dir));
+    writeStartingMarker("default", dir);
+    CHECK(startingHost("default", dir) == currentProcessId());
+    const auto instances = listInstances(dir);  // the marker is not an instance
+    CHECK(instances.size() == 1);
+    removeStartingMarker("default", dir);
+    CHECK_FALSE(startingHost("default", dir));
+    CHECK_FALSE(std::filesystem::exists(dir / "default.starting"));
+
+    files::writeTextAtomic(dir / "gone.starting", R"({"pid":2147483632,"startedAt":1})");
+    CHECK_FALSE(startingHost("gone", dir));
+    CHECK(instanceLockName("a", dir) != instanceLockName("b", dir));
+    CHECK(instanceLockName("a", dir) != instanceLockName("a", temp.path()));
   }
   SECTION("a client removes a stale file only if it is still the one it saw") {
     InstanceInfo seen = info;

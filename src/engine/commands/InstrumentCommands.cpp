@@ -99,7 +99,12 @@ void registerInstrumentCommands(CommandRegistry& registry, Engine& engine) {
         "restores it with its settings.\n"
         "Orchestral sample libraries (BBC Symphony Orchestra, most Spitfire and many Kontakt libraries) take the "
         "loudness of sustained notes from CC1 (mod wheel) and CC11 (expression), which start at 0: notes without them "
-        "can be silent. Write them with clip.cc, e.g. --events '[[0,1,100],[0,11,127]]'.";
+        "can be silent. Write them with clip.cc, e.g. --events '[[0,1,100],[0,11,127]]'.\n"
+        "Sample players load one patch (an instrument and articulation) and play only its range: BBC Symphony "
+        "Orchestra starts with a default patch and lists no programs, so plugin.presets cannot change it. Pick the "
+        "patch in the plugin's editor (plugin.showEditor; plugin.screenshot shows which one is loaded) and save it "
+        "with instrument.save so later tracks can load it by name. Notes outside the patch's range are not played: "
+        "render and analyze warn about notes that made no sound, with their pitches and first bar.";
     spec.params = schema::object({
         schema::str("track", "Track id, e.g. t1").required(),
         schema::str("plugin", "Plugin id (or bare name) of an instrument"),

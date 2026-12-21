@@ -3,7 +3,9 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -46,6 +48,10 @@ class MainComponent final : public juce::Component,
   // needed. `clipId` (pianoroll only) opens that clip first. "dialog" is the most
   // recently opened dialog window's content. nullptr when the target cannot be shown.
   juce::Component* screenshotTarget(const std::string& target, const std::string& clipId);
+  // For ui.screenshot --fit / --bars: zooms the arrange view to the whole song, or
+  // to beats [start, end), with as many track rows in view as fit at the smallest
+  // row height. Returns the first and last row wholly in view ({0, -1}: none).
+  std::pair<int, int> frameArrange(std::optional<std::pair<double, double>> range);
 
   // For ui.showComment: reveals the comment (cursor, scroll, selection) and opens its
   // thread unless `openThread` is false. False when there is no such comment.

@@ -3,8 +3,11 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <set>
 
 #include "core/commands/CommandError.h"
+#include "core/model/Comments.h"
+#include "core/music/Theory.h"
 #include "core/util/Files.h"
 #include "core/util/Text.h"
 #include "engine/Engine.h"
@@ -54,6 +57,12 @@ void report(const RenderProgress& progress, double fraction, const std::string& 
   if (progress) progress(fraction, message);
 }
 
+analysis::AnalyzeOptions analyzeOptions(const json& options) {
+  analysis::AnalyzeOptions out;
+  if (const auto step = optionalNumber(options, "loudnessStepSec")) out.loudnessStepSec = *step;
+  return out;
+}
+
 void writeImages(const json& options, const juce::AudioBuffer<float>& audio, double sampleRate, json& result) {
   if (const auto file = optionalPath(options, "spectrogram")) {
     analysis::writeSpectrogramPng(audio, sampleRate, *file);
@@ -63,6 +72,136 @@ void writeImages(const json& options, const juce::AudioBuffer<float>& audio, dou
     analysis::writeWaveformPng(audio, sampleRate, *file);
     result["waveform"] = files::toUtf8(*file);
   }
+}
+
+// --- what the tracks played ----------------------------------------------------------------
+
+constexpr double kNoteSilentDb = -80.0;  // a note whose start never exceeds this made no sound
+constexpr double kNoteProbeSec = 0.3;    // how much of a note's start is looked at
+constexpr double kAudibleFaderDb = -60.0;
+
+bool soloExcluded(const Project& project, const Track& track) {
+  const bool anySolo = std::any_of(project.tracks.begin(), project.tracks.end(), [](const Track& t) { return t.solo; });
+  return anySolo && !track.solo;
+}
+
+// A track whose instrument should be heard in the render: not muted, not left out by
+// solo, fader up, an instrument that is not bypassed.
+bool expectsSound(const Project& project, const Track& track) {
+  return track.instrument && !track.instrument->bypass && !track.mute && !soloExcluded(project, track) &&
+         track.volumeDb > kAudibleFaderDb;
+}
+
+struct NoteSpan {
+  std::int64_t start = 0;  // samples from the range start
+  std::int64_t end = 0;
+  int pitch = 0;
+  double beat = 0;  // project beat
+};
+
+std::vector<NoteSpan> notesInRange(const Track& track, const Timebase& timebase, std::int64_t rangeStart, double startBeat,
+                                   double endBeat) {
+  std::vector<NoteSpan> notes;
+  for (const auto& clip : track.clips) {
+    if (clip.type != ClipType::Midi) continue;
+    for (const auto& note : clip.notes) {
+      if (note.start < 0 || note.start >= clip.length || note.velocity <= 0) continue;
+      const double beat = clip.start + note.start;
+      if (beat < startBeat - 1e-9 || beat >= endBeat - 1e-9) continue;
+      const double endOfNote = std::min(clip.start + std::min(note.start + note.length, clip.length), endBeat);
+      notes.push_back(NoteSpan{timebase.beatToSample(beat) - rangeStart, timebase.beatToSample(endOfNote) - rangeStart,
+                               note.pitch, beat});
+    }
+  }
+  std::sort(notes.begin(), notes.end(), [](const NoteSpan& a, const NoteSpan& b) { return a.start < b.start; });
+  return notes;
+}
+
+std::string pitchSpan(const std::vector<int>& pitches) {
+  const auto [low, high] = std::minmax_element(pitches.begin(), pitches.end());
+  return *low == *high ? music::noteName(*low) : music::noteName(*low) + "-" + music::noteName(*high);
+}
+
+// Per track: notes played in the range, notes that made no sound, how long it kept
+// sounding after the range; warnings for an instrument that stayed silent.
+void reportTracks(const Project& project, const OfflineRenderOutput& audio, const std::vector<std::string>& trackIds,
+                  const std::set<std::string>& loadedSlots, const Timebase& timebase, std::int64_t rangeStart,
+                  double startBeat, double endBeat, std::vector<json>& extras, std::vector<std::string>& warnings) {
+  const double sampleRate = audio.sampleRate;
+  const double silentNote = std::pow(10.0, kNoteSilentDb / 20.0);
+  extras.assign(trackIds.size(), json::object());
+  std::vector<std::string> stillSounding;
+  for (std::size_t i = 0; i < trackIds.size() && i < audio.trackLevels.size(); ++i) {
+    const auto& level = audio.trackLevels[i];
+    const int latency = i < audio.trackLatencySamples.size() ? audio.trackLatencySamples[i] : 0;
+    json& extra = extras[i];
+    // How long after the range the track still sounded.
+    if (level.lastActiveEnd > 0) {
+      const double after = static_cast<double>(level.lastActiveEnd - latency - audio.rangeSamples) / sampleRate;
+      if (after > 0.05) extra["tailSec"] = std::round(after * 100.0) / 100.0;
+      const std::int64_t captured = level.samples;
+      if (audio.tailTruncated && level.lastActiveEnd >= captured - static_cast<std::int64_t>(0.25 * sampleRate)) {
+        extra["soundingAtEnd"] = true;
+        stillSounding.push_back(trackIds[i]);
+      }
+    }
+
+    const Track* track = project.findTrack(trackIds[i]);
+    if (track == nullptr) continue;
+    const std::vector<NoteSpan> notes = notesInRange(*track, timebase, rangeStart, startBeat, endBeat);
+    if (notes.empty()) continue;
+    extra["notes"] = notes.size();
+    // A slot that did not load is already a graph warning.
+    if (!expectsSound(project, *track) || loadedSlots.count(track->instrument->id) == 0) continue;
+    const std::string label = track->id + " \"" + track->name + "\" (" + pluginName(track->instrument->plugin) + ")";
+    if (level.toJson()["silent"].get<bool>()) {
+      warnings.push_back(label + " rendered silent although " + std::to_string(notes.size()) +
+                         " notes play in the range: the plugin may have no sound loaded (plugin.slots shows its "
+                         "program; plugin.setProgram loads one), may still be loading samples (plugin.slots "
+                         "settlingSec), or the notes are outside what its patch plays.");
+      continue;
+    }
+    if (level.envelope.empty()) continue;
+
+    // Notes heard on their own (nothing else of the track starts during their first
+    // moment) whose start stayed silent: outside the patch's range, most likely.
+    const auto probe = static_cast<std::int64_t>(kNoteProbeSec * sampleRate);
+    const int window = std::max(1, level.windowSamples);
+    std::vector<int> silentPitches;
+    double firstSilentBeat = -1;
+    std::size_t alone = 0;
+    for (std::size_t n = 0; n < notes.size(); ++n) {
+      const std::int64_t from = notes[n].start;
+      const std::int64_t to = std::min(notes[n].end, from + probe);
+      if (to <= from) continue;
+      const bool overlapped = std::any_of(notes.begin(), notes.end(), [&](const NoteSpan& other) {
+        return &other != &notes[n] && other.start < to && other.end > from;
+      });
+      if (overlapped) continue;
+      ++alone;
+      const auto firstWindow = static_cast<std::size_t>(std::max<std::int64_t>(0, from + latency) / window);
+      const auto lastWindow = static_cast<std::size_t>(std::max<std::int64_t>(0, to + latency) / window);
+      if (firstWindow >= level.envelope.size()) continue;
+      float loudest = 0.0f;
+      for (std::size_t w = firstWindow; w <= lastWindow && w < level.envelope.size(); ++w)
+        loudest = std::max(loudest, level.envelope[w]);
+      if (loudest < silentNote) {
+        silentPitches.push_back(notes[n].pitch);
+        if (firstSilentBeat < 0) firstSilentBeat = notes[n].beat;
+      }
+    }
+    if (silentPitches.empty()) continue;
+    extra["silentNotes"] = silentPitches.size();
+    warnings.push_back(label + ": " + std::to_string(silentPitches.size()) + " of " + std::to_string(alone) +
+                       " notes played alone made no sound (pitches " + pitchSpan(silentPitches) + ", first at bar " +
+                       comments::barBeatText(project, firstSilentBeat) +
+                       "): outside the range of the loaded patch, or too quiet (velocity, CC1/CC11 for "
+                       "orchestral libraries)?");
+  }
+  if (!stillSounding.empty())
+    warnings.push_back("The tail was cut at " + text::formatNumber(audio.tailSec) + " s while " +
+                       text::join(stillSounding, ", ") +
+                       " still sounded (a long reverb or delay, or a held note): pass tailSec to choose the length.");
 }
 
 }  // namespace
@@ -76,6 +215,7 @@ Renderer::Product Renderer::run(const Setup& setup, const RenderProgress& progre
   Product product;
   std::shared_ptr<const PlaybackGraph> graph;
   std::set<int> stemIndices;
+  std::set<std::string> loadedSlots;
   bool thirdParty = false;
   bool offlineBegun = false;
   double settleWait = 0;
@@ -155,6 +295,9 @@ Renderer::Product Renderer::run(const Setup& setup, const RenderProgress& progre
         }
       }
       settleWait = std::min(settleWait, kMaxSettleWaitSec);
+      project.forEachSlot([&](const PluginSlot& slot) {
+        if (instances_->processorFor(slot.id) != nullptr) loadedSlots.insert(slot.id);
+      });
     }
     PlaybackGraph::CompileInput input{project, product.projectDir, config, instances_, &files, nullptr, nullptr};
     graph = PlaybackGraph::compile(input);
@@ -167,6 +310,10 @@ Renderer::Product Renderer::run(const Setup& setup, const RenderProgress& progre
   input.end = timebase.beatToSample(product.endBeat);
   input.tailSec = setup.tailSec;
   input.stemTracks = stemIndices;
+  // Envelopes for the tracks whose notes are checked (reportTracks).
+  for (int i = 0; i < graph->trackCount(); ++i)
+    if (const Track* track = product.project->findTrack(graph->trackId(i)); track != nullptr && track->instrument)
+      input.envelopeTracks.insert(i);
   input.settleWaitSec = settleWait;
   input.settleFor = settleFor;
   input.prerollSec = thirdParty ? kPrerollSec : 0.0;
@@ -179,6 +326,10 @@ Renderer::Product Renderer::run(const Setup& setup, const RenderProgress& progre
   product.latencySamples = graph->latencySamples();
   product.warnings = graph->warnings();
   for (int i = 0; i < graph->trackCount(); ++i) product.trackIds.push_back(graph->trackId(i));
+  reportTracks(*product.project, product.audio, product.trackIds, loadedSlots, timebase, input.start, product.startBeat,
+               product.endBeat, product.trackExtras, product.warnings);
+  // The envelopes have served; a long render's are not kept.
+  for (auto& level : product.audio.trackLevels) std::vector<float>().swap(level.envelope);
   return product;
 }
 
@@ -227,6 +378,7 @@ json Renderer::render(const json& options, const RenderProgress& progress) {
                  {"startBeat", product.startBeat},
                  {"endBeat", product.endBeat},
                  {"tailSec", round3(product.audio.tailSec)}};
+  if (product.audio.tailTruncated) result["tailTruncated"] = true;
 
   if (options.value("normalize", false)) {
     // One gain for the mix, the stems and the per-track levels, so stems still add up to the mix.
@@ -244,7 +396,7 @@ json Renderer::render(const json& options, const RenderProgress& progress) {
 
   if (options.value("analyze", true)) {
     report(progress, 0.9, "analysing");
-    result.update(analysis::analyze(mix, sampleRate));
+    result.update(analysis::analyze(mix, sampleRate, analyzeOptions(options)));
     result["sampleRate"] = sampleRate;
   } else {
     result["durationSec"] = round3(mix.getNumSamples() / sampleRate);
@@ -252,8 +404,11 @@ json Renderer::render(const json& options, const RenderProgress& progress) {
   }
 
   json perTrack = json::object();
-  for (std::size_t i = 0; i < product.trackIds.size(); ++i)
-    perTrack[product.trackIds[i]] = product.audio.trackLevels[i].toJson();
+  for (std::size_t i = 0; i < product.trackIds.size(); ++i) {
+    json entry = product.audio.trackLevels[i].toJson(sampleRate);
+    if (i < product.trackExtras.size()) entry.update(product.trackExtras[i]);
+    perTrack[product.trackIds[i]] = std::move(entry);
+  }
   result["perTrack"] = perTrack;
 
   report(progress, 0.95, "writing " + files::toUtf8(file->filename()));
@@ -293,7 +448,7 @@ json Renderer::analyze(const json& options, const RenderProgress& progress) {
     report(progress, 0.0, "reading " + files::toUtf8(file->filename()));
     const juce::AudioBuffer<float> audio = readAudioFile(*file, sampleRate);
     report(progress, 0.5, "analysing");
-    result = analysis::analyze(audio, sampleRate);
+    result = analysis::analyze(audio, sampleRate, analyzeOptions(options));
     result["file"] = files::toUtf8(*file);
     writeImages(options, audio, sampleRate, result);
     report(progress, 1.0, "done");
@@ -304,15 +459,25 @@ json Renderer::analyze(const json& options, const RenderProgress& progress) {
   setup.startBeat = optionalNumber(options, "start");
   setup.endBeat = optionalNumber(options, "end");
   setup.tailSec = optionalNumber(options, "tailSec");
+  setup.settleSec = optionalNumber(options, "settleSec");
   setup.stemTracks = {track};
   Product product = run(setup, progress);
   const int index = product.project->trackIndex(track);
   const juce::AudioBuffer<float>& audio = product.audio.stems.at(index);
   report(progress, 0.9, "analysing");
-  result = analysis::analyze(audio, product.audio.sampleRate);
+  result = analysis::analyze(audio, product.audio.sampleRate, analyzeOptions(options));
   result["track"] = track;
   result["startBeat"] = product.startBeat;
   result["endBeat"] = product.endBeat;
+  if (index >= 0 && static_cast<std::size_t>(index) < product.trackExtras.size()) {
+    const json& extra = product.trackExtras[static_cast<std::size_t>(index)];
+    for (const char* key : {"notes", "silentNotes"})
+      if (extra.contains(key)) result[key] = extra[key];
+    const json level = product.audio.trackLevels[static_cast<std::size_t>(index)].toJson(product.audio.sampleRate);
+    for (const char* key : {"activeSec", "activeRmsDb"})
+      if (level.contains(key)) result[key] = level[key];
+  }
+  if (product.audio.tailTruncated) result["tailTruncated"] = true;
   writeImages(options, audio, product.audio.sampleRate, result);
   if (!product.warnings.empty()) result["warnings"] = product.warnings;
   if (product.audio.waitedSec > 0) result["waitedSec"] = round1(product.audio.waitedSec);

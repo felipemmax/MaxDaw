@@ -19,12 +19,16 @@ constexpr const char* kHostExecutable = "maxdaw-host";
 #endif
 
 // How long to wait for the discovery file of a host that beat ours to the instance
-// lock. It took the lock before our child gave up, so it is normally almost ready.
+// lock and has not said it is starting (see writeStartingMarker): normally it is a
+// host on its way out, and a new attempt gets the lock.
 constexpr int kOtherHostGraceMs = 5000;
 constexpr int kRetrySpawnMs = 500;
-// A live host on the loopback answers within milliseconds; a dead port makes us
-// wait this long before the file is declared stale.
+// A live host on the loopback accepts at once; a port nothing listens on makes us
+// wait this long (Windows retries a refused connect) before the file is declared stale.
 constexpr int kConnectTimeoutMs = 1500;
+// The RPC threads answer auth within milliseconds even when the host is busy; this
+// only bounds the wait on a host that took the connection and then hangs.
+constexpr int kAuthTimeoutMs = 5000;
 
 std::filesystem::path startupErrorFile(const std::string& instance) {
   return instancesDirectory() / files::fromUtf8(instance + ".error.txt");
@@ -64,14 +68,24 @@ std::optional<InstanceInfo> connectToRunningHost(RpcClient& client, const std::s
   const auto info = findHost(instance);
   if (!info) return std::nullopt;
   try {
-    client.connect(info->port, info->token, kConnectTimeoutMs);
+    client.connect(info->port, info->token, kConnectTimeoutMs, kAuthTimeoutMs);
   } catch (const CommandError& e) {
-    // Nothing listens there, or what does is not our host (wrong token): the file
-    // outlived its host. Auth is answered by the RPC threads even while the host is
-    // busy, so a live host does not end up here.
-    if (e.code != errc::connection && e.code != errc::unauthorized) throw;
-    removeInstanceFileIfMatches(*info, instancesDirectory());
-    return std::nullopt;
+    // Nothing listens there, or what does is not our host (wrong token), or the
+    // process is gone by now: the file outlived its host.
+    const bool stale = (e.code == errc::connection && client.connectRefused()) || e.code == errc::unauthorized ||
+                       !isSameProcess(info->pid, info->startedAt);
+    if (stale) {
+      removeInstanceFileIfMatches(*info, instancesDirectory());
+      return std::nullopt;
+    }
+    if (e.code != errc::connection && e.code != errc::timeout) throw;
+    // A live host that took the connection but did not answer (stuck, or swamped):
+    // its file stays, and no second host is started next to it.
+    throw CommandError(errc::connection,
+                       "The host of instance '" + instance + "' (pid " + std::to_string(info->pid) +
+                           ") is running but not responding: " + e.what(),
+                       "Try again in a moment. If it stays like this, end that maxdaw-host process; the next "
+                       "command starts a new one.");
   }
   return info;
 }
@@ -97,7 +111,9 @@ InstanceInfo startHost(const HostOptions& options) {
   // Forget the reason an earlier start failed, so it cannot be mistaken for ours.
   std::filesystem::remove(startupErrorFile(options.instance), ec);
 
-  // The host outlives this client: give it a neutral working directory, not ours.
+  // The host outlives this client: give it a neutral working directory, not ours,
+  // and so a MAXDAW_DATA_DIR relative to ours must reach it as an absolute path.
+  exportAbsoluteDataDirectory();
   const std::filesystem::path dataDirectory = appDataDirectory();
   files::createDirectories(dataDirectory);
   const auto spawn = [&] {
@@ -123,9 +139,22 @@ InstanceInfo startHost(const HostOptions& options) {
                                (reason.empty() ? " (exit code " + std::to_string(*exitCode) + ")" : ": " + reason));
       }
       // Another host holds the instance lock. Usually a second client started the
-      // same instance a moment before us and that host is about to publish its
-      // file; or it is a host on its way out, and a new attempt will get the lock.
-      // Keep trying for a short while only: after that it is a host we cannot reach.
+      // same instance a moment before us and that host is still starting (it may be
+      // loading a big project): wait for it as long as we would for our own. Or it
+      // is a host on its way out, and a new attempt will get the lock. Without a
+      // starting marker keep trying for a short while only: after that it is a host
+      // we cannot reach.
+      if (const auto starting = startingHost(options.instance, instancesDirectory())) {
+        if (Clock::now() >= deadline)
+          throw CommandError(errc::connection,
+                             "Instance '" + options.instance + "' is being started by another maxdaw-host (pid " +
+                                 std::to_string(*starting) + "), which did not become ready within " +
+                                 std::to_string(options.startTimeoutMs / 1000) + " s",
+                             "It may still be loading its project: try again in a moment, or end that process.");
+        otherHostDeadline.reset();
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        continue;  // the child that lost has exited; poll for the other host's file
+      }
       if (!otherHostDeadline) otherHostDeadline = Clock::now() + std::chrono::milliseconds(kOtherHostGraceMs);
       if (Clock::now() >= *otherHostDeadline)
         throw CommandError(

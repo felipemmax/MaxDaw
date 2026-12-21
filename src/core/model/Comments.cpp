@@ -239,7 +239,11 @@ std::string outlineLine(const Project& project, const Comment& comment, bool loc
   if (!comment.replies.empty())
     line += ", " + std::to_string(comment.replies.size()) + (comment.replies.size() == 1 ? " reply" : " replies");
   if (!comment.tags.empty()) line += ", #" + text::join(comment.tags, " #");
-  return line + ")";
+  line += ")";
+  // An answered question: the answer is what the asker acts on.
+  if (std::find(comment.tags.begin(), comment.tags.end(), kAnsweredTag) != comment.tags.end() && !comment.replies.empty())
+    line += " answer (" + comment.replies.back().author + "): " + truncate(comment.replies.back().text, maxTextChars);
+  return line;
 }
 
 bool sync(Project& project) {

@@ -1,3 +1,5 @@
+#include <fstream>
+
 #include <catch2/matchers/catch_matchers_string.hpp>
 
 #include "TestSupport.h"
@@ -61,7 +63,7 @@ TEST_CASE("help --markdown renders the whole reference", "[commands][help]") {
   CHECK_THAT(markdown, Catch::Matchers::StartsWith("# MaxDaw commands\n"));
   CHECK_THAT(markdown, ContainsSubstring("\n## track\n"));
   CHECK_THAT(markdown, ContainsSubstring("\n### track.add\n"));
-  CHECK_THAT(markdown, ContainsSubstring("| `id` | string | required | Track id, e.g. t1 |"));
+  CHECK_THAT(markdown, ContainsSubstring("| `id` (or `track`) | string | required | Track id, e.g. t1 |"));
   CHECK_THAT(markdown, ContainsSubstring("| `dir` | path |"));
   CHECK_THAT(markdown, ContainsSubstring("| `atomic` | boolean | `true` |"));
   CHECK_THAT(markdown, ContainsSubstring("*(undoable)*"));
@@ -117,6 +119,18 @@ TEST_CASE("project.new", "[commands][project]") {
     CHECK_THAT(error.hint, ContainsSubstring("overwrite"));
     CHECK(f.run("project.new", {{"name", "Fresh"}, {"dir", temp.utf8() + "/song"}, {"overwrite", true}})["name"] == "Fresh");
     CHECK(parseProject(files::readText(temp.path() / "song" / "project.json")).name == "Fresh");
+  }
+  SECTION("a dir that cannot be made leaves the open project in place") {
+    TempDir temp;
+    f.run("track.add", {{"name", "Refrão"}});
+    std::ofstream(temp.path() / "afile.txt") << "not a directory";
+    const auto error = expectError(
+        [&] { f.run("project.new", {{"name", "Novo"}, {"dir", temp.utf8() + "/afile.txt"}, {"discard", true}}); });
+    CHECK(error.code == errc::io);
+    CHECK(f.project().name == "Waltz");
+    REQUIRE(f.project().tracks.size() == 1);
+    CHECK(f.project().tracks[0].name == "Refrão");
+    CHECK(f.session.isDirty());
   }
 }
 
@@ -356,6 +370,22 @@ TEST_CASE("track.list and track.get", "[commands][track]") {
   CHECK(full["automation"][0]["points"] == json::array({{0, -6}, {16, 0}}));
 
   CHECK(expectError([&] { f.run("track.get", {{"id", "t1"}}); }).code == errc::notFound);
+}
+
+TEST_CASE("track.get and track.set reach the master as 'master'", "[commands][track]") {
+  CoreFixture f;
+  const json master = f.run("track.get", {{"id", "master"}});
+  CHECK(master["id"] == "master");
+  CHECK(master["volumeDb"] == 0.0);
+  CHECK(master["fx"] == json::array());
+  CHECK(f.run("track.set", {{"track", "master"}, {"volumeDb", -2.5}})["volumeDb"] == -2.5);
+  CHECK(f.project().master.volumeDb == -2.5);
+  CHECK(f.run("track.get", {{"track", "master"}})["volumeDb"] == -2.5);
+  // Only the level: the master has no pan, mute or name to change.
+  CHECK(expectError([&] { f.run("track.set", {{"id", "master"}, {"mute", true}}); }).code == errc::invalid);
+  CHECK(expectError([&] { f.run("track.set", {{"id", "master"}}); }).code == errc::invalid);
+  f.run("project.undo");
+  CHECK(f.project().master.volumeDb == 0.0);
 }
 
 TEST_CASE("track.move", "[commands][track]") {

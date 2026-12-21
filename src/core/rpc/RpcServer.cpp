@@ -110,6 +110,33 @@ class RequestScope {
   std::shared_ptr<RequestProgress> previous_;
 };
 
+// How deeply arrays and objects nest in `line` (strings skipped), counted without
+// parsing, so a hostile line cannot make the parser, a copy or dump() recurse.
+int nestingDepth(const std::string& line, int stopAbove) {
+  int depth = 0;
+  int deepest = 0;
+  bool inString = false;
+  bool escaped = false;
+  for (const char c : line) {
+    if (inString) {
+      if (escaped)
+        escaped = false;
+      else if (c == '\\')
+        escaped = true;
+      else if (c == '"')
+        inString = false;
+    } else if (c == '"') {
+      inString = true;
+    } else if (c == '[' || c == '{') {
+      deepest = std::max(deepest, ++depth);
+      if (deepest > stopAbove) return deepest;
+    } else if (c == ']' || c == '}') {
+      --depth;
+    }
+  }
+  return deepest;
+}
+
 // Constant-time comparison so the token cannot be guessed byte by byte.
 bool tokensEqual(const std::string& a, const std::string& b) {
   if (a.size() != b.size()) return false;
@@ -129,6 +156,7 @@ struct RpcServer::Impl {
 
   std::string token;
   Handler handler;
+  Limits limits;
   juce::StreamingSocket listener;
   std::thread acceptThread;
   std::atomic<bool> running{false};
@@ -146,15 +174,24 @@ struct RpcServer::Impl {
       std::unique_ptr<juce::StreamingSocket> socket(listener.waitForNextConnection());
       if (socket == nullptr) continue;
 
-      auto connection = std::make_unique<Connection>();
-      connection->socket = std::move(socket);
-      Connection* raw = connection.get();
       const std::lock_guard<std::mutex> lock(connectionsMutex);
-      connection->thread = std::thread([this, raw] {
-        serve(*raw->socket);
-        raw->finished = true;
-      });
-      connections.push_back(std::move(connection));
+      if (static_cast<int>(connections.size()) >= limits.maxConnections) continue;  // closed by the unique_ptr
+      try {
+        auto connection = std::make_unique<Connection>();
+        connection->socket = std::move(socket);
+        Connection* raw = connection.get();
+        connections.push_back(std::move(connection));
+        try {
+          raw->thread = std::thread([this, raw] {
+            serve(*raw->socket);
+            raw->finished = true;
+          });
+        } catch (const std::exception&) {
+          connections.pop_back();  // no thread to be had: this connection is dropped
+        }
+      } catch (const std::exception&) {
+        // Out of memory: this connection is dropped (its socket closes), the server goes on.
+      }
     }
   }
 
@@ -172,7 +209,11 @@ struct RpcServer::Impl {
 
   void serve(juce::StreamingSocket& socket) {
     const auto channel = std::make_shared<Channel>(socket);
-    serveLines(socket, channel);
+    try {
+      serveLines(socket, channel);
+    } catch (const std::exception&) {
+      // Out of memory (or another resource) on this connection: drop it, keep the host.
+    }
     // Progress sinks a command kept beyond its request must not reach a closed socket.
     channel->close();
     socket.close();
@@ -183,8 +224,10 @@ struct RpcServer::Impl {
     std::size_t scanned = 0;
     std::vector<char> chunk(kReadChunk);
     bool authenticated = false;
+    const auto authDeadline = std::chrono::steady_clock::now() + limits.authTimeout;
 
     while (!stopping) {
+      if (!authenticated && std::chrono::steady_clock::now() > authDeadline) break;
       const int ready = socket.waitUntilReady(true, kPollMs);
       if (ready < 0) break;
       if (ready == 0) continue;
@@ -209,7 +252,7 @@ struct RpcServer::Impl {
         if (!response.empty() && !channel->send(response)) keepOpen = false;
         if (!keepOpen) return;
       }
-      if (buffer.size() > kMaxMessageBytes) break;
+      if (buffer.size() > (authenticated ? kMaxMessageBytes : limits.maxUnauthenticatedBytes)) break;
     }
   }
 
@@ -217,14 +260,28 @@ struct RpcServer::Impl {
   // connection must be dropped (failed auth).
   std::string handleLine(const std::string& line, const std::shared_ptr<Channel>& channel, bool& authenticated,
                          bool& keepOpen) {
+    if (nestingDepth(line, limits.maxNestingDepth) > limits.maxNestingDepth) {
+      if (!authenticated) keepOpen = false;
+      return rpc::encode(rpc::makeError(
+          nullptr, rpc::kInvalidRequest,
+          CommandError(errc::invalid, "Request is nested more than " + std::to_string(limits.maxNestingDepth) + " levels deep",
+                       "Send flatter params.")));
+    }
     const json request = json::parse(line, nullptr, /*allow_exceptions=*/false);
     if (request.is_discarded())
       return rpc::encode(rpc::makeError(nullptr, rpc::kParseError,
                                         CommandError(errc::invalid, "Request is not valid JSON",
                                                      "Send one JSON-RPC 2.0 object per line.")));
 
-    const json id = request.is_object() && request.contains("id") ? request["id"] : json(nullptr);
-    const bool isNotification = !request.is_object() || !request.contains("id");
+    const bool hasId = request.is_object() && request.contains("id");
+    if (hasId && !request["id"].is_string() && !request["id"].is_number() && !request["id"].is_null()) {
+      if (!authenticated) keepOpen = false;
+      return rpc::encode(rpc::makeError(nullptr, rpc::kInvalidRequest,
+                                        CommandError(errc::invalid, "Request 'id' must be a string, a number or null",
+                                                     R"(Example: {"jsonrpc":"2.0","id":1,"method":"help","params":{}})")));
+    }
+    const json id = hasId ? request["id"] : json(nullptr);
+    const bool isNotification = !hasId;
     if (!request.is_object() || !request.contains("method") || !request["method"].is_string())
       return rpc::encode(rpc::makeError(id, rpc::kInvalidRequest,
                                         CommandError(errc::invalid, "Request needs a string 'method'",
@@ -271,6 +328,8 @@ RpcServer::RpcServer(std::string token, Handler handler) : impl_(std::make_uniqu
 }
 
 RpcServer::~RpcServer() { stop(); }
+
+void RpcServer::setLimits(const Limits& limits) { impl_->limits = limits; }
 
 void RpcServer::start(int port) {
   if (impl_->running) return;

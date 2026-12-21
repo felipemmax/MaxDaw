@@ -86,6 +86,11 @@ TEST_CASE("schema validation rejects bad params with a precise message", "[regis
   CHECK_THAT(f.fail({{"id", "a"}, {"label", ""}}).what(), ContainsSubstring("param 'label' must not be empty"));
   CHECK_THAT(f.fail({{"id", "a"}, {"pitches", {60, 128}}}).what(), ContainsSubstring("param 'pitches[1]' must be <= 127"));
   CHECK_THAT(f.fail({{"id", "a"}, {"options", {{"swing", 2}}}}).what(), ContainsSubstring("param 'options.swing' must be <= 1"));
+  // An integer without a declared maximum must fit in 32 bits: a handler's get<int>()
+  // would otherwise wrap 4294967297 into 1.
+  CHECK_THAT(f.fail({{"id", "a"}, {"count", 4294967297LL}}).what(), ContainsSubstring("param 'count' must be <= 2147483647"));
+  CHECK_THAT(f.fail({{"id", "a"}, {"count", 4294967297.0}}).what(), ContainsSubstring("must be <= 2147483647"));
+  CHECK(f.run({{"id", "a"}, {"count", 2147483647}})["count"] == 2147483647);
 
   error = f.fail({{"id", "a"}, {"mode", "merg"}});
   CHECK_THAT(error.what(), ContainsSubstring("must be one of: replace, merge, append"));
@@ -514,4 +519,49 @@ TEST_CASE("command lines split like a shell", "[cli][args]") {
   CHECK(splitCommandLine("a --name \"\"") == Tokens{"a", "--name", ""});
   CHECK(splitCommandLine("").empty());
   CHECK(expectError([] { splitCommandLine("a --name \"open"); }).code == errc::usage);
+}
+
+TEST_CASE("a command takes its object's name for its id, and id for its object", "[registry][schema][aliases]") {
+  CoreFixture f;
+  const std::string track = f.run("track.add", {{"name", "Piano"}})["id"].get<std::string>();
+  const std::string clip = f.run("clip.add", {{"track", track}, {"notes", "C4:q E4 G4"}})["id"].get<std::string>();
+  const std::string note = f.run("comment.add", {{"track", track}, {"message", "mais alto"}})["id"].get<std::string>();
+
+  // track.* name the track 'id'; --track works too.
+  f.run("track.set", {{"track", track}, {"mute", true}});
+  CHECK(f.project().tracks[0].mute);
+  CHECK(f.run("track.get", {{"track", track}})["id"] == track);
+  // clip.* name it 'clip'; --id works too. comment.* the same way round as track.*.
+  CHECK(f.run("clip.get", {{"id", clip}})["id"] == clip);
+  CHECK(f.run("comment.get", {{"comment", note}, {"context", false}})["id"] == note);
+
+  // Both names: fine when they agree, an error when they do not.
+  f.run("track.set", {{"id", track}, {"track", track}, {"solo", true}});
+  const CommandError both = expectError([&] { f.run("track.set", {{"id", track}, {"track", "t99"}, {"mute", false}}); });
+  CHECK(both.code == errc::invalid);
+  CHECK_THAT(both.what(), ContainsSubstring("track"));
+
+  // The CLI parser and help know them.
+  const json& trackSet = f.registry.find("track.set")->params;
+  CHECK(parseFlagArgs(trackSet, {"--track", track, "--mute"}, "track.set") == json{{"id", track}, {"mute", true}});
+  CHECK(schema::aliasesOf(trackSet, "id") == std::vector<std::string>{"track"});
+  const std::string help = f.run("help", {{"topic", "track.set"}, {"format", "text"}})["text"].get<std::string>();
+  CHECK_THAT(help, ContainsSubstring("(or --track)"));
+  // A command whose group is not an object kind gets none.
+  CHECK(schema::aliasesOf(f.registry.find("project.save")->params, "dir").empty());
+}
+
+TEST_CASE("help --format text is a compact plain-text reference", "[registry][help]") {
+  CoreFixture f;
+  const json one = f.run("help", {{"topic", "clip.write"}, {"format", "text"}});
+  REQUIRE(one.contains("text"));
+  const std::string text = one["text"].get<std::string>();
+  CHECK_THAT(text, Catch::Matchers::StartsWith("clip.write: "));
+  CHECK_THAT(text, ContainsSubstring("params (* = required):"));
+  CHECK_THAT(text, ContainsSubstring("  --notes* string"));
+  CHECK_THAT(text, ContainsSubstring("maxdaw clip.write"));
+  CHECK_THAT(text, !ContainsSubstring("\"type\""));  // not JSON Schema
+  // The index and a group read the same way.
+  CHECK_THAT(f.run("help", {{"format", "text"}})["text"].get<std::string>(), ContainsSubstring("\ntrack: add "));
+  CHECK_THAT(f.run("help", {{"topic", "clip"}, {"format", "text"}})["text"].get<std::string>(), ContainsSubstring("clip.get"));
 }

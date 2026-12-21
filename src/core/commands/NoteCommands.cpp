@@ -29,6 +29,7 @@ json noteAdd(CommandContext& context, const json& params) {
   const auto rows = cmdsupport::numberRows(params.at("notes"), 3, 4, "note.add", "notes", "[start, dur, pitch, vel]");
 
   json indices = json::array();
+  double writtenEnd = 0;
   for (const auto& row : rows) {
     const double velocity = row.size() > 3 ? row[3] : 100.0;
     const bool ok = row[0] >= 0 && row[1] > 0 && row[2] == std::floor(row[2]) && row[2] >= 0 && row[2] <= 127 &&
@@ -40,8 +41,9 @@ json noteAdd(CommandContext& context, const json& params) {
                          "Each note is [start >= 0 (clip beat), dur > 0 (beats), pitch 0..127, vel 1..127 (default 100)].");
     indices.push_back(clip.notes.size());
     clip.notes.push_back(Note{row[0], row[1], static_cast<int>(row[2]), static_cast<int>(velocity)});
+    writtenEnd = std::max(writtenEnd, row[0] + row[1]);
   }
-  const bool grew = cmdsupport::growToFit(project, clip);
+  const bool grew = cmdsupport::growToFit(project, clip, writtenEnd);
   json result = {{"clip", clip.id}, {"indices", indices}, {"noteCount", clip.notes.size()}};
   if (grew) result["length"] = clip.length;
   return result;

@@ -193,15 +193,23 @@ void MainComponent::resized() {
 
 void MainComponent::projectChanged(const ChangeSet& changes, const Project& before) {
   state_.prune(context_.session.project());
-  if (changes.reset && context_.session.hasDirectory()) {
-    settings_.addRecentProject(files::toUtf8(context_.session.directory()));
-    menuItemsChanged();
+  if (changes.reset) {
+    // Another project: a comment thread or a half-written comment belongs to the old one.
+    closeCommentPopover();
+    if (tools_.count("comment") != 0) closeTool("comment");
+    if (context_.session.hasDirectory()) {
+      settings_.addRecentProject(files::toUtf8(context_.session.directory()));
+      menuItemsChanged();
+    }
   }
-  // A change is the agent's when it arrives through the RPC server. Without that
-  // hook from the host, anything the window did not start itself counts.
-  const bool mine = runner_.isRunning() || runner_.hasActiveWorker();
-  const bool remote = context_.remoteCommandRunning ? context_.remoteCommandRunning() : !mine;
-  if (remote && !mine) {
+  // A change is the agent's when it arrives through the RPC server while the window
+  // is not running a command itself. The window's own background commands (render,
+  // plugin.scan) edit nothing, so they do not hide an agent's edits made meanwhile.
+  // Without the hook from the host, anything the window did not start counts.
+  const bool remote = context_.remoteCommandRunning
+                          ? context_.remoteCommandRunning() && !runner_.isRunning()
+                          : !(runner_.isRunning() || runner_.hasActiveWorker());
+  if (remote) {
     if (changes.comments && !changes.reset) announceCommentActivity(before);
     // A comment-only change has no undo step to name.
     if (changes.audible() || changes.transport) announceAgentChange(changes);
@@ -276,6 +284,15 @@ juce::Component* MainComponent::screenshotTarget(const std::string& target, cons
     return open->second->getContentComponent();
   }
   return nullptr;
+}
+
+std::pair<int, int> MainComponent::frameArrange(std::optional<std::pair<double, double>> range) {
+  if (range)
+    arrange_.showRange(range->first, range->second);
+  else
+    arrange_.zoomToFit();
+  arrange_.fitTrackHeights();
+  return arrange_.rowsInView();
 }
 
 bool MainComponent::showComment(const std::string& commentId, bool openThread) {
@@ -614,7 +631,10 @@ bool MainComponent::perform(const InvocationInfo& info) {
       break;
     case cmdImportMidi: importMidi(); break;
     case cmdImportAudio: importAudio(); break;
-    case cmdReload: runner_.run("project.reload"); break;
+    case cmdReload:
+      // Comments are outside undo: what the file does not have would be gone for good.
+      confirmDiscard("reloading from disk", [this] { runner_.run("project.reload"); });
+      break;
     case cmdQuit: quit(); break;
     case cmdUndo: runner_.run("project.undo"); break;
     case cmdRedo: runner_.run("project.redo"); break;

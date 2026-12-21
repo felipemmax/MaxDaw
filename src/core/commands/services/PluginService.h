@@ -19,6 +19,9 @@ class PluginService {
   // {"id", "name", "kind": "instrument"|"effect", "vendor", ...} for one plugin.
   // Throws CommandError E_NOT_FOUND for an unknown id.
   virtual json describePlugin(std::string_view pluginId) const = 0;
+  // The factory program the plugin in a slot is on ("Lead Soft - Lonely Lead"), or ""
+  // when it has at most one program, or the slot has no live instance.
+  virtual std::string programName(std::string_view slotId) const = 0;
 };
 
 }  // namespace maxdaw

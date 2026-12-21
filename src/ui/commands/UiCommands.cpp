@@ -1,7 +1,9 @@
 #include "ui/commands/UiCommands.h"
 
 #include <cstdint>
+#include <optional>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include "core/commands/Schema.h"
@@ -83,6 +85,21 @@ json screenshot(const UiCommandHooks& hooks, const CommandContext& context, cons
       throw CommandError(errc::invalid, "Clip " + clip + " is an audio clip; the piano roll shows MIDI clips",
                          "Pass a MIDI clip, or use target=arrange to see audio clips.");
   }
+  const bool fit = params.at("fit").get<bool>();
+  std::optional<std::pair<int, int>> rows;
+  if (fit || params.contains("bars")) {
+    if (target != "window" && target != "arrange")
+      throw CommandError(errc::invalid, "fit and bars frame the arrange view; target '" + target + "' does not show it",
+                         "Use target=window or target=arrange with them.");
+    if (fit && params.contains("bars"))
+      throw CommandError(errc::invalid, "Pass fit or bars, not both", "fit shows the whole song; bars (\"9-16\") one stretch.");
+    std::optional<std::pair<double, double>> range;
+    if (params.contains("bars")) {
+      const auto& bars = params.at("bars");
+      range = comments::parseBars(context.project(), bars.is_string() ? bars.get<std::string>() : bars.dump());
+    }
+    rows = content->frameArrange(range);
+  }
   juce::Component* component = content->screenshotTarget(target, clip);
   if (component == nullptr && target == "dialog")
     throw CommandError(errc::state, "No dialog is open", "Open one first, or capture target=window.");
@@ -101,11 +118,20 @@ json screenshot(const UiCommandHooks& hooks, const CommandContext& context, cons
     throw CommandError(errc::io, "Could not encode the screenshot as PNG");
   const auto* bytes = static_cast<const std::uint8_t*>(encoded.getData());
   files::writeBytesAtomic(path, std::vector<std::uint8_t>(bytes, bytes + encoded.getDataSize()));
-  return json{{"file", files::toUtf8(path)},
-              {"target", target},
-              {"width", image.getWidth()},
-              {"height", image.getHeight()},
-              {"windowVisible", window->isVisible()}};
+  json result = {{"file", files::toUtf8(path)},
+                 {"target", target},
+                 {"width", image.getWidth()},
+                 {"height", image.getHeight()},
+                 {"windowVisible", window->isVisible()}};
+  if (rows) {
+    const auto& tracks = context.project().tracks;
+    json inView = json::array();
+    for (int i = rows->first; i <= rows->second && i < static_cast<int>(tracks.size()); ++i)
+      inView.push_back(tracks[static_cast<std::size_t>(i)].id);
+    result["allTracksInView"] = inView.size() == tracks.size();
+    result["tracksInView"] = std::move(inView);
+  }
+  return result;
 }
 
 }  // namespace
@@ -119,17 +145,26 @@ void registerUiCommands(CommandRegistry& registry, UiCommandHooks hooks) {
         "Works on a headless host too: the window is then created off screen (default 1600x900; width and "
         "height apply only while it is hidden). target=mixer, target=pianoroll and target=comments switch the "
         "lower pane to that view first; 'clip' opens a MIDI clip in the piano roll; target=dialog captures the "
-        "dialog window opened last. Read the PNG to check the result of your edits the way the human sees them.";
+        "dialog window opened last. fit=true zooms the arrange view to the whole song and bars=\"9-16\" to those "
+        "bars, both with track rows as low as needed to show every track, down to their minimum height (this "
+        "changes the window's zoom and scroll, as View > Zoom to fit does); the result then lists "
+        "'tracksInView' and says 'allTracksInView' (false with more tracks than fit: some 14 in the default "
+        "1600x900 window with the mixer open; a taller window shows more). Read the PNG to check the result of "
+        "your edits the way the human sees them.";
     spec.params = schema::object({
         schema::path("file", "PNG file to write").required().nonEmpty(),
         schema::str("target", "What to capture")
             .oneOf({"window", "arrange", "mixer", "pianoroll", "comments", "dialog"})
             .def("window"),
         schema::str("clip", "pianoroll: MIDI clip to open first, e.g. c3"),
+        schema::boolean("fit", "window/arrange: zoom to the whole song, every track row that fits in view").def(false),
+        schema::any("bars", "window/arrange: zoom to these project bars, e.g. \"9-16\""),
         schema::integer("width", "Window width in pixels (hidden window only)").min(960).max(4096),
         schema::integer("height", "Window height in pixels (hidden window only)").min(600).max(4096),
     });
-    spec.examples = {"maxdaw ui.screenshot --file shot.png", "maxdaw ui.screenshot --file roll.png --target pianoroll --clip c3",
+    spec.examples = {"maxdaw ui.screenshot --file shot.png", "maxdaw ui.screenshot --file song.png --fit",
+                     "maxdaw ui.screenshot --file chorus.png --target arrange --bars 9-16",
+                     "maxdaw ui.screenshot --file roll.png --target pianoroll --clip c3",
                      "maxdaw ui.screenshot --file mixer.png --target mixer --width 1280 --height 720"};
     registry.add(std::move(spec), [hooks](CommandContext& context, const json& params) { return screenshot(hooks, context, params); });
   }

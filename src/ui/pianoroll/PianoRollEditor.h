@@ -293,9 +293,12 @@ class Editor final : public PianoRoll,
   double newNoteLength() const;
 
   // --- edits (PianoRollEdit.cpp) -------------------------------------------------------
-  std::optional<json> call(const char* command, const json& params, bool reportErrors = true);
-  bool run(const char* command, const json& params, bool reportErrors = true) {
-    return call(command, params, reportErrors).has_value();
+  // Edits go through the window's command runner (with a shell), so the command log
+  // lists them like every other edit of the window; `quiet` commands (auditions,
+  // seeks) are not edits and go straight to the registry, unlogged.
+  std::optional<json> call(const char* command, const json& params, bool reportErrors = true, bool quiet = false);
+  bool run(const char* command, const json& params, bool reportErrors = true, bool quiet = false) {
+    return call(command, params, reportErrors, quiet).has_value();
   }
   bool runBatch(const json& commands);
   std::optional<std::vector<int>> indicesFor(const std::vector<Note>& notes);

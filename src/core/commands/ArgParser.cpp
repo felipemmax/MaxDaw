@@ -154,12 +154,14 @@ json parseFlagArgs(const json& paramsSchema, const std::vector<std::string>& arg
       continue;
     }
 
-    // Resolve the schema property: exact, kebab-case, then --no-<boolean>.
+    // Resolve the schema property: exact, kebab-case, an alias, then --no-<boolean>.
     std::string key = name;
     bool negated = false;
     if (!properties.contains(key)) {
       if (const std::string camel = kebabToCamel(name); properties.contains(camel)) {
         key = camel;
+      } else if (const std::string param = schema::aliasTarget(paramsSchema, camel); properties.contains(param)) {
+        key = param;
       } else if (name.rfind("no-", 0) == 0) {
         const std::string positive = name.substr(3);
         const std::string positiveCamel = kebabToCamel(positive);
@@ -203,6 +205,35 @@ json parseFlagArgs(const json& paramsSchema, const std::vector<std::string>& arg
 
   base.update(flags);
   return base;
+}
+
+bool requestsHelp(const json& paramsSchema, const std::vector<std::string>& args) {
+  static const json noProperties = json::object();
+  const auto propertiesIt = paramsSchema.find("properties");
+  const json& properties =
+      propertiesIt != paramsSchema.end() && propertiesIt->is_object() ? *propertiesIt : noProperties;
+  for (std::size_t i = 0; i < args.size(); ++i) {
+    const std::string& arg = args[i];
+    if (arg == "--help" || arg == "-h") return true;
+    if (!isFlag(arg) || arg.find('=') != std::string::npos) continue;  // positional, or value inline
+    const std::string name = arg.substr(2);
+    std::string key = name;
+    if (!properties.contains(key)) key = kebabToCamel(name);
+    if (!properties.contains(key)) key = schema::aliasTarget(paramsSchema, key);
+    const bool known = properties.contains(key);
+    const bool negated = !known && name.rfind("no-", 0) == 0;
+    if (negated) continue;
+    if (known && primaryType(properties[key]) == "boolean") {
+      if (i + 1 < args.size() && (args[i + 1] == "true" || args[i + 1] == "false")) ++i;
+      continue;
+    }
+    if (!known && name != "json") {
+      if (i + 1 < args.size() && !isFlag(args[i + 1])) ++i;  // as parseFlagArgs guesses
+      continue;
+    }
+    ++i;  // its value, whatever it looks like
+  }
+  return false;
 }
 
 std::vector<std::string> splitCommandLine(std::string_view line) {

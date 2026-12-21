@@ -26,7 +26,11 @@ const std::vector<Entry>& entries() {
       {{"eq", "MaxDaw EQ", false, "4-band EQ: low shelf, two peaks, high shelf, plus a low cut"}, createEqDevice},
       {{"compressor", "MaxDaw Compressor", false, "Stereo compressor with soft knee, makeup and dry/wet mix"},
        createCompressorDevice},
-      {{"limiter", "MaxDaw Limiter", false, "Look-ahead brickwall limiter (1.5 ms latency)"}, createLimiterDevice},
+      {{"limiter", "MaxDaw Limiter", false,
+        "Look-ahead brickwall limiter (1.5 ms latency). The ceiling limits sample peaks: true (inter-sample) peaks "
+        "can pass it by up to about 1 dB, so for a -1 dBTP target set the ceiling near -2 dB and check render's "
+        "truePeakDb"},
+       createLimiterDevice},
       {{"reverb", "MaxDaw Reverb", false, "Algorithmic reverb with pre-delay and wet low cut"}, createReverbDevice},
       {{"delay", "MaxDaw Delay", false, "Stereo / ping-pong delay with filtered feedback"}, createDelayDevice},
       {{"chorus", "MaxDaw Chorus", false, "Stereo chorus"}, createChorusDevice},

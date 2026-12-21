@@ -79,6 +79,7 @@ class Renderer final : public RenderService {
     std::shared_ptr<const Project> project;
     std::filesystem::path projectDir;
     std::vector<std::string> trackIds;
+    std::vector<json> trackExtras;  // per track: notes?, silentNotes?, tailSec?, soundingAtEnd?
     std::vector<std::string> warnings;
     double startBeat = 0;
     double endBeat = 0;

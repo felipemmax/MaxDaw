@@ -191,22 +191,59 @@ double truePeakDb(const juce::AudioBuffer<float>& audio) {
 }
 
 void LevelAccumulator::add(const float* left, const float* right, int numSamples) {
+  const int window = std::max(1, windowSamples);
   for (int i = 0; i < numSamples; ++i) {
     const double l = left[i];
     const double r = right[i];
-    peak = std::max({peak, std::abs(l), std::abs(r)});
-    sumSquares += 0.5 * (l * l + r * r);
+    const double magnitude = std::max(std::abs(l), std::abs(r));
+    const double square = 0.5 * (l * l + r * r);
+    peak = std::max(peak, magnitude);
+    sumSquares += square;
+    windowPeak_ = std::max(windowPeak_, magnitude);
+    windowSum_ += square;
+    ++samples;
+    if (++windowFill_ >= window) closeWindow();
   }
-  samples += numSamples;
 }
 
-json LevelAccumulator::toJson() const {
+void LevelAccumulator::closeWindow() {
+  if (windowFill_ == 0) return;
+  if (gainToDb(windowPeak_) > kQuietDb) {
+    activeSumSquares += windowSum_;
+    activeSamples += windowFill_;
+    lastActiveEnd = samples;
+  }
+  if (keepEnvelope) envelope.push_back(static_cast<float>(windowPeak_));
+  windowPeak_ = 0;
+  windowSum_ = 0;
+  windowFill_ = 0;
+}
+
+void LevelAccumulator::finish() { closeWindow(); }
+
+void LevelAccumulator::applyGain(double gain) {
+  const double magnitude = std::abs(gain);
+  peak *= magnitude;
+  sumSquares *= gain * gain;
+  activeSumSquares *= gain * gain;
+  windowPeak_ *= magnitude;
+  windowSum_ *= gain * gain;
+  for (auto& value : envelope) value = static_cast<float>(value * magnitude);
+}
+
+json LevelAccumulator::toJson(double sampleRate) const {
   const double peakDb = gainToDb(peak);
   const double rms = samples > 0 ? std::sqrt(sumSquares / static_cast<double>(samples)) : 0.0;
-  return json{{"peakDb", round1(peakDb)}, {"rmsDb", round1(gainToDb(rms))}, {"silent", peakDb < kSilentPeakDb}};
+  json out = {{"peakDb", round1(peakDb)}, {"rmsDb", round1(gainToDb(rms))}, {"silent", peakDb < kSilentPeakDb}};
+  if (sampleRate > 0) {
+    out["activeSec"] = round2(static_cast<double>(activeSamples) / sampleRate);
+    if (activeSamples > 0)
+      out["activeRmsDb"] = round1(gainToDb(std::sqrt(activeSumSquares / static_cast<double>(activeSamples))));
+  }
+  return out;
 }
 
-json analyze(const juce::AudioBuffer<float>& audio, double sampleRate) {
+json analyze(const juce::AudioBuffer<float>& audio, double sampleRate, const AnalyzeOptions& options) {
   const int numSamples = audio.getNumSamples();
   const int channels = audio.getNumChannels();
   json report = {{"durationSec", round3(sampleRate > 0 ? numSamples / sampleRate : 0.0)},
@@ -254,7 +291,7 @@ json analyze(const juce::AudioBuffer<float>& audio, double sampleRate) {
 
   // --- silence -----------------------------------------------------------------------
   {
-    const double threshold = std::pow(10.0, -60.0 / 20.0);
+    const double threshold = std::pow(10.0, kQuietDb / 20.0);
     const int window = std::max(1, static_cast<int>(sampleRate * 0.01));
     const int windows = (numSamples + window - 1) / window;
     std::vector<char> quiet(static_cast<std::size_t>(windows), 1);
@@ -294,7 +331,11 @@ json analyze(const juce::AudioBuffer<float>& audio, double sampleRate) {
   // --- loudness over time --------------------------------------------------------------
   {
     const std::size_t count = loudness.momentary.size();
-    const std::size_t group = std::max<std::size_t>(1, (count + 63) / 64);
+    std::size_t group = std::max<std::size_t>(1, (count + 63) / 64);
+    if (options.loudnessStepSec > 0) {
+      group = std::max<std::size_t>(1, static_cast<std::size_t>(std::lround(options.loudnessStepSec / loudness.hopSeconds)));
+      group = std::max(group, (count + 1999) / 2000);
+    }
     json curve = json::array();
     for (std::size_t first = 0; first < count; first += group) {
       // Averaging in the energy domain, as loudness does.
@@ -331,6 +372,12 @@ json analyze(const juce::AudioBuffer<float>& audio, double sampleRate) {
                                   {"highDb", 6000, 20000, 0}}};
     double total = 0;
     double weighted = 0;
+    double midSquares = 0;  // of the whole mid signal, for the absolute band levels
+    for (int i = 0; i < numSamples; ++i) {
+      const double mid = 0.5 * (static_cast<double>(left[i]) + static_cast<double>(right[i]));
+      midSquares += mid * mid;
+    }
+    const double midMeanSquare = midSquares / numSamples;
     const double binHz = sampleRate / kSize;
     for (int start = 0; start < numSamples; start += kSize / 2) {
       std::fill(frame.begin(), frame.end(), 0.0f);
@@ -352,10 +399,17 @@ json analyze(const juce::AudioBuffer<float>& audio, double sampleRate) {
       if (available < kSize) break;
     }
     json spectrum = json::object();
-    for (const auto& band : bands)
-      spectrum[band.name] = total <= 1e-20 || band.energy <= 0
-                                ? kSilenceDb
-                                : round1(std::max(kSilenceDb, 10.0 * std::log10(band.energy / total)));
+    json absolute = json::object();
+    for (const auto& band : bands) {
+      const bool none = total <= 1e-20 || band.energy <= 0;
+      spectrum[band.name] = none ? kSilenceDb : round1(std::max(kSilenceDb, 10.0 * std::log10(band.energy / total)));
+      // The band's share of the mid signal's power, as an RMS level.
+      std::string key = band.name;
+      key.resize(key.size() - 2);  // "subDb" -> "sub"
+      absolute[key] = none ? kSilenceDb
+                           : round1(std::max(kSilenceDb, 10.0 * std::log10(std::max(1e-30, midMeanSquare * band.energy / total))));
+    }
+    spectrum["bandRmsDb"] = absolute;
     spectrum["centroidHz"] = total <= 1e-20 ? 0.0 : std::round(weighted / total);
     report["spectrum"] = spectrum;
   }

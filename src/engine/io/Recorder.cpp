@@ -22,10 +22,10 @@ struct AbsoluteNote {
 }  // namespace
 
 std::optional<Clip> buildRecordedClip(const std::vector<RecordedMidi>& events, const Timebase& timebase,
-                                      std::int64_t stopSample) {
+                                      double stopBeat) {
   std::vector<RecordedMidi> ordered = events;
   std::stable_sort(ordered.begin(), ordered.end(),
-                   [](const RecordedMidi& a, const RecordedMidi& b) { return a.sample < b.sample; });
+                   [](const RecordedMidi& a, const RecordedMidi& b) { return a.beat < b.beat; });
 
   std::vector<AbsoluteNote> notes;
   std::array<std::vector<std::size_t>, 128> open;  // indices into `notes`, per pitch
@@ -43,7 +43,7 @@ std::optional<Clip> buildRecordedClip(const std::vector<RecordedMidi>& events, c
 
   for (const auto& event : ordered) {
     const int status = event.data[0] & 0xF0;
-    const double beat = timebase.sampleToBeat(event.sample);
+    const double beat = event.beat;
     const int d1 = event.data[1] & 0x7F;
     const int d2 = event.data[2] & 0x7F;
     if (status == 0x90 && d2 > 0) {
@@ -62,7 +62,6 @@ std::optional<Clip> buildRecordedClip(const std::vector<RecordedMidi>& events, c
   }
   if (notes.empty()) return std::nullopt;
 
-  const double stopBeat = timebase.sampleToBeat(stopSample);
   double first = notes.front().start;
   double last = 0;
   for (auto& note : notes) {

@@ -1,3 +1,8 @@
+#include <functional>
+#include <string>
+#include <utility>
+#include <vector>
+
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
@@ -454,4 +459,137 @@ TEST_CASE("plugin.params and plugin.slots report the latency the graph compensat
   REQUIRE(slots.size() == 1);
   CHECK(slots[0]["latencySamples"] == params["latencySamples"]);
   CHECK_FALSE(slots[0].contains("settlingSec"));  // built-in devices need no settling
+}
+
+namespace {
+
+// A float parameter shown as "<number> <unit>" through `show`, whose own text parser
+// is the one JUCE falls back to for a VST3 controller without one: the leading number
+// taken as the normalised value ("-10 dB" -> -10). `live`: like some VST3 plugins,
+// getText ignores the value it is given and shows the value the plugin last
+// processed, which changes only when `flush()` is called.
+class TextParam final : public juce::AudioProcessorParameter {
+ public:
+  TextParam(std::string name, std::function<juce::String(float)> show, bool live = false)
+      : name_(std::move(name)), show_(std::move(show)), live_(live) {}
+  float getValue() const override { return value_; }
+  void setValue(float value) override { value_ = value; }
+  float getDefaultValue() const override { return 0.5f; }
+  juce::String getName(int) const override { return name_; }
+  juce::String getLabel() const override { return {}; }
+  float getValueForText(const juce::String& text) const override { return text.getFloatValue(); }
+  juce::String getText(float value, int) const override { return show_(live_ ? processed_ : value); }
+  void flush() { processed_ = value_; }
+
+ private:
+  std::string name_;
+  std::function<juce::String(float)> show_;
+  bool live_;
+  float value_ = 0.5f;
+  float processed_ = 0.5f;
+};
+
+class TextParamProcessor final : public juce::AudioProcessor {
+ public:
+  TextParamProcessor() {
+    const auto decibels = [](float v) { return juce::String(-60.0f + 60.0f * v, 1) + " dB"; };
+    const auto time = [](float v) {
+      const float ms = 1.0f + 1999.0f * v;
+      return ms < 1000.0f ? juce::String(juce::roundToInt(ms)) + " ms" : juce::String(ms / 1000.0f, 2) + " s";
+    };
+    addParameter(threshold = new TextParam("Threshold", decibels));
+    addParameter(release = new TextParam("Release", time));
+    addParameter(liveThreshold = new TextParam("Live threshold", decibels, true));
+  }
+  const juce::String getName() const override { return "text params"; }
+  void prepareToPlay(double, int) override {}
+  void releaseResources() override {}
+  void processBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&) override {}
+  double getTailLengthSeconds() const override { return 0; }
+  bool acceptsMidi() const override { return false; }
+  bool producesMidi() const override { return false; }
+  juce::AudioProcessorEditor* createEditor() override { return nullptr; }
+  bool hasEditor() const override { return false; }
+  int getNumPrograms() override { return static_cast<int>(names.size()); }
+  int getCurrentProgram() override { return current; }
+  void setCurrentProgram(int index) override { current = index; }
+  const juce::String getProgramName(int index) override { return names.at(static_cast<std::size_t>(index)); }
+  void changeProgramName(int, const juce::String&) override {}
+  void getStateInformation(juce::MemoryBlock&) override {}
+  void setStateInformation(const void*, int) override {}
+
+  TextParam* threshold = nullptr;
+  TextParam* release = nullptr;
+  TextParam* liveThreshold = nullptr;
+  std::vector<juce::String> names;
+  int current = 0;
+};
+
+}  // namespace
+
+TEST_CASE("setting a parameter by text lands on the value that shows that text", "[plugins][params]") {
+  TextParamProcessor processor;
+  const std::function<void()> noFlush;
+
+  // The plugin's parser would take "-10 dB" as the value 0 (-60 dB); the text is checked.
+  json set = pluginparams::setText(processor, 0, "-10 dB", noFlush);
+  CHECK(processor.threshold->getValue() == Approx(50.0 / 60.0).margin(1e-3));
+  CHECK(set["text"] == "-10.0 dB");
+  CHECK_FALSE(set.contains("requested"));
+  pluginparams::setText(processor, 0, "-24,5 dB", noFlush);  // a decimal comma
+  CHECK(processor.threshold->getText(processor.threshold->getValue(), 32) == "-24.5 dB");
+  pluginparams::setText(processor, 0, "-6", noFlush);  // the unit it shows is assumed
+  CHECK(processor.threshold->getValue() == Approx(54.0 / 60.0).margin(1e-3));
+
+  // ms and s are one quantity; the nearest value it can show is reported.
+  set = pluginparams::setText(processor, 1, "1.5 s", noFlush);
+  CHECK(set["text"] == "1.50 s");
+  set = pluginparams::setText(processor, 1, "250ms", noFlush);
+  CHECK(set["text"] == "250 ms");
+
+  // Outside the range, other units, not a value: refused, nothing changed.
+  const float before = processor.threshold->getValue();
+  const auto refused = [&](const std::string& text) {
+    const CommandError error = expectError([&] { pluginparams::setText(processor, 0, text, noFlush); });
+    CHECK(error.code == errc::invalid);
+    return std::string(error.what()) + " " + error.hint;
+  };
+  CHECK(refused("-80 dB").find("-60.0 dB") != std::string::npos);
+  CHECK(refused("200 Hz").find("dB") != std::string::npos);
+  CHECK(refused("loud").find("dB") != std::string::npos);
+  CHECK(processor.threshold->getValue() == before);
+
+  // A parameter whose text only follows what was processed: probed live through flush.
+  TextParam& live = *processor.liveThreshold;
+  const std::function<void()> flush = [&live] { live.flush(); };
+  set = pluginparams::setText(processor, 2, "-10 dB", flush);
+  CHECK(live.getValue() == Approx(50.0 / 60.0).margin(2e-3));
+  CHECK(set["text"] == "-10.0 dB");
+}
+
+TEST_CASE("plugin programs can be searched, paged and summarised by category", "[plugins][params]") {
+  TextParamProcessor processor;
+  for (const char* name : {"Lead - Soft Saw", "Lead - Hard Sync", "Pad - Glass", "Pad - Warm Strings", "Bass - Sub",
+                           "Bass - Acid Lead", "Keys - EP"})
+    processor.names.emplace_back(name);
+  processor.current = 2;
+
+  json all = pluginparams::programs(processor);
+  CHECK(all["total"] == 7);
+  CHECK(all["currentName"] == "Pad - Glass");
+  CHECK(all["programs"].size() == 7);
+  CHECK_FALSE(all.contains("categories"));  // nothing was cut
+
+  json page = pluginparams::programs(processor, {}, 2, 3);
+  CHECK(page["offset"] == 2);
+  CHECK(page["programs"].size() == 3);
+  CHECK(page["programs"][0] == json{{"index", 2}, {"name", "Pad - Glass"}});
+  CHECK(page["more"] == 2);
+  CHECK(page["categories"] == json{{"Bass", 2}, {"Keys", 1}, {"Lead", 2}, {"Pad", 2}});
+
+  json leads = pluginparams::programs(processor, "lead", 0, 10);
+  CHECK(leads["matched"] == 3);
+  CHECK(leads["programs"][2]["name"] == "Bass - Acid Lead");
+  CHECK(pluginparams::programs(processor, "lead saw")["programs"] == json::array({json{{"index", 0}, {"name", "Lead - Soft Saw"}}}));
+  CHECK(pluginparams::currentProgramName(processor) == "Pad - Glass");
 }

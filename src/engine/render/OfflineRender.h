@@ -32,12 +32,15 @@ struct OfflineRenderInput {
   std::int64_t start = 0;  // timeline samples
   std::int64_t end = 0;
   // What is rendered after `end` with the sequence stopped (notes released at `end`):
-  // a fixed length, or nullopt = until the output has stayed below -90 dBFS for
-  // 0.25 s, at most `maxTailSec`.
+  // a fixed length, or nullopt = until the output has stayed below -60 dBFS
+  // (analysis::kQuietDb, where the silence analysis starts) for 0.25 s, at most
+  // `maxTailSec`; 0.05 s of that silence is kept, faded out.
   std::optional<double> tailSec;
   double maxTailSec = 30.0;
   // Tracks (indices of the graph) whose post-fader output is returned as a stem.
   std::set<int> stemTracks;
+  // Tracks whose level envelope (peak per 10 ms window) is kept in trackLevels.
+  std::set<int> envelopeTracks;
   // Settle: before the range, silence is processed with the transport stopped at
   // `start`, at real-time pace, until this much wall-clock time has passed. Freshly
   // loaded sample players finish streaming their samples meanwhile, while being
@@ -56,9 +59,14 @@ struct OfflineRenderOutput {
   double sampleRate = 48000;
   juce::AudioBuffer<float> mix;  // stereo: range + tail
   std::map<int, juce::AudioBuffer<float>> stems;        // same length as `mix`, latency removed
-  std::vector<analysis::LevelAccumulator> trackLevels;  // per track of the graph, post-fader
+  // Per track of the graph, post-fader, from the range start until the tail ends (and
+  // the track's latency more); windows of 10 ms.
+  std::vector<analysis::LevelAccumulator> trackLevels;
+  std::vector<int> trackLatencySamples;  // per track: its output lags the timeline by this much
+  std::int64_t rangeSamples = 0;
   double tailSec = 0;
-  double waitedSec = 0;  // wall-clock seconds spent settling
+  bool tailTruncated = false;  // the automatic tail hit maxTailSec before the mix went quiet
+  double waitedSec = 0;        // wall-clock seconds spent settling
 };
 
 OfflineRenderOutput renderOffline(const OfflineRenderInput& input);

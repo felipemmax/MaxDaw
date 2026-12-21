@@ -2,6 +2,7 @@
 #include <cmath>
 
 #include "ui/pianoroll/PianoRollEditor.h"
+#include "ui/util/Shell.h"
 
 // Everything that changes the project. The editor never touches the model: each
 // gesture ends in ONE undo step made of commands run through the registry, the
@@ -36,7 +37,13 @@ juce::String describe(const char* command, const CommandError& error) {
 
 // --- running commands ----------------------------------------------------------------------
 
-std::optional<json> Editor::call(const char* command, const json& params, bool reportErrors) {
+std::optional<json> Editor::call(const char* command, const json& params, bool reportErrors, bool quiet) {
+  if (shell_ != nullptr && !quiet) {
+    juce::String failure;
+    auto result = shell_->runner.run(command, params, failure);
+    if (!result && reportErrors) showError(juce::String(command) + ": " + failure);
+    return result;
+  }
   try {
     return context_.registry.run(context_.commands, command, params);
   } catch (const CommandError& error) {
@@ -49,6 +56,12 @@ std::optional<json> Editor::call(const char* command, const json& params, bool r
 
 // Several commands as one undo step, all or nothing.
 bool Editor::runBatch(const json& commands) {
+  if (shell_ != nullptr) {
+    juce::String failure;
+    if (shell_->runner.runBatch(commands, "Piano roll edit", failure)) return true;
+    showError("batch: " + failure);
+    return false;
+  }
   try {
     context_.registry.runBatch(context_.commands, commands, true);
     return true;
@@ -78,11 +91,11 @@ void Editor::audition(int pitch, int velocity) {
                        {"velocity", juce::jlimit(1, 127, velocity)},
                        {"durationMs", 250}};
   // A host without audio cannot audition; say so once, not on every click.
-  if (!run("midi.send", params, !auditionErrorShown_)) auditionErrorShown_ = true;
+  if (!run("midi.send", params, !auditionErrorShown_, /*quiet=*/true)) auditionErrorShown_ = true;
 }
 
 void Editor::seekTransport(double beat) {
-  if (context_.registry.find("transport.seek") != nullptr) run("transport.seek", {{"beat", beat}}, false);
+  if (context_.registry.find("transport.seek") != nullptr) run("transport.seek", {{"beat", beat}}, false, /*quiet=*/true);
 }
 
 // Through the command, like every other edit, so the window's command log shows it.

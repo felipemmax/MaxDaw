@@ -16,6 +16,7 @@
 #include "core/rpc/InstanceDiscovery.h"
 #include "core/rpc/MessageThreadDispatcher.h"
 #include "core/rpc/RpcServer.h"
+#include "core/util/AppPaths.h"
 #include "core/util/Files.h"
 #include "engine/Engine.h"
 #include "engine/plugins/PluginScanner.h"
@@ -76,6 +77,8 @@ class HostApplication final : public juce::JUCEApplication {
     // Plugin scanner child (maxdaw-host --scan-plugin <file> ...): scans one plugin file and
     // ends the process right there; nothing of the host is started. See PluginScanner.h.
     if (runPluginScanChildIfRequested(getCommandLineParameterArray())) return;
+    // Plugin scanner children start in other directories: they must find the same data.
+    exportAbsoluteDataDirectory();
     options_ = parseOptions(getCommandLineParameterArray());
     try {
       start();
@@ -86,6 +89,7 @@ class HostApplication final : public juce::JUCEApplication {
       quit();
     } catch (const std::exception& e) {
       reportStartupFailure(e.what());
+      if (instanceLock_) removeStartingMarker(options_.instance, instancesDirectory());
       setApplicationReturnValue(1);
       quit();
     }
@@ -109,7 +113,18 @@ class HostApplication final : public juce::JUCEApplication {
     instanceLock_.reset();
   }
 
-  void systemRequestedQuit() override { quit(); }
+  // The OS ends the session (log off, shut down) or the user quits from the system. A
+  // window with unsaved work asks first, as its close button does, and the quit waits
+  // for the answer (Windows then shows MaxDaw as blocking the shutdown). A headless
+  // host has nobody to ask and quits.
+  void systemRequestedQuit() override {
+    if (window_ != nullptr && !options_.headless && session_ && session_->isDirty()) {
+      showWindow();
+      if (juce::ModalComponentManager::getInstance()->getNumModalComponents() == 0) window_->closeButtonPressed();
+      return;
+    }
+    quit();
+  }
 
  private:
   void start() {
@@ -118,13 +133,15 @@ class HostApplication final : public juce::JUCEApplication {
     // One host per instance name (per data directory). The lock is held for the
     // life of the process, so two hosts started at the same moment cannot both win
     // and then overwrite each other's discovery file.
-    const std::string lockName = "MaxDawHost:" + options_.instance + ":" +
-                                 std::to_string(std::hash<std::string>{}(files::toUtf8(instancesDirectory())));
+    const std::string lockName = instanceLockName(options_.instance, instancesDirectory());
     instanceLock_ = std::make_unique<juce::InterProcessLock>(juce::String::fromUTF8(lockName.c_str()));
     if (!instanceLock_->enter(0)) {
       instanceLock_.reset();
       throw InstanceAlreadyRunning{};
     }
+    // Loading the project below can take long: clients whose own host lost the race
+    // for the lock wait for this one meanwhile.
+    writeStartingMarker(options_.instance, instancesDirectory());
     std::error_code ec;
     std::filesystem::remove(startupErrorFile(options_.instance), ec);
 
@@ -162,6 +179,7 @@ class HostApplication final : public juce::JUCEApplication {
     info.version = kVersion;
     writeInstanceFile(info, instancesDirectory());
     ownsInstanceFile_ = true;
+    removeStartingMarker(options_.instance, instancesDirectory());
   }
 
   // ---------------------------------------------------------------------------

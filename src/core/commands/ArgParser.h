@@ -27,6 +27,11 @@ namespace maxdaw {
 json parseFlagArgs(const json& paramsSchema, const std::vector<std::string>& args,
                    std::string_view commandName = {});
 
+// True when --help or -h stands where a flag is expected, not as the value of the
+// flag before it (`--text --help` is a comment that says "--help"). Reads the
+// arguments the way parseFlagArgs does.
+bool requestsHelp(const json& paramsSchema, const std::vector<std::string>& args);
+
 // Splits a line into arguments: whitespace separates, '...' and "..." group, and
 // \" is a literal quote inside "...". Backslashes are otherwise literal, so Windows
 // paths need no escaping.

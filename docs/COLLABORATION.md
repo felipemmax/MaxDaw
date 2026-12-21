@@ -109,8 +109,12 @@ the window starts (`at`) and the clip's note `indices`. Notes that started earli
 are still sounding in the window (a held chord, a pad, a tie over the bar line) are
 listed apart in `held` (`{index, note, start, length, velocity}`, clip beats), so a
 comment on the second bar of a two-bar chord shows the chord. A point comment's window
-is its bar; a pitch range limits the notes shown. With the engine running, a comment on
-a plugin slot also shows its parameters. For the comment above:
+is its bar; a pitch range limits the notes shown, and `outsideBand` counts the notes it
+hid. When the text names another place close by ("a nota no 14.1" on a comment about bars
+12-13) the window grows to include it (`windowWidenedFor`); farther places are listed in
+`mentionedElsewhere`. With the engine running, a comment on a plugin slot also shows its
+parameters (for a plugin with hundreds, those named after words of the comment), and the
+track's instrument shows its loaded `program`. For the comment above:
 
 ```json
 "context": {"tempo": {"bpm": 120.0, "timeSig": "4/4"}, "window": [16.0, 24.0],
@@ -131,7 +135,19 @@ maxdaw clip.write --clip c4 --mode merge --at 0 --notes "snare:e*4 tomh:s*4 tomm
 
 Or use any other command (`note.*`, `clip.*`, `plugin.setParam`, `track.set`, ...). Edits
 are undoable as usual; the human can undo your change with Ctrl+Z without touching the
-comment.
+comment. `clip.get --clip c4 --bars 5-6` (or `--from/--to` in clip beats) reads the same
+stretch again after your edit, with `at` and `indices`.
+
+To hear the spot, play it on a loop and stop when done (the window must be open or the
+audio device in use for it to be audible):
+
+```
+maxdaw transport.play --bars 5-6 --loop
+maxdaw transport.stop
+```
+
+`render --start 16 --end 24` (beats) or `analyze --track t1 --start 16 --end 24` measure it
+offline instead.
 
 ### 4. Resolve with one sentence
 
@@ -153,6 +169,11 @@ anchored where it applies, and wait for the answer:
 maxdaw comment.add --track t4 --assignee human --tags question --message "Piano ou Rhodes nesta parte?"
 ```
 
+When the human answers by resolving your question, it is not closed: it comes back to
+you, open and tagged `answered`, with the answer as the last reply (`answer` in
+`comment.list`, `action: "answered"` in `comment.wait`). Act on it, then resolve it
+yourself. (A human who wants it closed at once passes `--close`.)
+
 Use replies to discuss one request (`comment.reply --id n7 --message "Até o 7.1?"`).
 Tags are free lower-case words; the conventions are `question` (needs a human answer),
 `todo`, `idea`, and the area: `arrangement`, `sound`, `mix`, `timing`.
@@ -160,7 +181,7 @@ Tags are free lower-case words; the conventions are `question` (needs a human an
 ### 6. Wait for the human
 
 `comment.wait` is a long poll: it returns as soon as someone *else* adds, replies to,
-resolves, reopens or removes a comment, or after `timeoutSec` (default 60, at most 600).
+resolves, answers, reopens or removes a comment, or after `timeoutSec` (default 60, at most 600).
 It does not block the window.
 
 ```
@@ -183,8 +204,9 @@ A loop for an agent that works through the human's requests as they come:
 3. `comment.wait --since <cursor> --timeoutSec 300`; on `changes`, read what was said
    (`text`), `comment.get` the comments you will act on and go to 2; on `timedOut`, wait
    again with the returned `cursor`.
-4. `shutdown: true` means the host is quitting; `reset: true` means the cursor came from
-   an earlier host run: start again at 1.
+4. `shutdown: true` means the host is quitting; `reset: true` (with `open`) means the
+   cursor came from an earlier host run, or another project was opened, created or
+   reloaded with other comments since: work through `open` and wait with the new cursor.
 
 ## The same through MCP
 

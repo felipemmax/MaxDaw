@@ -17,6 +17,10 @@ namespace maxdaw::comments {
 inline constexpr const char* kHuman = "human";
 inline constexpr const char* kAgent = "agent";
 inline constexpr const char* kAny = "any";
+// A comment tagged `question` that the other party resolved goes back to its asker,
+// still open, tagged `answered` (comment.resolve).
+inline constexpr const char* kQuestionTag = "question";
+inline constexpr const char* kAnsweredTag = "answered";
 
 bool isValidKind(std::string_view kind);          // "human" | "agent"
 bool isValidAssignee(std::string_view assignee);  // "human" | "agent" | "any"
@@ -72,7 +76,8 @@ std::string truncate(std::string_view text, std::size_t maxChars);
 std::vector<const Comment*> sorted(const Project& project);
 
 // One outline line for project.overview / clip.show:
-// "! n12 bars 5-6 → agent: fill mais agressivo (human:Felipe, 1 reply)".
+// "! n12 bars 5-6 → agent: fill mais agressivo (human:Felipe, 1 reply)"; an
+// answered question ends with " answer (Felipe): Rhodes".
 // `local` drops the track from the location (the line sits under its track).
 std::string outlineLine(const Project& project, const Comment& comment, bool local, std::size_t maxTextChars = 100);
 

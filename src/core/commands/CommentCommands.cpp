@@ -1,5 +1,7 @@
 #include <algorithm>
+#include <cctype>
 #include <chrono>
+#include <cstdlib>
 #include <cmath>
 #include <map>
 #include <optional>
@@ -286,6 +288,9 @@ json rowOf(const Project& project, const Comment& comment) {
   row["text"] = comments::truncate(comment.text, kListTextChars);
   row["replies"] = comment.replies.size();
   if (!comment.tags.empty()) row["tags"] = comment.tags;
+  if (std::find(comment.tags.begin(), comment.tags.end(), comments::kAnsweredTag) != comment.tags.end() &&
+      !comment.replies.empty())
+    row["answer"] = comments::truncate(comment.replies.back().text, kListTextChars);
   if (comments::isOrphaned(project, comment)) row["orphaned"] = true;
   return row;
 }
@@ -396,6 +401,26 @@ json commentResolve(CommandContext& context, const json& params) {
   const Author author = authorOf(context, params, "comment.resolve");
   const std::string resolution = requireText(params, "resolution", "comment.resolve");
   const std::string status = params.at("status").get<std::string>();
+
+  // Answering someone else's question does not close it: the asker still has to act
+  // on the answer. It goes back to them, open, with the answer as a reply.
+  const bool question = std::find(current.tags.begin(), current.tags.end(), comments::kQuestionTag) != current.tags.end();
+  const bool byAsker = author.name == current.author && author.kind == current.authorKind;
+  if (question && !byAsker && status == commentStatus::done && !params.value("close", false)) {
+    const std::string now = comments::nowUtc();
+    session.editComments([&](Project& project) {
+      Comment& comment = project.requireComment(id);
+      comment.replies.push_back(CommentMessage{author.name, author.kind, now, resolution, json::object()});
+      std::replace(comment.tags.begin(), comment.tags.end(), std::string(comments::kQuestionTag),
+                   std::string(comments::kAnsweredTag));
+      comment.assignee = comment.authorKind;
+      comment.updatedAt = now;
+    });
+    const Comment& stored = session.project().requireComment(id);
+    publish(session, stored, "answered", author, resolution);
+    return json{{"id", id}, {"status", stored.status}, {"answered", true}, {"assignee", stored.assignee}};
+  }
+
   session.editComments([&](Project& project) {
     Comment& comment = project.requireComment(id);
     comment.status = status;
@@ -501,9 +526,12 @@ json commentList(CommandContext& context, const json& params) {
 
 // --- comment.get ------------------------------------------------------------------------------
 
-json slotInfo(const ConstSlotRef& ref) {
+json slotInfo(const CommandContext& context, const ConstSlotRef& ref) {
   json slot = {{"slot", ref.slot->id}, {"plugin", ref.slot->plugin}, {"owner", ownerOf(ref)}};
   if (!ref.slot->preset.empty()) slot["preset"] = ref.slot->preset;
+  if (const PluginService* plugins = context.engine() != nullptr ? context.engine()->plugins() : nullptr)
+    if (const std::string program = plugins->programName(ref.slot->id); !program.empty() && program != ref.slot->preset)
+      slot["program"] = program;
   if (ref.slot->bypass) slot["bypass"] = true;
   if (ref.isInstrument) slot["instrument"] = true;
   return slot;
@@ -519,51 +547,158 @@ std::optional<json> engineQuery(CommandContext& context, const char* command, co
   }
 }
 
-// Notes of `clip` in [from, to) (clip beats), within the pitch range: those that start
-// there as notation plus their indices, and those that started earlier and are still
-// sounding at `from` (a held chord, a pad, a tie over the bar line) as `held`, so the
-// window never looks silent while something plays in it.
-json notesWindow(const Project& project, const Track& track, const Clip& clip, double from, double to,
-                 const CommentAnchor& anchor, std::size_t& budget) {
-  const bool drums = cmdsupport::isDrumTrack(track);
-  std::vector<Note> shifted;
-  json indices = json::array();
-  json held = json::array();
-  bool truncated = false;
-  for (std::size_t i = 0; i < clip.notes.size(); ++i) {
-    const Note& note = clip.notes[i];
-    const bool startsInside = note.start >= from - kEps && note.start < to - kEps;
-    const bool sounding = note.start < from - kEps && note.start + note.length > from + kEps;
-    if (!startsInside && !sounding) continue;
-    if (anchor.pitchLow && (note.pitch < *anchor.pitchLow || note.pitch > *anchor.pitchHigh)) continue;
-    if (budget == 0) {
-      truncated = true;
-      break;
+// Words of the comment's text (and replies) worth looking up among a plugin's
+// parameter names: letters only, at least 3 characters, lower case, no duplicates.
+std::vector<std::string> searchWords(const Comment& comment) {
+  std::string all = comment.text;
+  for (const auto& reply : comment.replies) all += " " + reply.text;
+  std::vector<std::string> words;
+  const juce::String text = juce::String::fromUTF8(all.c_str()).toLowerCase();
+  juce::String word;
+  const auto flush = [&] {
+    if (word.length() >= 3) {
+      const std::string w = word.toStdString();
+      if (std::find(words.begin(), words.end(), w) == words.end()) words.push_back(w);
     }
-    --budget;
-    if (sounding) {
-      const char* drum = drums ? music::drumNameForPitch(note.pitch) : nullptr;
-      held.push_back(json{{"index", i},
-                          {"note", drum != nullptr ? std::string(drum) : music::noteName(note.pitch)},
-                          {"start", tidy(note.start)},
-                          {"length", tidy(note.length)},
-                          {"velocity", note.velocity}});
+    word.clear();
+  };
+  for (auto it = text.getCharPointer(); !it.isEmpty(); ++it) {
+    const juce::juce_wchar c = *it;
+    if (juce::CharacterFunctions::isLetter(c))
+      word += juce::String::charToString(c);
+    else
+      flush();
+  }
+  flush();
+  return words;
+}
+
+// True when `name` has `word` (lower case) as one of its words.
+bool hasWord(const std::string& name, const std::string& word) {
+  std::string current;
+  for (const char c : name + " ") {
+    if (std::isalnum(static_cast<unsigned char>(c))) {
+      current += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    } else {
+      if (current == word) return true;
+      current.clear();
+    }
+  }
+  return false;
+}
+
+// A slot's parameters for comment.get: all of a small plugin; of a large one, those
+// whose name contains a word of the comment ("glide", "cutoff"), with the total and a
+// pointer to plugin.params --query for the rest.
+json paramsFor(CommandContext& context, const std::string& slotId, const Comment& comment) {
+  constexpr int kAll = 32;
+  constexpr std::size_t kMatched = 24;
+  const auto first = engineQuery(context, "plugin.params", json{{"slot", slotId}, {"limit", kAll}});
+  if (!first) return json::object();
+  const int total = first->value("total", 0);
+  if (total <= kAll) return json{{"params", first->value("params", json::array())}};
+
+  json matched = json::array();
+  std::set<int> seen;
+  for (const auto& word : searchWords(comment)) {
+    // A three-letter word ("com", "del") counts only as a whole word of the name, so
+    // its substring matches are fetched and filtered.
+    const bool shortWord = word.size() <= 3;
+    const auto found =
+        engineQuery(context, "plugin.params", json{{"slot", slotId}, {"query", word}, {"limit", shortWord ? 500 : 8}});
+    if (!found) continue;
+    json candidates = json::array();
+    for (const auto& param : found->value("params", json::array()))
+      if (!shortWord || hasWord(param.value("name", std::string()), word)) candidates.push_back(param);
+    // A word in most parameter names ("osc", "env") says nothing.
+    if ((shortWord ? static_cast<int>(candidates.size()) : found->value("matched", 0)) > 24) continue;
+    for (const auto& param : candidates) {
+      if (matched.size() >= kMatched) break;
+      if (seen.insert(param.value("index", -1)).second) matched.push_back(param);
+    }
+  }
+  json out = {{"paramCount", total},
+              {"paramsHint", "The plugin has " + std::to_string(total) + " parameters; " +
+                                 (matched.empty() ? std::string("none is named after a word of the comment") :
+                                                    "listed are those named after words of the comment") +
+                                 ". Search with plugin.params --slot " + slotId + " --query <words>."}};
+  if (!matched.empty()) out["params"] = matched;
+  return out;
+}
+
+// Points and bars the comment's text names ("no 14.1", "bars 12-13", "compasso 9"),
+// in project beats: [start, end) of each. bar.beat tokens followed by a unit (2.5 dB,
+// 1.2 kHz, 0.5 s) or outside the project's bars are not positions.
+std::vector<std::pair<double, double>> mentionedRanges(const Project& project, const std::string& text) {
+  std::vector<std::pair<double, double>> out;
+  const int bars = std::max(1, beatToBarPosition(project, project.lengthBeats()).bar + 1);
+  const std::string lower = text::toLower(text);
+  const auto isDigit = [](char c) { return c >= '0' && c <= '9'; };
+  const auto barOk = [&](int bar) { return bar >= 1 && bar <= bars; };
+  const auto addBars = [&](int from, int to) {
+    if (!barOk(from) || !barOk(to) || to < from) return;
+    out.emplace_back(comments::barRange(project, from).first, comments::barRange(project, to).second);
+  };
+  std::size_t i = 0;
+  while (i < lower.size()) {
+    if (!isDigit(lower[i]) || (i > 0 && (isDigit(lower[i - 1]) || lower[i - 1] == '.' || lower[i - 1] == '-' ||
+                                         lower[i - 1] == ','))) {
+      ++i;
       continue;
     }
-    Note copy = note;
-    copy.start = notation::snapBeat(note.start - from);
-    shifted.push_back(copy);
-    indices.push_back(i);
+    std::size_t end = i;
+    while (end < lower.size() && isDigit(lower[end])) ++end;
+    const int number = std::atoi(lower.substr(i, end - i).c_str());
+    // The word before the number: bar(s) / compasso(s).
+    std::size_t wordEnd = i;
+    while (wordEnd > 0 && lower[wordEnd - 1] == ' ') --wordEnd;
+    std::size_t wordStart = wordEnd;
+    while (wordStart > 0 && std::isalpha(static_cast<unsigned char>(lower[wordStart - 1]))) --wordStart;
+    const std::string word = lower.substr(wordStart, wordEnd - wordStart);
+    const bool barWord = word == "bar" || word == "bars" || word == "compasso" || word == "compassos";
+    if (end + 1 < lower.size() && lower[end] == '.' && isDigit(lower[end + 1])) {
+      // bar.beat[.sub]
+      std::size_t tail = end + 1;
+      while (tail < lower.size() && (isDigit(lower[tail]) || lower[tail] == '.')) ++tail;
+      std::size_t unit = tail;
+      while (unit < lower.size() && lower[unit] == ' ') ++unit;
+      std::size_t unitEnd = unit;
+      while (unitEnd < lower.size() && (std::isalpha(static_cast<unsigned char>(lower[unitEnd])) || lower[unitEnd] == '%'))
+        ++unitEnd;
+      static const std::set<std::string> kUnits = {"%",  "db",   "dbfs", "dbtp", "lufs", "hz",    "khz",  "ms",  "s",
+                                                   "sec", "seg", "st",  "ct",   "cents", "bpm", "x",    "k"};
+      const bool hasUnit = kUnits.count(lower.substr(unit, unitEnd - unit)) > 0;
+      if (!hasUnit && barOk(number)) {
+        try {
+          const double beat = comments::parseAt(project, lower.substr(i, tail - i));
+          out.emplace_back(beat, beat);
+        } catch (const CommandError&) {
+          // Not a position (beat 7 in 4/4): ignore.
+        }
+      }
+      i = tail;
+      continue;
+    }
+    if (barWord) {
+      int to = number;
+      std::size_t next = end;
+      if (next + 1 < lower.size() && lower[next] == '-') {
+        std::size_t k = next + 1;
+        while (k < lower.size() && lower[k] == ' ') ++k;
+        if (k < lower.size() && isDigit(lower[k])) {
+          std::size_t e = k;
+          while (e < lower.size() && isDigit(lower[e])) ++e;
+          to = std::atoi(lower.substr(k, e - k).c_str());
+          next = e;
+        }
+      }
+      addBars(number, to);
+      i = next;
+      continue;
+    }
+    i = end;
   }
-  notation::PrintOptions options;
-  options.grid = notation::BarGrid::forClip(project, clip.start + from);
-  options.drums = drums;
-  json entry = {{"clip", clip.id},       {"track", track.id},          {"name", clip.name},
-                {"start", tidy(clip.start)}, {"at", tidy(from)},      {"to", tidy(to)},
-                {"noteCount", shifted.size()}, {"notes", notation::print(shifted, options)}, {"indices", indices}};
-  if (!held.empty()) entry["held"] = held;
-  if (truncated) entry["truncated"] = true;
-  return entry;
+  return out;
 }
 
 // What an agent needs to act on the comment without further reads: who and what is
@@ -583,6 +718,33 @@ json contextOf(CommandContext& context, const Project& project, const Comment& c
       window = std::make_pair(notation::BarGrid::forClip(project, 0).barStart(range->first),
                               nextBarLine(project, range->first + 1e-6));
   }
+  // Places the text names just outside the window ("the note on 14.1" on a comment
+  // about bars 12-13) widen it, up to kMaxExtraBars bars; farther ones are listed.
+  if (window) {
+    constexpr int kMaxExtraBars = 4;
+    const auto barOf = [&](double beat) { return beatToBarPosition(project, beat + kEps).bar; };
+    const auto barsIn = [&](double from, double to) { return barOf(to - 2 * kEps) - barOf(from) + 1; };
+    json added = json::array();
+    json elsewhere = json::array();
+    for (auto [from, to] : mentionedRanges(project, comment.text)) {
+      const std::string where = comments::positionText(project, from, to > from + kEps ? std::optional<double>(to) : std::nullopt);
+      if (to <= from + kEps) {
+        to = nextBarLine(project, from + 1e-6);
+        from = notation::BarGrid::forClip(project, 0).barStart(from);
+      }
+      if (from >= window->first - kEps && to <= window->second + kEps) continue;
+      const double first = std::min(window->first, from);
+      const double last = std::max(window->second, to);
+      if (barsIn(first, last) <= barsIn(window->first, window->second) + kMaxExtraBars) {
+        window = std::make_pair(first, last);
+        added.push_back(where);
+      } else {
+        elsewhere.push_back(where);
+      }
+    }
+    if (!added.empty()) out["windowWidenedFor"] = added;
+    if (!elsewhere.empty()) out["mentionedElsewhere"] = elsewhere;
+  }
   const double focus = range ? range->first : 0.0;
   const TimeSig sig = timeSigAt(project, focus);
   out["tempo"] = json{{"bpm", bpmAt(project, focus)}, {"timeSig", std::to_string(sig.num) + "/" + std::to_string(sig.den)}};
@@ -592,7 +754,7 @@ json contextOf(CommandContext& context, const Project& project, const Comment& c
   const Track* track = anchor.track.empty() || anchor.track == kMasterId ? nullptr : project.findTrack(anchor.track);
   if (track != nullptr) {
     json info = {{"id", track->id}, {"name", track->name}};
-    if (track->instrument) info["instrument"] = slotInfo(ConstSlotRef{track, &*track->instrument, true});
+    if (track->instrument) info["instrument"] = slotInfo(context, ConstSlotRef{track, &*track->instrument, true});
     if (!track->fx.empty()) {
       json fx = json::array();
       for (const auto& slot : track->fx) fx.push_back(json{{"slot", slot.id}, {"plugin", slot.plugin}});
@@ -603,7 +765,7 @@ json contextOf(CommandContext& context, const Project& project, const Comment& c
 
   if (!anchor.slot.empty()) {
     if (const auto ref = project.findSlot(anchor.slot)) {
-      json slot = slotInfo(ref);
+      json slot = slotInfo(context, ref);
       if (!anchor.param.empty()) {
         json param = anchor.param;
         if (anchor.param.size() <= 6 &&
@@ -611,8 +773,8 @@ json contextOf(CommandContext& context, const Project& project, const Comment& c
           param = std::stoi(anchor.param);
         if (const auto value = engineQuery(context, "plugin.getParam", json{{"slot", ref.slot->id}, {"param", param}}))
           slot["param"] = *value;
-      } else if (const auto list = engineQuery(context, "plugin.params", json{{"slot", ref.slot->id}, {"limit", 24}})) {
-        slot["params"] = *list;
+      } else {
+        slot.update(paramsFor(context, ref.slot->id, comment));
       }
       out["slot"] = slot;
     }
@@ -647,7 +809,8 @@ json contextOf(CommandContext& context, const Project& project, const Comment& c
       const double from = std::max(0.0, window->first - clip->start);
       const double to = std::min(clip->length, window->second - clip->start);
       if (clip->type == ClipType::Midi) {
-        midi.push_back(notesWindow(project, *owner, *clip, from, std::max(to, from + kEps), anchor, budget));
+        midi.push_back(cmdsupport::notesWindow(project, *owner, *clip, from, std::max(to, from + kEps), anchor.pitchLow,
+                                               anchor.pitchHigh, budget));
       } else {
         audio.push_back(json{{"clip", clip->id}, {"track", owner->id}, {"name", clip->name}, {"start", tidy(clip->start)},
                              {"length", tidy(clip->length)}, {"file", clip->file}});
@@ -733,6 +896,8 @@ json commentWait(CommandContext& context, const json& params) {
     return !assignee || comments::matchesAssignee(event.assignee, *assignee);
   };
   const CommentFeed::WaitResult waited = feed.wait(since, filter, timeout);
+  // Another project was opened (or created, or reloaded with other comments) meanwhile.
+  if (waited.reset && !waited.shutdown) return current(true);
 
   json changes = json::array();
   std::vector<std::string> touched;
@@ -764,7 +929,7 @@ std::vector<schema::Param> positionParams() {
       schema::num("start", "Project beat where it starts (with clip: still a project beat)").min(0),
       schema::num("end", "Project beat where it ends (exclusive); omit for a point"),
       schema::any("bars", "Bars instead of beats: \"5\" or \"5-6\" (start of bar 5 to end of bar 6)"),
-      schema::integer("bar", "One whole bar (1-based)").min(1),
+      schema::integer("bar", "One whole bar (1-based)").min(1).max(100000),
       schema::str("at", "A point as bar.beat: \"5.3\" = bar 5 beat 3; \"5.2.50\" = beat 2.5"),
   };
 }
@@ -846,7 +1011,8 @@ void registerCommentCommands(CommandRegistry& registry) {
         "Filters: status (open by default, or done, wontdo, all), assignee (comments for 'any' match every "
         "assignee), track, clip, a time range (start/end, bars, bar or at; comments about no particular time "
         "always match), tag, author, orphaned (target deleted). Rows: {id, where, beats?, track?, clip?, slot?, "
-        "assignee, status, author, authorKind, text (cut at 160 chars), replies, tags?, orphaned?}. In 'where', "
+        "assignee, status, author, authorKind, text (cut at 160 chars), replies, tags?, answer?, orphaned?}; "
+        "'answer' is the last reply of an answered question (tag 'answered', see comment.resolve). In 'where', "
         "\"bar 6\" is all of bar 6 and \"bar 6.1\" a point on its first beat. comment.get gives the whole thread "
         "and the musical context.";
     std::vector<schema::Param> params = {
@@ -878,8 +1044,12 @@ void registerCommentCommands(CommandRegistry& registry) {
         "started earlier and still sound in the window (held chords, ties) are listed in 'held' [{index, note, "
         "start, length, velocity}] (clip beats), not in 'notes'. To rewrite the passage: note.remove --clip "
         "<clip> --indices <indices>, then clip.write --clip <clip> --mode merge --at <at> --notes <new notation> "
-        "(the notation shown reads back to the same notes). A point comment's window is its bar; "
-        "pitchLow/pitchHigh limit the notes shown.";
+        "(the notation shown reads back to the same notes). A point comment's window is its bar; places the "
+        "text names (\"14.1\", \"bars 12-13\", \"compasso 9\") within 4 bars of it widen the window "
+        "('windowWidenedFor'), farther ones are listed in 'mentionedElsewhere'. pitchLow/pitchHigh limit the "
+        "notes shown; 'outsideBand' counts the window's other notes. For a plugin slot: its parameters when it "
+        "has at most 32; for a larger plugin those named after words of the comment, with paramCount (query "
+        "the rest with plugin.params). 'program' is the plugin's current factory program.";
     spec.params = schema::object({idParam(), schema::boolean("context", "Include the musical context").def(true)});
     spec.examples = {"maxdaw comment.get --id n12", "maxdaw comment.get --id n12 --no-context"};
     registry.add(std::move(spec), commentGet);
@@ -900,16 +1070,22 @@ void registerCommentCommands(CommandRegistry& registry) {
     spec.details =
         "resolution is required: say what you changed and where (\"Rewrote the fill in bars 5-6 of c4 with 16th "
         "toms and a crash on 7.1\"), or why not, for wontdo. The human sees it in the window. Fails with "
-        "E_STATE when the comment is not open.";
+        "E_STATE when the comment is not open. Answering a question: resolving (done) a comment tagged "
+        "'question' that someone else asked does not close it; the resolution becomes a reply, the tag "
+        "becomes 'answered' and the comment goes back, still open, to the asker's kind, who acts on the answer "
+        "and resolves it (result {id, status: open, answered: true, assignee}; comment.wait reports action "
+        "'answered'). close=true closes it anyway.";
     spec.params = schema::object({
         idParam(),
-        schema::str("resolution", "What was done (or why not), one sentence").required(),
+        schema::str("resolution", "What was done (or why not), one sentence; for a question, the answer").required(),
         schema::str("status", "done or wontdo").oneOf({"done", "wontdo"}).def("done"),
+        schema::boolean("close", "Close an answered question instead of handing it back to the asker").def(false),
         authorParam(),
         authorKindParam(),
     });
     spec.examples = {"maxdaw comment.resolve --id n12 --resolution \"Fill in bars 5-6 now uses 16th toms and ends on a crash\"",
-                     "maxdaw comment.resolve --id n9 --status wontdo --resolution \"Kept the reverb: the human asked for it in n4\""};
+                     "maxdaw comment.resolve --id n9 --status wontdo --resolution \"Kept the reverb: the human asked for it in n4\"",
+                     "maxdaw comment.resolve --id n14 --resolution \"Rhodes\"   # answers the agent's question n14"};
     registry.add(std::move(spec), commentResolve);
   }
   {
@@ -956,16 +1132,19 @@ void registerCommentCommands(CommandRegistry& registry) {
     spec.summary = "Wait until someone else adds, replies to or resolves a comment";
     spec.details =
         "Long poll. Without 'since': returns at once {cursor, changes: [], open: [rows of open comments for "
-        "you]}. With since=<cursor>: returns as soon as a comment was added/updated/replied/resolved/reopened/"
-        "removed by someone OTHER than you after that cursor: {cursor, changes: [{id, action, by, byKind, "
-        "text?}], comments: [rows]} ('text' is the reply, the resolution or the reopen note); or {cursor, "
+        "you]}. With since=<cursor>: returns as soon as a comment was added/updated/replied/resolved/answered/"
+        "reopened/removed by someone OTHER than you after that cursor: {cursor, changes: [{id, action, by, byKind, "
+        "text?}], comments: [rows]} ('text' is the reply, the resolution, the answer or the reopen note); or {cursor, "
         "changes: [], timedOut: true} after timeoutSec. Pass the returned cursor to the next call. 'assignee' "
-        "limits it to comments for that party. 'reset': true means the cursor was from an earlier host: re-read "
-        "the open comments. \"You\" is your name (MAXDAW_AUTHOR / --author / the MCP client's name); under a "
+        "limits it to comments for that party. {cursor, changes: [], open: [rows], reset: true} means the cursor "
+        "is from an earlier host, or another project was opened, created or reloaded with other comments since: "
+        "work from 'open' and wait with the new cursor. \"You\" is your name (MAXDAW_AUTHOR / --author / the MCP client's name); under a "
         "default name (cli, mcp) your own changes wake you too and the result has a 'hint'. Runs off the main "
         "thread; does not block the window.";
     spec.params = schema::object({
-        schema::integer("since", "Cursor from the previous comment.wait (omit for the current state)").min(0),
+        schema::integer("since", "Cursor from the previous comment.wait (omit for the current state)")
+            .min(0)
+            .max(9007199254740991.0),
         assigneeParam("Only changes to comments for this party (default: any)"),
         schema::num("timeoutSec", "Give up after this many seconds").min(0).max(600).def(60),
     });

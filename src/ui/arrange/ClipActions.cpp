@@ -47,7 +47,9 @@ json noteRows(const Clip& clip) {
   return rows;
 }
 
-// Recreates a clip whose original no longer exists (pasting after a cut).
+// Recreates a clip whose original no longer exists (pasting after a cut): notes,
+// controllers, pitch bend, and an audio clip's settings. Keys of project.json that
+// this version does not know (Clip::extra) have no command and are not carried over.
 std::string recreateClip(Shell& shell, const Clip& clip, const std::string& trackId, double start, const std::string& gesture) {
   json add = {{"track", trackId}, {"start", start}, {"length", clip.length}, {"gesture", gesture}};
   if (!clip.name.empty()) add["name"] = clip.name;
@@ -75,6 +77,17 @@ std::string recreateClip(Shell& shell, const Clip& clip, const std::string& trac
       for (const auto& event : clip.cc) events.push_back(json::array({event.beat, event.controller, event.value}));
       shell.runner.run("clip.cc", json{{"clip", id}, {"events", events}, {"mode", "replace"}, {"gesture", gesture}});
     }
+    if (!clip.bend.empty()) {
+      json events = json::array();
+      for (const auto& event : clip.bend) events.push_back(json::array({event.beat, event.value}));
+      shell.runner.run("clip.bend", json{{"clip", id}, {"events", events}, {"mode", "replace"}, {"gesture", gesture}});
+    }
+    // Writing grows a clip to fit; what the shortened original hid stays hidden.
+    const auto pastEnd = [&](double beat) { return beat > clip.length + 1e-9; };
+    const bool hidden = std::any_of(clip.notes.begin(), clip.notes.end(), [&](const Note& n) { return pastEnd(n.start + n.length); }) ||
+                        std::any_of(clip.cc.begin(), clip.cc.end(), [&](const CcEvent& e) { return pastEnd(e.beat); }) ||
+                        std::any_of(clip.bend.begin(), clip.bend.end(), [&](const BendEvent& e) { return pastEnd(e.beat); });
+    if (hidden) shell.runner.run("clip.set", json{{"clip", id}, {"length", clip.length}, {"gesture", gesture}});
   } else if (clip.gainDb != 0 || clip.fadeIn != 0 || clip.fadeOut != 0 || clip.offsetSec != 0) {
     shell.runner.run("clip.set", json{{"clip", id},
                                       {"gainDb", clip.gainDb},

@@ -1,4 +1,5 @@
 #include "core/commands/Schema.h"
+#include "core/model/Comments.h"
 #include "core/model/TempoMap.h"
 #include "engine/Engine.h"
 #include "engine/io/Transport.h"
@@ -15,12 +16,32 @@ void registerTransportCommands(CommandRegistry& registry, Engine& engine) {
     spec.details =
         "Opens the audio device on first use. Without one (or with MAXDAW_AUDIO=off) the transport still runs, "
         "on an internal clock, and nothing is audible; device.audio.status tells which. With the loop enabled "
-        "(loop.set) playback wraps at the loop end.";
-    spec.params = schema::object({schema::num("from", "Beat to start at (default: where the transport is)").min(0)});
-    spec.examples = {"maxdaw transport.play", "maxdaw transport.play --from 16"};
-    registry.add(std::move(spec), [&engine](CommandContext&, const json& params) {
+        "(loop.set) playback wraps at the loop end.\n"
+        "To audition a passage (a commented bar range, say): --bars 12-13 starts at bar 12; with --loop the loop "
+        "region becomes bars 12-13 and is switched on (a loop.set undo step), so it repeats until transport.stop. "
+        "--loop alone switches the existing loop region on.";
+    spec.params = schema::object({
+        schema::num("from", "Beat to start at (default: where the transport is)").min(0),
+        schema::any("bars", "Start at these project bars instead: \"12-13\" or \"12\" (with loop: loop them)"),
+        schema::boolean("loop", "Loop the bars given (or switch the existing loop region on)").def(false),
+    });
+    spec.examples = {"maxdaw transport.play", "maxdaw transport.play --from 16", "maxdaw transport.play --bars 12-13 --loop"};
+    registry.add(std::move(spec), [&engine](CommandContext& context, const json& params) {
       Transport& transport = transportOf(engine);
-      transport.playFrom(params.contains("from") ? std::optional<double>(params["from"].get<double>()) : std::nullopt);
+      std::optional<double> from;
+      if (params.contains("from")) from = params["from"].get<double>();
+      if (const auto bars = params.find("bars"); bars != params.end()) {
+        if (from)
+          throw CommandError(errc::invalid, "transport.play: give 'from' or 'bars', not both",
+                             "from is a beat; bars are project bars (\"12-13\").");
+        const auto [start, end] = comments::parseBars(context.project(), bars->is_string() ? bars->get<std::string>() : bars->dump());
+        from = start;
+        if (params.at("loop").get<bool>())
+          context.registry().run(context, "loop.set", json{{"start", start}, {"end", end}, {"enabled", true}});
+      } else if (params.at("loop").get<bool>()) {
+        context.registry().run(context, "loop.set", json{{"enabled", true}});
+      }
+      transport.playFrom(from);
       return transport.status();
     });
   }
@@ -49,7 +70,7 @@ void registerTransportCommands(CommandRegistry& registry, Engine& engine) {
     spec.name = "transport.seek";
     spec.summary = "Move the playhead to a beat or to the start of a bar";
     spec.params = schema::object({schema::num("beat", "Quarter-note beat from project start").min(0),
-                                  schema::integer("bar", "Bar number, 1-based").min(1)});
+                                  schema::integer("bar", "Bar number, 1-based").min(1).max(100000)});
     spec.examples = {"maxdaw transport.seek --beat 8", "maxdaw transport.seek --bar 5"};
     registry.add(std::move(spec), [&engine](CommandContext& context, const json& params) {
       if (params.contains("beat") == params.contains("bar"))

@@ -15,8 +15,11 @@ namespace maxdaw {
 
 namespace {
 
-constexpr double kTailSilenceDb = -90.0;
+// The automatic tail ends where the silence analysis starts (analysis::kQuietDb), so
+// a render's silence.trailingSec is about the 0.05 s kept, not seconds of near-silence.
+constexpr double kTailSilenceDb = analysis::kQuietDb;
 constexpr double kTailSilenceSeconds = 0.25;
+constexpr double kTailKeepSeconds = 0.05;  // of the silence that ended the tail, faded out
 
 struct StemCapture {
   std::vector<float> left, right;
@@ -25,9 +28,13 @@ struct StemCapture {
 // Collects the per-track outputs of each block.
 class Tap final : public TrackTap {
  public:
-  Tap(int trackCount, const std::set<int>& stemTracks) : levels(static_cast<std::size_t>(trackCount)) {
+  Tap(int trackCount, const std::set<int>& stemTracks, const std::set<int>& envelopeTracks, double sampleRate)
+      : levels(static_cast<std::size_t>(trackCount)) {
     for (const int index : stemTracks)
       if (index >= 0 && index < trackCount) stems[index];
+    for (auto& level : levels) level.windowSamples = std::max(1, static_cast<int>(std::lround(sampleRate * 0.01)));
+    for (const int index : envelopeTracks)
+      if (index >= 0 && index < trackCount) levels[static_cast<std::size_t>(index)].keepEnvelope = true;
   }
 
   void trackOutput(int trackIndex, const float* left, const float* right, int numSamples) override {
@@ -77,7 +84,7 @@ OfflineRenderOutput renderOffline(const OfflineRenderInput& input) {
   const int latency = graph.latencySamples();
   const std::int64_t rangeLength = std::max<std::int64_t>(0, input.end - input.start);
 
-  Tap tap(graph.trackCount(), input.stemTracks);
+  Tap tap(graph.trackCount(), input.stemTracks, input.envelopeTracks, sampleRate);
   std::vector<float> blockLeft(static_cast<std::size_t>(blockSize));
   std::vector<float> blockRight(static_cast<std::size_t>(blockSize));
   std::vector<float> mixLeft, mixRight;
@@ -158,6 +165,7 @@ OfflineRenderOutput renderOffline(const OfflineRenderInput& input) {
   std::int64_t tail = 0;  // samples of tail in the output (latency excluded)
   std::int64_t quiet = 0;
   std::int64_t rendered = 0;  // samples processed after `end`
+  bool reachedSilence = false;
   args.playing = false;
   args.jumped = false;
   args.releaseNotes = true;
@@ -178,14 +186,21 @@ OfflineRenderOutput renderOffline(const OfflineRenderInput& input) {
                         std::abs(blockRight[static_cast<std::size_t>(i)]) > silence;
       quiet = loud ? 0 : quiet + 1;
     }
-    if (rendered >= latency + silenceRun && quiet >= silenceRun) break;
+    if (rendered >= latency + silenceRun && quiet >= silenceRun) {
+      reachedSilence = true;
+      break;
+    }
   }
   tail = std::max<std::int64_t>(0, rendered - latency);
+  std::int64_t fade = 0;
   if (!input.tailSec) {
-    // Keep a short stretch of the silence that ended the tail, not all of it.
-    const std::int64_t keep = static_cast<std::int64_t>(0.05 * sampleRate);
+    // Keep a short stretch of the silence that ended the tail, not all of it, and fade
+    // it out so the cut never clicks.
+    const std::int64_t keep = static_cast<std::int64_t>(kTailKeepSeconds * sampleRate);
     tail = std::max<std::int64_t>(0, std::min(tail, tail - quiet + keep));
+    fade = std::min(keep, tail);
   }
+  for (auto& level : tap.levels) level.finish();
 
   progress(1.0, "rendered", true);
 
@@ -193,7 +208,10 @@ OfflineRenderOutput renderOffline(const OfflineRenderInput& input) {
   output.sampleRate = sampleRate;
   output.waitedSec = waited;
   output.tailSec = static_cast<double>(tail) / sampleRate;
+  output.tailTruncated = !input.tailSec && !reachedSilence && tailLimit > 0;
+  output.rangeSamples = rangeLength;
   output.trackLevels = std::move(tap.levels);
+  for (int i = 0; i < graph.trackCount(); ++i) output.trackLatencySamples.push_back(graph.trackLatency(i));
   const auto length = static_cast<int>(rangeLength + tail);
   const auto cut = [&](const std::vector<float>& left, const std::vector<float>& right, int skip) {
     juce::AudioBuffer<float> buffer(2, length);
@@ -203,6 +221,7 @@ OfflineRenderOutput renderOffline(const OfflineRenderInput& input) {
       buffer.copyFrom(0, 0, left.data() + skip, available);
       buffer.copyFrom(1, 0, right.data() + skip, available);
     }
+    if (fade > 0) buffer.applyGainRamp(length - static_cast<int>(fade), static_cast<int>(fade), 1.0f, 0.0f);
     return buffer;
   };
   output.mix = cut(mixLeft, mixRight, latency);

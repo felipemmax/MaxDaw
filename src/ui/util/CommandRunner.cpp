@@ -91,20 +91,31 @@ std::optional<json> CommandRunner::query(std::string_view name, json params) {
   return execute(name, std::move(params), true);
 }
 
+std::optional<json> CommandRunner::run(std::string_view name, json params, juce::String& failure) {
+  failure.clear();
+  return execute(name, std::move(params), false, &failure);
+}
+
 std::optional<json> CommandRunner::runBatch(json commands, const juce::String& what) {
+  juce::String failure;
+  return runBatch(std::move(commands), what, failure);
+}
+
+std::optional<json> CommandRunner::runBatch(json commands, const juce::String& what, juce::String& failure) {
+  failure.clear();
   if (!commands.is_array() || commands.empty()) return json::array();
   if (commands.size() == 1) {
-    auto result = run(commands[0].value("cmd", std::string()), commands[0].value("params", json::object()));
+    auto result = run(commands[0].value("cmd", std::string()), commands[0].value("params", json::object()), failure);
     if (!result) return std::nullopt;
     return json::array({*result});
   }
   const std::size_t count = commands.size();
-  auto result = execute("batch", json{{"commands", std::move(commands)}, {"atomic", true}}, true);
+  auto result = execute("batch", json{{"commands", std::move(commands)}, {"atomic", true}}, true, &failure);
   if (result) report(what + " (" + juce::String(static_cast<int>(count)) + " commands)");
   return result;
 }
 
-std::optional<json> CommandRunner::execute(std::string_view name, json params, bool quiet) {
+std::optional<json> CommandRunner::execute(std::string_view name, json params, bool quiet, juce::String* failureOut) {
   const juce::String description = quiet ? juce::String() : describeCommand(name, params);
   ++depth_;
   std::optional<json> result;
@@ -117,6 +128,7 @@ std::optional<json> CommandRunner::execute(std::string_view name, json params, b
     failure = juce::String("E_INTERNAL: ") + juce::String::fromUTF8(error.what());
   }
   --depth_;
+  if (failureOut != nullptr) *failureOut = failure;
   if (failure.isNotEmpty()) {
     // A batch is run "quiet" only to control its success text; its failure is news.
     if (!quiet || name == "batch") report(toJuce(std::string(name)) + " failed - " + failure, true);

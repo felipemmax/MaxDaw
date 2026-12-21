@@ -166,7 +166,7 @@ void registerTempoCommands(CommandRegistry& registry) {
             .required()
             .min(1)
             .max(limits::maxTimeSigDen),
-        schema::integer("bar", "First bar with this signature (1-based)").min(1).def(1),
+        schema::integer("bar", "First bar with this signature (1-based)").min(1).max(100000).def(1),
     });
     spec.mutates = true;
     spec.examples = {"maxdaw timesig.set --num 3 --den 4", "maxdaw timesig.set --num 6 --den 8 --bar 17"};
@@ -177,7 +177,7 @@ void registerTempoCommands(CommandRegistry& registry) {
     spec.name = "timesig.remove";
     spec.summary = "Remove the time-signature change at a bar";
     spec.params =
-        schema::object({schema::integer("bar", "Bar of the change to remove (not 1)").required().min(1)});
+        schema::object({schema::integer("bar", "Bar of the change to remove (not 1)").required().min(1).max(100000)});
     spec.mutates = true;
     spec.examples = {"maxdaw timesig.remove --bar 17"};
     registry.add(std::move(spec), timesigRemove);

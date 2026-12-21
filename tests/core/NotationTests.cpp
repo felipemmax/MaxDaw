@@ -2,6 +2,8 @@
 #include <cmath>
 #include <random>
 
+#include <chrono>
+
 #include <catch2/catch_approx.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
@@ -325,6 +327,17 @@ TEST_CASE("notation: errors say where, what and how to fix it", "[notation]") {
   CHECK_THAT(parseError("r~").what(), ContainsSubstring("rest cannot be held"));
   CHECK_THAT(parseError("((((((((((C4))))))))))").what(), ContainsSubstring("nested"));
   CHECK_THAT(parseError("((((C4*1000)*1000)*1000)*1000)*1000").what(), ContainsSubstring("more than"));
+  // Work that writes no note counts too: nested empty groups and repeated rests fail fast
+  // instead of keeping the host busy for minutes.
+  const auto started = std::chrono::steady_clock::now();
+  CHECK_THAT(parseError("(((()*1000)*1000)*1000)*10 C4").what(), ContainsSubstring("expand to more than"));
+  CHECK_THAT(parseError("((((()*1000)*1000)*1000)*1000)*1000 C4").what(), ContainsSubstring("expand to more than"));
+  CHECK_THAT(parseError("((r:t*1000)*1000)*1000 C4").what(), ContainsSubstring("expand to more than"));
+  CHECK(std::chrono::steady_clock::now() - started < std::chrono::seconds(5));
+  // The cursor never passes the parser's beat limit.
+  error = parseError("(r:1000000*10)*2 C4");
+  CHECK_THAT(error.what(), ContainsSubstring("would pass beat 10000000"));
+  CHECK(notation::parse("r:1000000*10").cursor == 1.0e7);
 
   // The window around the problem is cut out of long input.
   const std::string longText = std::string(200, ' ') + "C4 D4 E4 Q9 F4 G4 A4 B4 C5 D5 E5 F5 G5 A5 B5";

@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdlib>
@@ -269,6 +270,51 @@ TEST_CASE("clip.get and clip.show", "[commands][clip]") {
              ContainsSubstring("(no notes)"));
 }
 
+TEST_CASE("clip.get and clip.show read part of a clip by beats or project bars", "[commands][clip]") {
+  CoreFixture f;
+  const std::string t1 = addTrack(f);
+  // Starts in bar 2; one note per beat, C4 up to A5 (16 notes, bars 2-5).
+  const std::string c1 = writeClip(f, t1, "C4:q D4 E4 F4 | G4 A4 B4 C5 | D5 E5 F5 G5 | A5:h. B5:q", 4);
+
+  // Project bar 3 = clip beats 4-8: indices 4-7, notation from 'at'.
+  json part = f.run("clip.get", {{"clip", c1}, {"bars", "3"}});
+  CHECK(part["id"] == c1);
+  CHECK(part["at"] == 4.0);
+  CHECK(part["to"] == 8.0);
+  CHECK(part["indices"] == json::array({4, 5, 6, 7}));
+  CHECK(part["notes"] == "G4 A4 B4 C5");
+  CHECK(part["length"] == 16.0);
+  // ...which writes back where it came from.
+  const std::vector<Note> original = clipOf(f, c1).notes;
+  f.run("note.remove", {{"clip", c1}, {"indices", part["indices"]}});
+  f.run("clip.write", {{"clip", c1}, {"mode", "merge"}, {"at", part["at"]}, {"notes", part["notes"]}});
+  std::vector<Note> after = clipOf(f, c1).notes;
+  std::sort(after.begin(), after.end(), [](const Note& a, const Note& b) { return a.start < b.start; });
+  CHECK(after == original);
+
+  // A half note held into the range is listed as held; from/to are clip beats.
+  part = f.run("clip.get", {{"clip", c1}, {"from", 13}, {"to", 16}});
+  CHECK(part["indices"] == json::array({13}));
+  REQUIRE(part["held"].size() == 1);
+  CHECK(part["held"][0]["note"] == "A5");
+  // json keeps clip beats and adds the indices.
+  part = f.run("clip.get", {{"clip", c1}, {"format", "json"}, {"from", 2}, {"to", 6}});
+  CHECK(part["notes"] == json::array({{2.0, 1.0, 64, 100}, {3.0, 1.0, 65, 100}, {4.0, 1.0, 67, 100}, {5.0, 1.0, 69, 100}}));
+  CHECK(part["indices"] == json::array({2, 3, 4, 5}));
+  CHECK(part["from"] == 2.0);
+
+  const std::string shown = f.run("clip.show", {{"clip", c1}, {"format", "notation"}, {"bars", "3"}})["text"];
+  CHECK_THAT(shown, ContainsSubstring("write back with --at 4"));
+  CHECK_THAT(shown, ContainsSubstring("note indices [4,5,6,7]"));
+  CHECK_THAT(shown, ContainsSubstring("\nG4 A4 B4 C5\n"));
+  CHECK_THAT(f.run("clip.show", {{"clip", c1}, {"bars", "3"}})["text"].get<std::string>(), ContainsSubstring("|3"));
+
+  const auto code = [&](const json& params) { return expectError([&] { f.run("clip.get", params); }).code; };
+  CHECK(code({{"clip", c1}, {"bars", "9"}}) == errc::invalid);  // outside the clip
+  CHECK(code({{"clip", c1}, {"bars", "3"}, {"from", 1}}) == errc::invalid);
+  CHECK(code({{"clip", c1}, {"from", 6}, {"to", 6}}) == errc::invalid);
+}
+
 TEST_CASE("clip.set", "[commands][clip]") {
   CoreFixture f;
   const std::string t1 = addTrack(f);
@@ -294,6 +340,36 @@ TEST_CASE("clip.set", "[commands][clip]") {
   CHECK(expectError([&] { f.run("clip.set", {{"clip", c1}, {"track", "t9"}}); }).code == errc::notFound);
   CHECK(expectError([&] { f.run("clip.set", {{"clip", c1}, {"start", -1}}); }).code == errc::invalid);
   CHECK(expectError([&] { f.run("clip.set", {{"clip", c1}, {"length", 0}}); }).code == errc::invalid);
+}
+
+TEST_CASE("notes a shortened clip hides stay hidden through other edits", "[commands][clip]") {
+  CoreFixture f;
+  const std::string t1 = addTrack(f);
+  const std::string c1 = writeClip(f, t1, "C4:w | E4:w", 32);
+  REQUIRE(clipOf(f, c1).length == 8.0);
+  f.run("clip.set", {{"clip", c1}, {"length", 4}});
+
+  // Edits inside the clip leave it 4 beats long, so E4 (beats 4-8) stays unplayed.
+  CHECK_FALSE(f.run("note.add", {{"clip", c1}, {"notes", json::array({json::array({1, 1, 67})})}}).contains("length"));
+  CHECK(clipOf(f, c1).length == 4.0);
+  f.run("clip.cc", {{"clip", c1}, {"events", json::array({json::array({0, 64, 127})})}});
+  CHECK(clipOf(f, c1).length == 4.0);
+  f.run("clip.bend", {{"clip", c1}, {"events", json::array({json::array({1, 2000})})}});
+  CHECK(clipOf(f, c1).length == 4.0);
+  CHECK(f.run("clip.write", {{"clip", c1}, {"mode", "merge"}, {"notes", "@2 G4:q"}})["length"] == 4.0);
+  CHECK(f.run("clip.write", {{"clip", c1}, {"mode", "replace"}, {"notes", "D4:h"}})["length"] == 4.0);
+  CHECK(clipOf(f, c1).notes.size() == 1);
+
+  // append goes after the last note that plays, not after a hidden one.
+  CHECK(f.run("clip.write", {{"clip", c1}, {"mode", "merge"}, {"notes", "@4 E4:w"}})["length"] == 8.0);
+  f.run("clip.set", {{"clip", c1}, {"length", 4}});
+  CHECK(f.run("clip.write", {{"clip", c1}, {"mode", "append"}, {"notes", "A4:q"}})["at"] == 4.0);
+
+  // What is written past the end still makes the clip longer.
+  const std::string c2 = writeClip(f, t1, "C4:w");
+  CHECK(f.run("note.add", {{"clip", c2}, {"notes", json::array({json::array({3, 2, 60})})}})["length"] == 8.0);
+  CHECK(f.run("clip.cc", {{"clip", c2}, {"events", json::array({json::array({9, 1, 10})})}}).is_object());
+  CHECK(clipOf(f, c2).length == 12.0);
 }
 
 TEST_CASE("clip.duplicate", "[commands][clip]") {

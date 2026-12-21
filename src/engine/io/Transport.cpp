@@ -268,9 +268,7 @@ json Transport::stopAndCommit() {
     std::vector<std::string> tracks = std::move(recordTracks_);
     recordTracks_.clear();
     if (graph != nullptr) {
-      const Timebase& timebase = graph->timebase();
-      const std::int64_t stopSample = timebase.beatToSample(player_.positionBeats());
-      if (const auto clip = buildRecordedClip(events, timebase, stopSample)) {
+      if (const auto clip = buildRecordedClip(events, graph->timebase(), player_.positionBeats())) {
         session_.transact("transport.record", [&](Project& project) {
           for (const auto& trackId : tracks) {
             Track* track = project.findTrack(trackId);

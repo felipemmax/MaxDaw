@@ -22,10 +22,12 @@ scripts/test.ps1 -Filter '^core\.'      # a subset (CTest regex)
 scripts/gen-docs.ps1                    # regenerate docs/COMMANDS.md
 ```
 
-The scripts find the Visual Studio toolchain themselves; nothing needs to be on `PATH`.
+The scripts find the Visual Studio toolchain themselves; nothing needs to be on `PATH`. Every
+script takes `-BuildDir <dir>` to work in a build directory of your own.
 
-Read [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) before you change a public interface,
-and [`AGENTS.md`](AGENTS.md) for the project's rules (it is written for coding agents but
+Read [`docs/DEVELOPING.md`](docs/DEVELOPING.md) for how to add a command, a built-in device, a
+UI component and tests, [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) before you change a
+public interface, and [`AGENTS.md`](AGENTS.md) for the project's rules (written for agents, it
 applies to everyone).
 
 ## Making a change
@@ -35,7 +37,8 @@ applies to everyone).
 3. Follow the existing style: `.clang-format` and `.editorconfig`, LF line endings
    (PowerShell scripts are CRLF). Our code compiles with **zero warnings at `/W4`**.
 4. Every capability is a **command**. Adding one is a single new file; see
-   "Adding a command" in [`AGENTS.md`](AGENTS.md). No feature may exist only in the GUI.
+   "Adding a command" in [`docs/DEVELOPING.md`](docs/DEVELOPING.md). No feature may exist only
+   in the GUI.
 5. Add or update tests (`tests/core`, `tests/engine`, `tests/e2e`). Tests must not need
    third-party plugins or an audio device.
 6. Changed a command? Run `scripts/gen-docs.ps1` and commit `docs/COMMANDS.md`; a test
@@ -57,7 +60,8 @@ build/bin/maxdaw --instance dev project.new --name Test
 build/bin/maxdaw --instance dev host stop --discard
 ```
 
-Always stop the hosts you started.
+Always stop the hosts you started. `docs/DEVELOPING.md` also covers checking UI changes with
+`ui.screenshot` and testing real plugins with `selftest.plugins`.
 
 ## Releasing (maintainers)
 

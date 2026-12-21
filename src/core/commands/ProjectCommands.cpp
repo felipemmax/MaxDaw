@@ -54,9 +54,14 @@ std::string directoryText(const Session& session) {
 
 std::string quote(const std::string& s) { return "\"" + s + "\""; }
 
-std::string slotText(const PluginSlot& slot) {
+// "p17 vst3:Hype program \"Lead Soft - Lonely Lead\"": the library preset the slot was
+// set up with, and the factory program the live plugin is on when it has several.
+std::string slotText(const PluginSlot& slot, const PluginService* plugins) {
   std::string out = slot.id + " " + slot.plugin;
   if (!slot.preset.empty()) out += " " + quote(slot.preset);
+  if (plugins != nullptr)
+    if (const std::string program = plugins->programName(slot.id); !program.empty() && program != slot.preset)
+      out += " program " + quote(program);
   if (slot.bypass) out += " (bypassed)";
   return out;
 }
@@ -71,7 +76,7 @@ std::string barRange(const Project& project, double start, double length) {
 
 // The outline an LLM reads to orient itself: one line per track, one indented line
 // per clip, ids first, defaults omitted. Kept free of JSON punctuation on purpose.
-std::string buildOverview(const Session& session) {
+std::string buildOverview(const Session& session, const PluginService* plugins) {
   const Project& project = session.project();
   const double length = project.lengthBeats();
   std::string out;
@@ -113,7 +118,7 @@ std::string buildOverview(const Session& session) {
   }
   if (project.master.volumeDb != 0 || !project.master.fx.empty()) {
     out += "master vol " + formatNumber(project.master.volumeDb, 2);
-    for (const auto& slot : project.master.fx) out += " | fx " + slotText(slot);
+    for (const auto& slot : project.master.fx) out += " | fx " + slotText(slot, plugins);
     out += "\n";
   }
 
@@ -169,7 +174,7 @@ std::string buildOverview(const Session& session) {
 
   for (const auto& track : project.tracks) {
     out += track.id + " " + quote(track.name);
-    out += track.instrument ? " [" + slotText(*track.instrument) + "]" : std::string(" [no instrument]");
+    out += track.instrument ? " [" + slotText(*track.instrument, plugins) + "]" : std::string(" [no instrument]");
     out += " vol " + formatNumber(track.volumeDb, 2) + " pan " + formatNumber(track.pan, 2);
     if (track.mute) out += " MUTE";
     if (track.solo) out += " SOLO";
@@ -177,7 +182,7 @@ std::string buildOverview(const Session& session) {
     out += " -> " + track.output;
     for (const auto& send : track.sends)
       out += " | send " + send.id + " -> " + send.to + " " + formatNumber(send.gainDb, 2) + " dB" + (send.pre ? " pre" : "");
-    for (const auto& slot : track.fx) out += " | fx " + slotText(slot);
+    for (const auto& slot : track.fx) out += " | fx " + slotText(slot, plugins);
     for (const auto& lane : track.automation)
       out += " | auto " + lane.id + " " + lane.target + " (" + std::to_string(lane.points.size()) + " pts)";
     out += "\n";
@@ -232,12 +237,9 @@ json projectNew(CommandContext& context, const json& params) {
                          "Open it with project.open, choose another dir, or pass overwrite=true (--overwrite).");
   }
 
-  session.newProject(std::move(project));
+  session.newProject(std::move(project), directory);
   json result = {{"name", session.project().name}};
-  if (!directory.empty()) {
-    session.save(directory);
-    result["dir"] = directoryText(session);
-  }
+  if (!directory.empty()) result["dir"] = directoryText(session);
   return result;
 }
 
@@ -284,7 +286,8 @@ json projectInfo(CommandContext& context, const json&) {
 }
 
 json projectOverview(CommandContext& context, const json&) {
-  return json{{"text", buildOverview(context.session())}};
+  const PluginService* plugins = context.engine() != nullptr ? context.engine()->plugins() : nullptr;
+  return json{{"text", buildOverview(context.session(), plugins)}};
 }
 
 json projectReload(CommandContext& context, const json&) {

@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <filesystem>
+#include <functional>
 
 #include <juce_core/juce_core.h>
 
@@ -99,9 +100,16 @@ json pluginSetParam(PluginHost& host, const json& params) {
     }
   }
   const int index = pluginparams::find(processor, ref);
-  json result = hasValue ? pluginparams::setValue(processor, index, params.at("value").get<double>())
-                         : pluginparams::setText(processor, index, params.at("valueText").get<std::string>());
-  host.flushParameters(slot);
+  // A VST3 plugin shows the new value's text only once it has processed the change.
+  const std::function<void()> flush = [&host, &slot] { host.flushParameters(slot); };
+  json result;
+  if (hasValue) {
+    pluginparams::setValue(processor, index, params.at("value").get<double>());
+    flush();
+    result = pluginparams::describe(processor, index);
+  } else {
+    result = pluginparams::setText(processor, index, params.at("valueText").get<std::string>(), flush);
+  }
   result["slot"] = slot;
   return result;
 }
@@ -140,6 +148,12 @@ json pluginSetProgram(PluginHost& host, const json& params) {
   if (index < 0 || index >= count)
     throw CommandError(errc::notFound, "Slot " + slot + " has no program " + program.dump(),
                        "It has " + std::to_string(count) + " factory programs; list them with plugin.presets.");
+  // Selecting the current program again loads it again (its factory settings come
+  // back); most plugins ignore a change to the value they already have.
+  if (index == processor.getCurrentProgram() && count > 1) {
+    processor.setCurrentProgram(index == 0 ? 1 : 0);
+    host.flushParameters(slot);
+  }
   processor.setCurrentProgram(index);
   host.flushParameters(slot);  // the program's parameter values now read back
   return json{{"slot", slot}, {"program", index}, {"name", processor.getProgramName(index).toStdString()}};
@@ -211,8 +225,11 @@ void registerPluginCommands(CommandRegistry& registry, Engine& engine) {
     spec.name = "plugin.slots";
     spec.summary = "Every plugin slot of the project: owner, plugin, loaded or why not";
     spec.details =
-        "latencySamples: what the graph compensates for the slot. settlingSec (only while > 0): seconds until a "
-        "freshly loaded sample player has settled; an offline render started now pre-rolls that long first.";
+        "Rows: {slot, plugin, owner, role, bypass?, preset?, program?, loaded, error?, loadMs?, latencySamples?, "
+        "settlingSec?, editor?}. preset: the instrument-library sound the slot was set up with; program: the "
+        "factory program the plugin is on now (plugins with more than one). latencySamples: what the graph "
+        "compensates for the slot. settlingSec (only while > 0): seconds until a freshly loaded sample player "
+        "has settled; an offline render started now pre-rolls that long first.";
     spec.params = schema::none();
     spec.examples = {"maxdaw plugin.slots"};
     registry.add(std::move(spec), [&host](CommandContext& context, const json&) {
@@ -224,9 +241,11 @@ void registerPluginCommands(CommandRegistry& registry, Engine& engine) {
     spec.name = "plugin.params";
     spec.summary = "List a plugin's parameters (value 0..1 and display text); filter with query";
     spec.details =
-        "Large plugins expose thousands of parameters: use query and limit/offset. 'properties' lists the text "
-        "settings of built-in devices (the sampler's file and folder). latencySamples is the plugin's current "
-        "latency, the one playback and render compensate for.";
+        "Large plugins expose thousands of parameters: use query and limit/offset. 'text' is what the plugin "
+        "itself displays for the value (MaxDaw only adds the unit label): a plugin may word it oddly, e.g. an "
+        "on/off switch whose text reads inverted, so check the effect by ear or with analyze when in doubt. "
+        "'properties' lists the text settings of built-in devices (the sampler's file and folder). "
+        "latencySamples is the plugin's current latency, the one playback and render compensate for.";
     spec.params = schema::object({
         slotParam(),
         schema::str("query", "Words that must appear in the parameter name or id"),
@@ -242,8 +261,13 @@ void registerPluginCommands(CommandRegistry& registry, Engine& engine) {
     spec.summary = "Set a plugin parameter by index or name, as 0..1 value or display text";
     spec.details =
         "param is an index, a parameter id or a (partial, case-insensitive) name. Pass value (normalised 0..1) or "
-        "valueText in the plugin's own units (\"-6 dB\", \"Saw\", \"440\"). Parameter changes live in the plugin's state, "
-        "which is saved with the project; they are not undo steps.";
+        "valueText in the plugin's own units (\"-6 dB\", \"50 ms\", \"Saw\", \"440\"; ms/s and Hz/kHz convert, a "
+        "bare number is in the units the plugin shows). valueText is checked: the value set is the one whose "
+        "display text reads back as the request (searching the plugin's texts when its own parser gets it "
+        "wrong); a text outside the parameter's range or in other units fails with E_INVALID and changes "
+        "nothing. The result is read back after the plugin processed the change; 'requested' appears when the "
+        "nearest value the parameter can take shows something else. Parameter changes live in the plugin's "
+        "state, which is saved with the project; they are not undo steps.";
     spec.params = schema::object({
         slotParam(),
         schema::any("param", "Parameter index, id or name").required(),
@@ -266,11 +290,26 @@ void registerPluginCommands(CommandRegistry& registry, Engine& engine) {
     CommandSpec spec;
     spec.name = "plugin.presets";
     spec.summary = "Factory programs of the plugin in a slot, and the current one";
-    spec.details = "Sample players usually expose none: their sounds are chosen with instrument.list / track.setInstrument.";
-    spec.params = schema::object({slotParam()});
-    spec.examples = {"maxdaw plugin.presets --slot p1"};
+    spec.details =
+        "Result: {current, currentName?, total, matched?, programs: [{index, name}], more?, categories?, slot}. "
+        "query keeps the programs whose name has every word; limit/offset page through them (synths can have "
+        "thousands). Without a query, a long list of \"Category - Name\" programs also gets categories "
+        "{category: count}: query one of them next. Sample players usually expose none (total 0): their sound "
+        "is chosen in their own editor (plugin.showEditor / plugin.screenshot) and kept with instrument.save; "
+        "see instrument.list.";
+    spec.params = schema::object({
+        slotParam(),
+        schema::str("query", "Words that must all appear in the program name, e.g. \"lead soft\""),
+        schema::integer("limit", "Maximum number of programs returned").min(1).max(5000).def(50),
+        schema::integer("offset", "Skip this many matches").min(0).def(0),
+    });
+    spec.examples = {"maxdaw plugin.presets --slot p1", "maxdaw plugin.presets --slot p1 --query lead --limit 20"};
     registry.add(std::move(spec), [&host](CommandContext&, const json& params) {
-      json result = pluginparams::programs(host.requireProcessor(slotOf(params)));
+      json result = pluginparams::programs(host.requireProcessor(slotOf(params)), params.value("query", std::string()),
+                                           params.at("offset").get<int>(), params.at("limit").get<int>());
+      if (result["total"] == 0)
+        result["hint"] =
+            "No factory programs: choose the sound in the plugin's editor (plugin.showEditor), then instrument.save it.";
       result["slot"] = slotOf(params);
       return result;
     });
@@ -279,6 +318,9 @@ void registerPluginCommands(CommandRegistry& registry, Engine& engine) {
     CommandSpec spec;
     spec.name = "plugin.setProgram";
     spec.summary = "Switch the plugin in a slot to a factory program (index or name)";
+    spec.details =
+        "A name picks the exact name (ignoring case), else the first program containing it. Selecting the "
+        "current program again reloads it: edits made since are lost.";
     spec.params = schema::object({slotParam(), schema::any("program", "Program index or (part of) its name").required()});
     spec.examples = {"maxdaw plugin.setProgram --slot p1 --program \"Warm Pad\""};
     registry.add(std::move(spec), [&host](CommandContext&, const json& params) { return pluginSetProgram(host, params); });

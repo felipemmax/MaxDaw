@@ -35,17 +35,27 @@ One host = one open project. The host writes a discovery file
 (`<instance>` defaults to `default`; override with `--instance` / `MAXDAW_INSTANCE`).
 `startedAt` is the creation time of process `pid`, so a pid the OS has since given to
 another program is recognised as stale. The file is deleted on clean exit; clients treat
-a dead process as "not running", and a file nothing answers for is removed by the client
-that finds out (only if it still names that pid and token) so the next start is not blocked.
-One host per instance is enforced by a named inter-process lock; a host that loses the
-race exits with code 3 and its client waits for the winner's file.
+a dead process as "not running", and a file nothing answers for (the port is refused, the
+token is refused, or the process is gone) is removed by the client that finds out (only if
+it still names that pid and token) so the next start is not blocked. A live host that takes
+the connection but does not answer in time keeps its file: the client fails with
+`E_CONNECTION` "running but not responding" and starts no second host.
+One host per instance is enforced by a named inter-process lock (`instanceLockName`); a
+host that loses the race exits with code 3 and its client waits for the winner's file.
+The winner writes `<data>/instances/<instance>.starting` = `{ "pid", "startedAt" }` right
+after taking the lock and removes it once its discovery file is out (or it fails): while
+that marker names a live process, a client whose host lost the race waits for it as long as
+for its own (`startTimeoutMs`, 30 s), so loading a big project does not fail the race;
+without it the client retries for 5 s only.
 
 `<data>` is the per-user data root `<home>/.maxdaw` (`%USERPROFILE%\.maxdaw` on Windows):
 `instances/`, `plugin-cache.json`, `instruments/`. It is deliberately not under
 `%APPDATA%`, which Windows redirects per packaged (MSIX) app, so an agent running inside
 such an app and a host started from a normal shell would never find each other.
 `MAXDAW_DATA_DIR` replaces the data root (tests use it to stay away from the user's hosts
-and data); a host and its clients must use the same one.
+and data); a host and its clients must use the same one. A relative value is relative to
+the current directory, and is made absolute in the environment before a client starts a
+host (`exportAbsoluteDataDirectory`), since the host runs in another directory.
 
 The CLI starts the host detached with the data root as its working directory: the host
 outlives the client and must not sit in (and on Windows lock) the caller's directory.
@@ -64,7 +74,15 @@ A special method `batch` takes `{"commands":[{"cmd","params"}...], "atomic":true
 runs them as one undo step, returning an array of results; with `atomic` any failure
 rolls back all of them. (`batch` is registered as an ordinary command, so every
 front-end gets it; with `atomic:false` a failed entry is `{"error":{...}}` in the array.)
-A request without `id` is a notification: executed, no response.
+A request without `id` is a notification: executed, no response. An `id` must be a string,
+a number or null; any other is never echoed (`Invalid Request`, id null).
+
+**Limits.** Any local process can connect; the token is the only gate. Before `auth` a
+connection may send one line of at most 64 KiB and must authenticate within 10 s, or it is
+closed. At most 128 connections are served at once (more are closed on accept). A request
+nested more than 64 levels deep is refused before it is parsed (`Invalid Request`, id null;
+the connection is closed when it is not authenticated). After `auth` a line may be up to
+512 MiB. A connection whose thread runs out of memory is dropped alone; the host goes on.
 
 **Progress.** While a long command runs (`render`, `analyze`, `plugin.scan`,
 `selftest.plugins`), the host may send notifications about it on the same connection,
@@ -84,34 +102,41 @@ MCP server turns them into `notifications/progress` when the `tools/call` carrie
 ## 3. Source layout
 
 ```
-CMakeLists.txt            top-level; fetches JUCE + nlohmann_json + Catch2 into .deps/
+CMakeLists.txt            top-level; fetches JUCE + nlohmann_json + Catch2 (+ FST for VST2) into .deps/
 cmake/                    MaxDawDependencies.cmake (pinned versions), MaxDawTargets.cmake (helpers)
-scripts/build.ps1         configure+build with VS2022 toolchain (see AGENTS.md)
+scripts/build.ps1         configure+build with VS2022 toolchain (see docs/DEVELOPING.md)
 scripts/test.ps1          run the tests through CTest
 scripts/gen-docs.ps1      regenerate docs/COMMANDS.md from the built host
+scripts/package.ps1, release-notes.ps1   release zip and notes (see CONTRIBUTING.md)
 src/core/                 lib maxdaw_core   (juce_core, juce_audio_basics, juce_events, nlohmann_json)
   util/                   text, file and app-data-path helpers
   model/                  Project structs, JSON (de)serialisation, validation
   notation/               compact note notation parser/printer
-  session/                Session: project + undo + change broadcast + load/save
+  music/                  music theory and the clip/note operations shared by commands
+  session/                Session: project + undo + change broadcast + load/save + comment feed
   commands/               CommandRegistry + all model-only commands (<Family>Commands.cpp)
     services/             one header per engine-facing interface (PluginService.h, ...)
   midi/                   Standard MIDI File import/export
   rpc/                    protocol, RpcServer, RpcClient, instance discovery
 src/engine/               lib maxdaw_engine (juce_audio_processors, _devices, _formats, _utils, _dsp)
   Engine.h, EngineModules.h   the frame: owns one object per module, built by its factory
-  plugins/                PluginHost: scan, cache, instantiate, state, params, editors  (PluginModule.cpp)
+  plugins/                PluginHost: scan, cache, instantiate, state, params, editors,
+                          instrument library, self-test  (PluginModule.cpp)
   graph/                  PlaybackGraph: immutable compiled snapshot of the project
   devices/                built-in instruments and effects (no third-party needed)
-  io/                     AudioDeviceIO, MidiInputHub, Recorder  (DeviceModule.cpp, TransportModule.cpp)
+  io/                     DeviceHub, Transport, Recorder  (DeviceModule.cpp, TransportModule.cpp)
   render/                 offline renderer + analysis (levels, LUFS, spectrogram)  (RenderModule.cpp)
   commands/               engine commands (<Family>Commands.cpp: plugin.*, transport.*, render, device.*, ...)
 src/ui/                   lib maxdaw_ui     (juce_gui_basics, juce_gui_extra)
+  arrange/, pianoroll/, mixer/, transport/, comments/, dialogs/   the window's parts
+  util/                   Shell, CommandRunner, EngineMonitor, UiState, look and feel
+  commands/               ui.* commands (registerUiCommands, called by the host)
 src/host/                 exe maxdaw-host
-src/cli/                  exe maxdaw (CLI + MCP)
+src/cli/                  exe maxdaw (CLI; mcp/ is the MCP server)
 tests/                    Catch2 tests: tests/core, tests/engine, tests/e2e
-docs/                     ARCHITECTURE.md, COMMANDS.md (generated), guides
-AGENTS.md                 how to build, test and extend MaxDaw (start here)
+docs/                     ARCHITECTURE.md (this contract), COMMANDS.md (generated), AGENT-GUIDE.md,
+                          COLLABORATION.md, MCP.md, DEVELOPING.md
+AGENTS.md                 the entry point for every agent (CLAUDE.md, GEMINI.md, ... point to it)
 ```
 
 Each module directory has its own `CMakeLists.txt` that globs its sources with
@@ -148,7 +173,8 @@ itself only uses the base modules' headers.
 
 * **Main (message) thread**: owns the `Session`. Every command runs here unless its
   spec says `thread = Worker`. The RPC server reads on its own threads and marshals.
-* **Worker commands** (`render`, `plugin.scan`, `analyze`, `selftest.plugins`, `comment.wait`): over RPC
+* **Worker commands** (`render`, `analyze`, `plugin.scan`, `plugin.screenshot`, `selftest.plugins`,
+  `comment.wait`): over RPC
   they run on the connection's thread so the UI stays live, and may report progress
   (`CommandContext::progress`, section 2) from any thread. Rules, enforced where possible:
   * they read the model only through `Session::snapshotOnMainThread()` (a consistent copy);
@@ -170,7 +196,8 @@ using json = nlohmann::json;
 
 struct CommandError : std::runtime_error {      // thrown by handlers
   std::string code;   // "E_NOT_FOUND", "E_INVALID", "E_STATE", "E_IO", "E_PLUGIN", "E_UNSUPPORTED",
-                      // plus "E_INTERNAL" (bug), and client-side "E_USAGE", "E_CONNECTION", "E_UNAUTHORIZED"
+                      // plus "E_INTERNAL" (bug), and client-side "E_USAGE", "E_CONNECTION", "E_UNAUTHORIZED",
+                      // "E_TIMEOUT" (the client stopped waiting; the host may still finish)
   std::string hint;   // one actionable sentence, may be empty
 };
 
@@ -217,6 +244,14 @@ Schema rules every command follows (`core/commands/Schema.h`):
   `autostart`, `noAutostart`, `as`, `progress` (the CLI consumes those flags anywhere on the line) and
   `gesture` (next point). `schema::kReservedParamNames` is the list. (This is why the
   comment commands take their text as `message`.)
+* **Aliases**: an object schema may carry `"aliases": {"alias": "param"}` (`schema::addAlias`).
+  `schema::validate` renames an alias to its param before checking (both names with
+  different values is `E_INVALID`), the CLI's flag parser resolves it, and help and
+  docs/COMMANDS.md list it next to the param. `CommandRegistry::add` gives each command
+  the alias of its group's object kind (track, clip, comment, marker, send; `slot` for
+  plugin.* and fx.*): a required `id` answers to the kind (`track.set --track t1`), and a
+  required kind param answers to `id` (`clip.get --id c3`). A name that is both a param
+  and an alias is a `std::logic_error` at registration.
 * **`gesture`**: every command accepts the extra string param `gesture`. Consecutive
   outermost calls with the same key share ONE undo step: a fader, clip or note drag that
   issues `track.set` per mouse move passes one fresh key for the whole drag and is undone
@@ -364,20 +399,22 @@ Whitespace-separated tokens, read left to right with a cursor that starts at 0:
 
 | Token | Meaning |
 |---|---|
-| `C4` `F#3` `Bb2` `60` | note (name or MIDI number; C4 = 60) at the cursor, then advance by its duration |
-| `:q` suffix | duration: `w h q e s t` = 4, 2, 1, 0.5, 0.25, 0.125 beats; `.` dotted; `3` suffix triplet (`e3`); or a number of beats (`:1.5`). Sticky: omitted = previous. |
-| `!96` / `!mf` suffix | velocity 1-127 or `ppp pp p mp mf f ff fff`. Sticky. |
-| `[C4 E4 G4]:h` | chord: all notes at the cursor, advance once |
+| `C4` `F#3` `Bb2` `60` | note (name, case-insensitive, or MIDI number; C4 = 60, range C-1..G9) at the cursor, then advance by its duration |
+| `:q` suffix | duration: `w h q e s t` = 4, 2, 1, 0.5, 0.25, 0.125 beats; each `.` adds half; `3` suffix triplet (`e3`); `+` ties (`h+e`); or a number of beats (`:1.5`, `:2/3`). The `:` may be dropped before a letter (`C4q`). Sticky: omitted = previous (starts at `q`). |
+| `!96` / `!mf` suffix | velocity 1-127 or `ppp pp p mp mf f ff fff`. Sticky (starts at 100). |
+| `[C4 E4 G4]:h` | chord: all notes at the cursor, advance once; a member may carry its own velocity (`E4!60`) |
 | `r:q` | rest |
-| `@8` | move cursor to beat 8 (relative to clip start); `@+2` / `@-1` relative |
-| `|` | advance cursor to the next bar line (no-op if already on one) |
-| `kick snare hh ohh crash ride tomh tomm toml clap rim` | GM drum names |
-| `~` after a note | do not advance (lets you layer voices) |
+| `@8` | move cursor to beat 8 (relative to clip start); `@+2` / `@-1` relative; `@b3` (`@b3+1.5`) the clip's bar 3 |
+| `|` | advance cursor to the next bar line (no-op if already on one, one empty bar after another `|`); warns when the bar overflowed |
+| `kick snare hh ohh phh crash ride tomh tomm toml tomf clap rim` | GM drum names (`music.drums` lists all) |
+| `~` after a note or chord | do not advance (lets you layer voices) |
+| `*N` after a note, chord or rest; `( ... )*N` | repeat it, or the group, N times |
 
 Example: `C4:q!mf E4 G4 [C4 E4 G4]:h | r:q kick:e hh hh snare`
 
-The printer emits the same language, so `clip.show` output can be edited and fed back
-to `clip.write`.
+The full grammar (EBNF and rules) is `maxdaw help clip.write`, generated from
+`core/notation`. The printer emits the same language, so the notation from `clip.get` (or
+`clip.show --format notation`) can be edited and fed back to `clip.write`.
 
 ## 8. Engine
 
@@ -454,9 +491,35 @@ to `clip.write`.
   not opened the device yet (`DeviceHub` opens it on the first `transport.play`/`record`,
   `midi.send`, `device.audio.set` or visible window), so there the offline policy is what
   lets them load.
-* Built-in devices (`builtin:synth`, `builtin:drums`, `builtin:gain`, `builtin:eq`,
-  `builtin:compressor`, `builtin:reverb`, `builtin:delay`) exist so sketches and tests
-  need no third-party plugin and are deterministic.
+* **Render reports**: the automatic tail ends once the mix stays below -60 dBFS
+  (`analysis::kQuietDb`, the level the silence analysis uses too) for 0.25 s; 50 ms of
+  that is kept and faded out. At `maxTailSec` (30 s) it is cut and `tailTruncated` is set,
+  with a warning naming the tracks still sounding (`perTrack.<id>.soundingAtEnd`). Per
+  track the render keeps a 10 ms peak envelope, so it can report `activeSec` /
+  `activeRmsDb` (the level while the track plays, not averaged over its silence),
+  `tailSec`, `notes` and `silentNotes`, and warn when an instrument that should sound
+  (loaded, not bypassed, muted or soloed away) stays silent through its notes, or when
+  notes played alone make no sound (pitches and first bar: outside the loaded patch).
+* **Parameter text** (`pluginparams::setText`): the plugin's own text parser is trusted only
+  when the text it then shows reads back as the request (JUCE's VST3 fallback parses
+  "-10 dB" as the normalised value -10). Otherwise the parameter's display texts are
+  sampled and bisected, comparing numbers in the same unit family (ms/s, Hz/kHz). Some
+  VST3 controllers ignore the value passed to `getText` and show the last processed
+  value; for those the search sets each candidate and flushes (a 0-sample process under
+  the callback lock) before reading. A text outside the range or in other units is
+  `E_INVALID` and changes nothing.
+* **Program after state** (`PluginHost::kReloadProgramAfterState`): Hype restores its
+  parameters from state but loads the patch's sound only when the program changes, so it
+  is silent after a project opens. For such plugins the host switches to another program
+  and back, then re-applies the state, after creating the instance (on the next message
+  loop turn) and after `plugin.loadState`/undo; `plugin.setProgram` to the current program
+  also switches away first. `PluginService::programName` gives the program shown in
+  `plugin.slots`, `project.overview` and `comment.get`.
+* Built-in devices (instruments `builtin:synth`, `builtin:drums`, `builtin:sampler`;
+  effects `builtin:gain`, `builtin:eq`, `builtin:compressor`, `builtin:limiter`,
+  `builtin:reverb`, `builtin:delay`, `builtin:chorus`) exist so sketches and tests need no
+  third-party plugin and are deterministic. They are listed once, in the catalogue in
+  `engine/devices/Devices.cpp`.
 * **Instrument presets**: sample players such as Kontakt cannot be told "load this
   library" through the plugin API; the loaded instrument lives in the plugin state.
   MaxDaw therefore keeps an instrument library at `<data>/instruments/` —
@@ -477,8 +540,9 @@ to `clip.write`.
 
 ```
 maxdaw <command> [--key value ...] [--json '{...}']    run one command
+maxdaw <group> <verb> [--key value ...]                the same: "project open" is project.open
 maxdaw batch [--file cmds.jsonl] [--no-atomic]         many commands, one undo step (stdin by default)
-maxdaw help [prefix|command]                           terse listing / full help with schema + examples
+maxdaw help [prefix|command] [--text]                  terse listing / full help with schema + examples
 maxdaw mcp                                             stdio MCP server
 maxdaw host start [--gui] [--project dir]              start the host; on a running host --gui opens its window
 maxdaw host stop [--save|--discard]                    a modified project needs one of the two
@@ -490,9 +554,19 @@ Flags are derived from the JSON schema (`--volumeDb -6`, booleans as `--mute` /
 the CLI's working directory. stdout is the JSON result only (compact; `--pretty` to
 indent; `--text` for commands that have a human rendering). Errors go to stderr as
 `{"error":{"code","message","hint"}}` with exit code 1 (2 = usage, 3 = host unreachable).
+`--timeout <sec>` (0.001 to 86400) makes the CLI stop waiting: `E_TIMEOUT`, exit 1; the
+command may still complete in the host. `host start --gui` waits up to 60 s for the window.
+`--help` (or `-h`) where a flag is expected shows the command's help (`maxdaw track.add
+--help` is `maxdaw help track.add`; `--name --help` is just a value). `host`, `batch` and
+`mcp` answer `--help` themselves, without a host.
 Long commands report progress on stderr (section 2): on a terminal as one line rewritten
 in place and wiped at the end, otherwise only with `--progress`, as JSON lines (at most
 one a second, plus the first and the last).
+`maxdaw <group> <verb>` is accepted when `<group>` is not itself a command and the next
+argument is not a flag. `help <command> --text` prints the compact text form (`help
+--format text`: one line per param, `--name* type = default (min..max): description`).
+Every command except `host status` / `host stop` starts a headless host when none runs;
+`--no-autostart` (or `--noAutostart`) fails with exit 3 instead.
 The client's own flags (`--json --pretty --text --instance --timeout --help
 --no-autostart --as --progress`, and `--author`) are taken wherever they appear, which is why no
 command may declare a param with one of those names (`author` is the exception: the
@@ -526,7 +600,12 @@ is attached to the tool result. `MAXDAW_MCP_TOOLS=all` additionally exposes ever
 as its own tool (`track_add`, ...; this needs the host at `tools/list`). Tool results are
 the same JSON the CLI prints, as one text content item; a failed command is a result with
 `isError: true` and `{"error":{"code","message","hint"}}`. Protocol: newline-delimited
-JSON-RPC 2.0 on stdin/stdout (`initialize`, `ping`, `tools/list`, `tools/call`). The host
+JSON-RPC 2.0 on stdin/stdout (`initialize`, `ping`, `tools/list`, `tools/call`). A JSON-RPC
+batch (an array) is accepted under protocol 2025-03-26 and 2024-11-05 and answered with an
+array (no entries for notifications); 2025-06-18, which dropped batches, and a client that
+has not initialized get `-32600`. Wrongly typed fields are `-32602` (a non-string
+`initialize.protocolVersion`) or a tool error `E_INVALID` (`maxdaw_run` `atomic`), and a
+request with an id but no method is answered `-32600` with that id. The host
 is contacted, and started if needed, on the first tool call, not when the server starts;
 the server reconnects when the host was restarted in between. Relative paths in arguments
 are resolved against the MCP server's working directory. A `tools/call` whose params carry
@@ -545,7 +624,8 @@ with a `question` comment instead of guessing a subjective decision.
 ### GUI
 
 JUCE components in `src/ui`: transport bar, track headers, arrange timeline, piano
-roll, mixer, plugin browser, device settings. The UI listens to `Session` changes and
+roll, mixer, comments panel, status bar, and tool windows (plugin browser, device settings,
+render, save instrument, command log). The UI listens to `Session` changes and
 repaints; every edit gesture calls a command through the registry (so it is undoable,
 logged and reproducible). The UI holds no project state of its own. The GUI's
 `CommandContext` carries the caller `{human, <"Your name">}`, so comments made in the
@@ -553,7 +633,7 @@ window are the human's.
 
 ## 10. Testing
 
-* `tests/core` — model round-trip, notation, every model command, undo, RPC.
+* `tests/core` — model round-trip, notation, every model command, undo, comments, RPC.
 * `tests/engine` — sample-accurate render with built-in devices, routing, automation.
 * `tests/e2e` — start a headless host, drive it through `maxdaw.exe` and through MCP.
 * Tests never require third-party plugins or an audio device. Checks against the real
@@ -606,7 +686,9 @@ text/assignee/tag edit). Outputs give `beats` and a human `label`
   `comment.wait` long-polls on an RPC thread. It wakes only for changes made by someone
   else (a caller under a shared default name, `cli`/`mcp`, is woken for all changes and
   told so in a `hint`), returns promptly, and is released by `CommentFeed::shutdown()`
-  when the host quits.
+  when the host quits. Replacing the project (open, new, or a reload that changes the
+  comments) calls `CommentFeed::projectReplaced()`: a wait on an older cursor returns at
+  once with `reset: true` and the open comments of the project now loaded.
 
 **Commands** (`core/commands/CommentCommands.cpp`; the text param is `message`, since
 `text` is a reserved CLI flag):
@@ -614,14 +696,26 @@ text/assignee/tag edit). Outputs give `beats` and a human `label`
 | Command | Params | Result |
 |---|---|---|
 | `comment.add` | `message`, anchor (`track clip slot param start end bars bar at pitchLow pitchHigh`), `assignee` (default: the other party), `tags`, `author`/`authorKind` overrides | `{id, label, assignee, beats?}` |
-| `comment.list` | `status` (open\|done\|wontdo\|all), `assignee`, `track`, `clip`, time (`start/end`, `bars`, `bar`, `at`), `tag`, `author`, `orphaned`, `limit` | `{comments: [{id, where, beats, track, clip, slot, assignee, status, author, authorKind, text, replies, tags, orphaned}], more?}` |
-| `comment.get` | `id`, `context` (default true) | the comment + `beats`, `orphaned`, `context` {tempo, key, window, track (instrument, fx), slot (+ params when the engine runs), midi [{clip, at, notes (notation), indices, held [{index, note, start, length, velocity}] = notes still sounding from before the window}], audio, markers} |
+| `comment.list` | `status` (open\|done\|wontdo\|all), `assignee`, `track`, `clip`, time (`start/end`, `bars`, `bar`, `at`), `tag`, `author`, `orphaned`, `limit` | `{comments: [{id, where, beats, track, clip, slot, assignee, status, author, authorKind, text, replies, tags, answer?, orphaned}], more?}` |
+| `comment.get` | `id`, `context` (default true) | the comment + `beats`, `orphaned`, `context` {tempo, key, window, windowWidenedFor?, mentionedElsewhere?, track (instrument with program, fx), slot (+ params when the engine runs: all of a small plugin, else those named after words of the comment, with paramCount), midi [{clip, at, notes (notation), indices, held [{index, note, start, length, velocity}] = notes still sounding from before the window, outsideBand? = notes the pitch band hid}], audio, markers} |
 | `comment.reply` | `id`, `message` | `{id, replies}` |
-| `comment.resolve` | `id`, `resolution` (required), `status` done\|wontdo | `{id, status}`; `E_STATE` when not open |
+| `comment.resolve` | `id`, `resolution` (required), `status` done\|wontdo, `close` | `{id, status}`; answering someone else's question: `{id, status: open, answered: true, assignee}`; `E_STATE` when not open |
 | `comment.reopen` | `id`, `message?` | the old resolution becomes a reply |
 | `comment.set` | `id`, `message`, `assignee`, `tags`, anchor fields, `clear` [range pitch clip slot param track] | `{id, changed, label}` |
 | `comment.remove` | `id` | `{removed}` |
 | `comment.wait` (Worker) | `since?`, `assignee?`, `timeoutSec` (60, max 600) | no `since`: `{cursor, changes: [], open: [rows]}`; else `{cursor, changes: [{id, action, by, byKind, text? (reply / resolution / reopen note)}], comments: [rows], timedOut?, shutdown?, reset?}`; `hint` under a shared default name |
+
+**Questions are handed back, not closed.** A comment tagged `question` resolved as done by
+someone other than its author (a human answering an agent) stays open: the resolution
+becomes a reply, the tag becomes `answered`, the assignee becomes the asker's kind and the
+feed event is `answered`. The asker finds it in its queue (`comment.list` shows the
+`answer`, the overview `answer (<who>): ...`) and resolves it itself once it has acted on
+it. `close=true`, `status=wontdo`, or the asker resolving closes at once.
+
+**Context window.** `comment.get` shows the anchored range (a point: its bar; a clip
+comment without a range: the clip). Positions the text names (`5.1`, `bar 14`, `compassos
+12-13`; a bar.beat followed by a unit such as `1.2 kHz` is not one) widen it when they are
+within 4 bars (`windowWidenedFor`) and are listed in `mentionedElsewhere` otherwise.
 
 `project.overview` lists open comments as `! n12 bars 5-6 → agent: fill mais agressivo
 (human:Felipe, 1 reply)` under their track (project-wide and master ones under the

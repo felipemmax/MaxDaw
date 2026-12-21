@@ -44,12 +44,13 @@ escutam. O MaxDaw foi desenhado em torno disso:
 | | |
 |---|---|
 | **Composição** | Clipes MIDI, notação de texto para notas, acordes e bateria, quantização, humanização, transposição, edição de velocity e CC, ajudantes de teoria musical (escalas, acordes, bateria GM) |
-| **Som** | Sintetizador, bateria e sampler internos com biblioteca de timbres prontos; efeitos internos (EQ, compressor, limiter, reverb, delay, chorus, ganho); plugins VST3 e VST2 com scan, parâmetros, presets e janelas de edição |
+| **Som** | Sintetizador, bateria e sampler internos com biblioteca de timbres prontos; efeitos internos (EQ, compressor, limiter, reverb, delay, chorus, ganho); plugins VST3 e VST2 (o VST2 usa os cabeçalhos abertos do FST e pode ser desligado na compilação) com scan, parâmetros, presets e janelas de edição; timbres de samplers como Kontakt e BBC Symphony Orchestra configurados uma vez e reaproveitados pelo nome |
 | **Mixagem** | Volume, pan, mute/solo, sends, master, automação, marcadores, mapas de andamento e compasso |
 | **Áudio** | Reprodução e gravação em tempo real, escolha de dispositivos de áudio e MIDI, metrônomo, importação/exportação MIDI |
-| **Render e análise** | Exportação offline para WAV/FLAC com stems, loudness, espectro e estéreo |
-| **Interface** | Arranjo, piano roll com velocity, mixer — todos usando os mesmos comandos |
-| **Agentes** | CLI com entrada/saída JSON e códigos de saída claros, servidor MCP, `batch` atômico, desfazer/refazer, visão geral do projeto numa chamada |
+| **Render e análise** | Exportação offline para WAV/FLAC com stems; loudness, true peak, espectro, estéreo e nível de cada faixa; espera os samplers terminarem de carregar antes de tocar e avisa quando um instrumento ou uma nota não soou |
+| **Colaboração** | Comentários presos a um ponto exato — o projeto, um trecho de compassos, uma faixa, um clipe, algumas notas ou um parâmetro de plugin —, com respostas, perguntas e resoluções; o agente trata os comentários como uma fila de tarefas e você vê cada edição dele na hora |
+| **Interface** | Arranjo, piano roll com velocity, mixer, painel de comentários — todos usando os mesmos comandos |
+| **Agentes** | CLI com entrada/saída JSON e códigos de saída claros, servidor MCP, `batch` atômico, desfazer/refazer, visão geral do projeto numa chamada, progresso de comandos longos, capturas da janela |
 
 ![Piano roll do MaxDaw](docs/images/screenshot-pianoroll.png)
 
@@ -139,8 +140,10 @@ C4:q!mf           velocity (!1..!127 ou ppp..fff)
 
 ## Usando com um agente de IA (MCP)
 
-`maxdaw mcp` é um servidor MCP via stdio com cinco ferramentas: `maxdaw_help`,
-`maxdaw_run`, `maxdaw_overview`, `maxdaw_write_notes` e `maxdaw_render`.
+`maxdaw mcp` é um servidor MCP via stdio com seis ferramentas: `maxdaw_overview`,
+`maxdaw_help`, `maxdaw_run`, `maxdaw_comments`, `maxdaw_write_notes` e `maxdaw_render`.
+O [`docs/MCP.md`](docs/MCP.md) traz a configuração exata para Claude Code, Claude Desktop,
+Codex CLI, Cursor, VS Code com Copilot e Gemini CLI, e uma sessão de exemplo.
 
 **Claude Code**
 
@@ -165,10 +168,18 @@ Depois é só pedir: *"Faça um loop lo-fi de 16 compassos a 82 bpm com acordes 
 um sub grave e uma bateria empoeirada, renderize e me diga se a mixagem está equilibrada."*
 Rode `maxdaw host start --gui` para ver o agente trabalhando e editar junto.
 
+Para pedir uma mudança num ponto exato, selecione o trecho na janela e aperte
+**Ctrl+Alt+M** (*Add comment*): "fill mais agressivo" na bateria nos compassos 5-6,
+"voicing embolado" em duas notas. O agente lê os comentários abertos, faz o trabalho e
+resolve cada um com uma frase dizendo o que mudou; quando precisa de uma decisão sua, ele
+pergunta com um comentário marcado como pergunta. Veja o
+[`docs/COLLABORATION.md`](docs/COLLABORATION.md).
+
 Agentes que preferem o terminal podem usar a CLI direto: o stdout é o resultado JSON, erros
 vão para o stderr como `{"error":{"code","message","hint"}}` e o código de saída é 0 ok,
 1 comando falhou, 2 uso incorreto, 3 host inacessível. `maxdaw batch` roda vários comandos
-como um único passo de desfazer.
+como um único passo de desfazer. Todo agente, seja qual for a ferramenta, começa pelo
+[`AGENTS.md`](AGENTS.md).
 
 ## Host e dados
 
@@ -184,9 +195,13 @@ como um único passo de desfazer.
 
 | Documento | Para quê |
 |---|---|
+| [`AGENTS.md`](AGENTS.md) | Ponto de partida de todo agente (e um começo rápido para pessoas): usar o MaxDaw ou desenvolvê-lo |
+| [`docs/AGENT-GUIDE.md`](docs/AGENT-GUIDE.md) | Compor com o MaxDaw como agente: fluxo de trabalho, notação, instrumentos, mixagem por medição |
+| [`docs/COLLABORATION.md`](docs/COLLABORATION.md) | Comentários entre a pessoa e os agentes, passo a passo |
+| [`docs/MCP.md`](docs/MCP.md) | Como conectar clientes MCP, as ferramentas, uma sessão de exemplo |
 | [`docs/COMMANDS.md`](docs/COMMANDS.md) | Todos os comandos, parâmetros e exemplos (gerado) |
+| [`docs/DEVELOPING.md`](docs/DEVELOPING.md) | Mexer no MaxDaw: comandos, dispositivos, interface, testes, threads, versões |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Processos, RPC, modelo, threads, desfazer — o contrato |
-| [`AGENTS.md`](AGENTS.md) | Compilar, testar e criar comandos; escrito para agentes de código |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | Como contribuir |
 | [`CHANGELOG.md`](CHANGELOG.md) | O que mudou em cada versão |
 

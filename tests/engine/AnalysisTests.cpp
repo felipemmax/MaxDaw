@@ -1,5 +1,6 @@
 #include <cmath>
 #include <cstdint>
+#include <vector>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -239,6 +240,47 @@ TEST_CASE("per-track levels accumulate block by block", "[analysis]") {
   CHECK(report["peakDb"] == -20.0);
   CHECK(report["rmsDb"] == Approx(-23.0).margin(0.05));
   CHECK(report["silent"] == false);
+}
+
+TEST_CASE("band levels in absolute terms and a loudness curve at the step asked for", "[analysis]") {
+  // A -18 dBFS peak sine is -21 dB RMS: all of it in its band, whatever the level.
+  json spectrum = analysis::analyze(sine(120, 4, -18), 48000)["spectrum"];
+  CHECK(spectrum["bandRmsDb"]["bass"].get<double>() == Approx(-21.0).margin(0.3));
+  CHECK(spectrum["bandRmsDb"]["high"].get<double>() < -60.0);
+  spectrum = analysis::analyze(sine(120, 4, -30), 48000)["spectrum"];
+  CHECK(spectrum["bandRmsDb"]["bass"].get<double>() == Approx(-33.0).margin(0.3));
+  CHECK(spectrum["bassDb"].get<double>() > -0.5);  // the relative share does not move
+
+  const auto signal = sine(997, 20, -18);
+  const json coarse = analysis::analyze(signal, 48000)["loudness"];
+  CHECK(coarse["lufs"].size() <= 64);
+  analysis::AnalyzeOptions options;
+  options.loudnessStepSec = 0.5;
+  const json fine = analysis::analyze(signal, 48000, options)["loudness"];
+  CHECK(fine["stepSec"] == Approx(0.5).margin(0.05));
+  CHECK(fine["lufs"].size() == Approx(40).margin(2));
+  CHECK(fine["lufs"].back() == Approx(-18.0).margin(0.3));
+}
+
+TEST_CASE("per-track levels also measure the part where the track plays", "[analysis]") {
+  analysis::LevelAccumulator level;
+  // 1 s of tone, then 3 s of silence: the overall RMS is 6 dB lower than while it plays.
+  const auto tone = sine(997, 1, -20);
+  juce::AudioBuffer<float> silence(2, 3 * 48000);
+  silence.clear();
+  const std::vector<const juce::AudioBuffer<float>*> parts = {&tone, &silence};
+  for (const auto* part : parts)
+    for (int start = 0; start < part->getNumSamples(); start += 512) {
+      const int count = std::min(512, part->getNumSamples() - start);
+      level.add(part->getReadPointer(0) + start, part->getReadPointer(1) + start, count);
+    }
+  level.finish();
+  const json report = level.toJson(48000);
+  CHECK(report["rmsDb"] == Approx(-29.0).margin(0.1));
+  CHECK(report["activeSec"] == Approx(1.0).margin(0.01));
+  CHECK(report["activeRmsDb"] == Approx(-23.0).margin(0.1));
+  CHECK(level.lastActiveEnd == 48000);
+  CHECK_FALSE(level.toJson().contains("activeSec"));  // without a sample rate
 }
 
 TEST_CASE("spectrogram and waveform pictures are valid PNGs of the documented size", "[analysis]") {

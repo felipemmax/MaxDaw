@@ -568,3 +568,71 @@ TEST_CASE("open comments show in project.overview, clip.get and clip.show", "[co
   CHECK(f.run("project.history", {{"limit", 1}})["undo"] == json::array({json{{"label", "track.set"}, {"by", "Felipe"}}}));
   CHECK(f.run("project.info")["comments"] == json{{"open", 2}, {"total", 3}});
 }
+
+TEST_CASE("answering someone else's question hands it back instead of closing it", "[comments][commands]") {
+  Song s;
+  CoreFixture& f = s.f;
+  const json question = runAs(f, kClaude, "comment.add",
+                              {{"track", s.drums}, {"bars", "5-6"}, {"message", "Kit acústico ou eletrônico?"}, {"tags", {"question"}}})["id"];
+  CHECK(stored(f, question).assignee == "human");
+
+  // The human answers by resolving: the answer goes back to the agent that asked.
+  const json answered = runAs(f, kFelipe, "comment.resolve", {{"id", question}, {"resolution", "Acústico, com escovinha"}});
+  CHECK(answered == json{{"id", question}, {"status", "open"}, {"answered", true}, {"assignee", "agent"}});
+  const Comment& open = stored(f, question);
+  CHECK(open.isOpen());
+  CHECK(open.tags == std::vector<std::string>{"answered"});
+  REQUIRE(open.replies.size() == 1);
+  CHECK(open.replies[0].text == "Acústico, com escovinha");
+  CHECK(open.replies[0].author == "Felipe");
+  CHECK(open.replies[0].authorKind == "human");
+
+  // The asker sees it in its queue with the answer, and in the overview.
+  json mine = json::array();
+  const json queue = f.run("comment.list", {{"assignee", "agent"}});
+  for (const auto& row : queue["comments"])
+    if (row["id"] == question) mine.push_back(row);
+  REQUIRE(mine.size() == 1);
+  CHECK(mine[0]["answer"] == "Acústico, com escovinha");
+  CHECK_THAT(str(f.run("project.overview")["text"]), ContainsSubstring("answer (Felipe): Acústico, com escovinha"));
+
+  // The asker closes it once it has acted on the answer.
+  CHECK(runAs(f, kClaude, "comment.resolve", {{"id", question}, {"resolution", "Troquei o kit"}}) ==
+        json{{"id", question}, {"status", "done"}});
+  CHECK(stored(f, question).status == "done");
+
+  // close=true closes at once; so does wontdo, and a comment that was no question.
+  const json other = runAs(f, kClaude, "comment.add", {{"message", "Posso dobrar o baixo?"}, {"tags", {"question"}}})["id"];
+  CHECK(runAs(f, kFelipe, "comment.resolve", {{"id", other}, {"resolution", "Não"}, {"close", true}})["status"] == "done");
+  const json third = runAs(f, kClaude, "comment.add", {{"message", "Mais reverb?"}, {"tags", {"question"}}})["id"];
+  CHECK(runAs(f, kFelipe, "comment.resolve", {{"id", third}, {"resolution", "Não"}, {"status", "wontdo"}})["status"] == "wontdo");
+  const json request = runAs(f, kFelipe, "comment.add", {{"message", "baixo mais alto"}})["id"];
+  CHECK(runAs(f, kClaude, "comment.resolve", {{"id", request}, {"resolution", "+3 dB"}})["status"] == "done");
+}
+
+TEST_CASE("comment.get widens the window to places the text names, and counts notes outside the band", "[comments][commands]") {
+  Song s;  // Groove bars 1-4, Fill bars 5-6
+  CoreFixture& f = s.f;
+  f.run("clip.add", {{"track", s.drums}, {"start", 60}, {"length", 4}, {"notes", "C2:q*4"}});  // bar 16
+
+  // About bar 3, but naming the fill at 5.1 (close: shown) and bar 16 (far: listed).
+  // "1.2 kHz" is a frequency, not bar 1 beat 2.
+  const json id = runAs(f, kFelipe, "comment.add",
+                        {{"track", s.drums}, {"bars", "3"},
+                         {"message", "a virada no 5.1 está fraca, corta 1.2 kHz; o compasso 16 está bom"}})["id"];
+  const json context = f.run("comment.get", {{"id", id}})["context"];
+  CHECK(context["window"] == json::array({8.0, 20.0}));
+  CHECK(context["windowWidenedFor"] == json::array({"bar 5.1"}));
+  CHECK(context["mentionedElsewhere"] == json::array({"bar 16"}));
+  REQUIRE(context["midi"].size() == 2);  // the Groove's bar 3-4 and the Fill's bar 5
+  CHECK(context["midi"][0]["clip"] == s.groove);
+  CHECK(context["midi"][1]["clip"] == s.fill);
+
+  // A pitch band hides the other notes of the window, and says so.
+  const json band = runAs(f, kFelipe, "comment.add",
+                          {{"clip", s.groove}, {"bars", "1"}, {"pitchLow", 40}, {"pitchHigh", 50}, {"message", "tons"}})["id"];
+  const json midi = f.run("comment.get", {{"id", band}})["context"]["midi"][0];
+  CHECK(midi["noteCount"] == 0);
+  CHECK(midi["outsideBand"] == 4);
+  CHECK_THAT(str(midi["outsideBandHint"]), ContainsSubstring("clip.get --clip " + s.groove + " --from 0 --to 4"));
+}

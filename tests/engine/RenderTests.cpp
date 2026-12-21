@@ -4,6 +4,7 @@
 #include <vector>
 
 #include <catch2/catch_approx.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
@@ -139,12 +140,15 @@ TEST_CASE("render covers start to the end of the last clip plus a tail, and repo
   SECTION("the tail lasts as long as the effects ring") {
     // Echo on the track whose note ends right at the range end.
     const json result = rig.renderer->render({{"file", rig.file("tail.wav")}, {"end", 1.5}});
-    // The echo halves every 50 ms: about 0.75 s to fall below -90 dBFS.
-    CHECK(result["tailSec"].get<double>() > 0.5);
-    CHECK(result["tailSec"].get<double>() < 1.2);
+    // The echo halves every 50 ms: about 0.45 s to fall below -60 dBFS, where the
+    // automatic tail stops (and fades the last 50 ms out).
+    CHECK(result["tailSec"].get<double>() > 0.3);
+    CHECK(result["tailSec"].get<double>() < 0.8);
+    CHECK_FALSE(result.contains("tailTruncated"));
     const auto audio = rig.read(rig.file("tail.wav"));
     CHECK(audio.getMagnitude(0, 36000 + 2400, 2400) > 0.01f);  // still ringing after the end
-    CHECK(audio.getMagnitude(0, audio.getNumSamples() - 1000, 1000) < 4e-5f);
+    CHECK(audio.getMagnitude(0, audio.getNumSamples() - 1000, 1000) < 1e-3f);  // below -60 dBFS
+    CHECK(audio.getMagnitude(0, audio.getNumSamples() - 10, 10) < 1e-5f);      // faded, no click
   }
   SECTION("a fixed tail, a sub-range") {
     const json result = rig.renderer->render({{"file", rig.file("part.wav")}, {"start", 2}, {"end", 3}, {"tailSec", 0.25}});
@@ -236,6 +240,75 @@ TEST_CASE("render covers start to the end of the last clip plus a tail, and repo
     CHECK(test::expectError([&] { rig.renderer->analyze({{"file", rig.file("missing.wav")}}); }).code == errc::notFound);
     CHECK_FALSE(std::filesystem::exists(rig.dir.path() / "x.wav"));
   }
+}
+
+TEST_CASE("render warns about an instrument that stays silent and about notes outside its patch", "[render]") {
+  RenderRig rig;
+  rig.session.transact("setup", [&](Project& project) {
+    Track& strings = addTrack(project, "Strings");
+    strings.instrument = makeSlot(project, "vst3:Empty Library");
+    rig.instances.add<RangedSynth>(strings.instrument->id, 1, 0);  // nothing loaded
+    addMidiClip(project, project.tracks.back(), 0, 4, {{0, 1, 60, 100}, {2, 1, 62, 100}});
+    Track& violins = addTrack(project, "Violins");
+    violins.instrument = makeSlot(project, "vst3:Violins");
+    rig.instances.add<RangedSynth>(violins.instrument->id, 55, 100);  // G3 and up
+    addMidiClip(project, project.tracks.back(), 0, 4, {{0, 1, 48, 100}, {1, 1, 67, 100}, {2, 1, 50, 100}});
+  });
+  rig.start();
+  const std::string strings = rig.track(0), violins = rig.track(1);
+  const json result = rig.renderer->render({{"file", rig.file("w.wav")}});
+
+  CHECK(result["perTrack"][strings]["silent"] == true);
+  CHECK(result["perTrack"][strings]["notes"] == 2);
+  CHECK(result["perTrack"][violins]["notes"] == 3);
+  CHECK(result["perTrack"][violins]["silentNotes"] == 2);
+  // Only the G4 sounded: half a second at velocity 100.
+  CHECK(result["perTrack"][violins]["activeSec"].get<double>() == Approx(0.5).margin(0.02));
+  CHECK(result["perTrack"][violins]["activeRmsDb"].get<double>() == Approx(-2.1).margin(0.2));
+  CHECK(result["perTrack"][violins]["rmsDb"].get<double>() < -5.0);  // averaged over the whole render
+
+  REQUIRE(result.contains("warnings"));
+  std::string warnings;
+  for (const auto& warning : result["warnings"]) warnings += warning.get<std::string>() + "\n";
+  CHECK_THAT(warnings, Catch::Matchers::ContainsSubstring(strings + " \"Strings\" (Empty Library) rendered silent although 2 notes"));
+  CHECK_THAT(warnings, Catch::Matchers::ContainsSubstring("2 of 3 notes played alone made no sound (pitches C3-D3, first at bar 1"));
+  CHECK(result.value("tailTruncated", false) == false);
+
+  SECTION("analyze --track reports the same about one track") {
+    const json one = rig.renderer->analyze({{"track", violins}});
+    CHECK(one["notes"] == 3);
+    CHECK(one["silentNotes"] == 2);
+    CHECK(one["activeSec"].get<double>() == Approx(0.5).margin(0.02));
+    REQUIRE(one.contains("warnings"));
+  }
+}
+
+TEST_CASE("an automatic tail that never goes quiet is cut, naming the tracks still sounding", "[render]") {
+  RenderRig rig;
+  rig.session.transact("setup", [&](Project& project) {
+    addSynthTrack(project, rig.instances, {{0, 1, 60, 64}}, 4);
+    project.tracks[0].fx.push_back(makeSlot(project));
+    rig.instances.add<HumFx>(project.tracks[0].fx[0].id);
+    addSynthTrack(project, rig.instances, {{0, 1, 60, 64}}, 4);
+  });
+  rig.start();
+  const std::string humming = rig.track(0), quiet = rig.track(1);
+  const json result = rig.renderer->render({{"file", rig.file("hum.wav")}, {"analyze", false}});
+  CHECK(result["tailTruncated"] == true);
+  CHECK(result["tailSec"].get<double>() == Approx(30.0).margin(0.1));
+  CHECK(result["perTrack"][humming]["soundingAtEnd"] == true);
+  CHECK(result["perTrack"][humming]["tailSec"].get<double>() > 29.0);
+  CHECK_FALSE(result["perTrack"][quiet].contains("soundingAtEnd"));
+  CHECK_FALSE(result["perTrack"][quiet].contains("tailSec"));
+  REQUIRE(result.contains("warnings"));
+  std::string warnings;
+  for (const auto& warning : result["warnings"]) warnings += warning.get<std::string>() + "\n";
+  CHECK_THAT(warnings, Catch::Matchers::ContainsSubstring("The tail was cut at 30 s while " + humming + " still sounded"));
+  CHECK_THAT(warnings, !Catch::Matchers::ContainsSubstring(quiet + " still"));
+
+  // A fixed tail is what was asked for: nothing is reported as cut.
+  const json fixed = rig.renderer->render({{"file", rig.file("hum2.wav")}, {"tailSec", 1}, {"analyze", false}});
+  CHECK_FALSE(fixed.contains("tailTruncated"));
 }
 
 TEST_CASE("an empty project cannot be rendered", "[render]") {

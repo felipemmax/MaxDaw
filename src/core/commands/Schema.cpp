@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 #include "core/commands/CommandError.h"
 #include "core/util/Files.h"
@@ -128,6 +129,16 @@ json validateValue(const json& schema, const json& value, std::string_view subje
 
   if (result.is_number()) {
     const double number = result.get<double>();
+    // Handlers read an "integer" with get<int>(), which would wrap a larger value into a
+    // valid-looking one: without a declared range, an integer must fit in 32 bits.
+    const bool integerOnly = std::find(types.begin(), types.end(), "integer") != types.end() &&
+                             std::find(types.begin(), types.end(), "number") == types.end();
+    if (integerOnly && !schema.contains("maximum") && number > std::numeric_limits<int>::max())
+      fail(subject, "param '" + path + "' must be <= " + std::to_string(std::numeric_limits<int>::max()) + ", got " +
+                        compact(result));
+    if (integerOnly && !schema.contains("minimum") && number < std::numeric_limits<int>::min())
+      fail(subject, "param '" + path + "' must be >= " + std::to_string(std::numeric_limits<int>::min()) + ", got " +
+                        compact(result));
     if (const auto it = schema.find("minimum"); it != schema.end() && it->is_number() && number < it->get<double>())
       fail(subject, "param '" + path + "' must be >= " + text::formatNumber(it->get<double>()) + ", got " +
                         text::formatNumber(number));
@@ -295,7 +306,42 @@ json none() { return object({}); }
 json validate(const json& objectSchema, const json& params, std::string_view subject) {
   if (!params.is_object())
     fail(subject, std::string("params must be a JSON object, got ") + jsonTypeName(params));
-  return validateObject(objectSchema, params, subject, "");
+  const auto aliases = objectSchema.find("aliases");
+  if (aliases == objectSchema.end() || !aliases->is_object()) return validateObject(objectSchema, params, subject, "");
+
+  json renamed = params;
+  for (const auto& alias : aliases->items()) {
+    const auto given = renamed.find(alias.key());
+    if (given == renamed.end() || !alias.value().is_string()) continue;
+    const std::string param = alias.value().get<std::string>();
+    if (const auto both = renamed.find(param); both != renamed.end() && *both != *given)
+      fail(subject, "params '" + param + "' and '" + alias.key() + "' are the same param with different values",
+           "Pass it once.");
+    renamed[param] = *given;
+    renamed.erase(alias.key());
+  }
+  return validateObject(objectSchema, renamed, subject, "");
+}
+
+void addAlias(json& objectSchema, const std::string& alias, const std::string& param) {
+  if (!objectSchema.contains("aliases")) objectSchema["aliases"] = json::object();
+  objectSchema["aliases"][alias] = param;
+}
+
+std::string aliasTarget(const json& objectSchema, const std::string& name) {
+  const auto aliases = objectSchema.find("aliases");
+  if (aliases == objectSchema.end() || !aliases->is_object()) return {};
+  const auto it = aliases->find(name);
+  return it != aliases->end() && it->is_string() ? it->get<std::string>() : std::string();
+}
+
+std::vector<std::string> aliasesOf(const json& objectSchema, const std::string& param) {
+  std::vector<std::string> out;
+  const auto aliases = objectSchema.find("aliases");
+  if (aliases == objectSchema.end() || !aliases->is_object()) return out;
+  for (const auto& alias : aliases->items())
+    if (alias.value().is_string() && alias.value().get<std::string>() == param) out.push_back(alias.key());
+  return out;
 }
 
 bool isReservedParamName(std::string_view name) {
@@ -330,7 +376,9 @@ std::string describeParams(const json& objectSchema) {
       const bool isRequired =
           std::find(requiredNames.begin(), requiredNames.end(), property.key()) != requiredNames.end();
       if (isRequired != wantRequired) continue;
-      parts.push_back(property.key() + (isRequired ? "*" : "") + " (" + typeLabel(property.value()) + ")");
+      std::string names = property.key() + (isRequired ? "*" : "");
+      for (const auto& alias : aliasesOf(objectSchema, property.key())) names += "/" + alias;
+      parts.push_back(names + " (" + typeLabel(property.value()) + ")");
     }
   }
   return text::join(parts, ", ");

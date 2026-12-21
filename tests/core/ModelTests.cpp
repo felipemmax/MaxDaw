@@ -135,6 +135,16 @@ TEST_CASE("malformed project JSON is reported with its path", "[model][json]") {
     });
     CHECK_THAT(error.what(), ContainsSubstring("tracks[0].clips[0].notes[0]"));
   }
+  SECTION("an integer too large for its field is an error, not wrapped into a valid one") {
+    const std::string bigPitch =
+        R"({"format": "maxdaw-project", "tracks": [{"id": "t1", "clips": [{"id": "c2", "notes": [[0, 4, 4294967356, 100]]}]}]})";
+    auto error = expectError([&] { parseProject(bigPitch); });
+    CHECK(error.code == errc::invalid);
+    CHECK_THAT(error.what(), ContainsSubstring("tracks[0].clips[0].notes[0][2]: value 4294967356 is out of range"));
+    const std::string bigNumerator = R"({"format": "maxdaw-project", "timeSig": [{"beat": 0, "num": 4294967299, "den": 4}]})";
+    error = expectError([&] { parseProject(bigNumerator); });
+    CHECK_THAT(error.what(), ContainsSubstring("timeSig[0].num: value 4294967299 is out of range"));
+  }
   SECTION("not a project") {
     const std::string notAProject = R"({"hello": 1})";
     CHECK(expectError([&] { parseProject(notAProject); }).code == errc::invalid);

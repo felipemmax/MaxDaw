@@ -35,6 +35,9 @@
 //   the track's MIDI) -> FX chain (bypassed slots skipped) -> pre-fader sends ->
 //   fader, pan, mute/solo -> post-fader sends -> output to a bus track or the master.
 //   Master: sum -> master FX -> master volume.
+//   A bypassed instrument gets no MIDI; when it is enabled again its first block starts
+//   with sustain off + all notes off on every channel, so a note it held across the
+//   bypass (whose note-off it never saw) does not hang.
 //
 // Mixing rules:
 //   * Pan is constant-power balance, unity at centre: L = sqrt(2) cos(a), R = sqrt(2) sin(a),

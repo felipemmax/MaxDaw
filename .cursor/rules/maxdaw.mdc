@@ -1,0 +1,10 @@
+---
+description: MaxDaw project instructions; the source of truth is AGENTS.md at the repository root
+alwaysApply: true
+---
+
+Read and follow `AGENTS.md` at the repository root before doing anything: it is the single
+source of instructions for every agent working on MaxDaw (using it to compose, or developing
+it), and it links to the rest of the documentation. Do not add rules here; edit `AGENTS.md`.
+
+@AGENTS.md

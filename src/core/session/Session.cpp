@@ -347,14 +347,22 @@ void Session::replaceProject(Project next, bool reset) {
   changes.tempo = true;
   changes.settings = true;
   changes.transport = true;
+  // A comment.wait cursor now points into another project's comments.
+  commentFeed_.projectReplaced();
   notify(changes, before);
 }
 
-void Session::newProject(Project initial) {
+void Session::newProject(Project initial, const std::filesystem::path& directory) {
   requireNoTransaction("create a project");
   requireValidProject(initial);
+  if (!directory.empty()) {
+    const std::filesystem::path target = std::filesystem::absolute(projectDirectoryOf(directory)).lexically_normal();
+    files::createDirectories(target);
+    files::writeTextAtomic(target / kProjectFileName, serializeProject(initial));
+  }
   directory_.clear();
   replaceProject(std::move(initial), true);
+  if (!directory.empty()) save(directory);
 }
 
 Project Session::readProjectFile() const {
@@ -436,6 +444,7 @@ bool Session::reloadFromDisk() {
   const long long counter = std::max(loaded.nextId, project_.nextId);
   loaded.nextId = project_.nextId;
   const bool changed = !(loaded == project_);
+  const bool commentsChanged = loaded.comments != project_.comments;
   loaded.nextId = counter;
   const bool nested = depth_ > 0;
   transact("project.reload", [&](Project& project) { project = std::move(loaded); });
@@ -445,6 +454,8 @@ bool Session::reloadFromDisk() {
     savedRevision_ = revision_;
     savedComments_ = project_.comments;
   }
+  // Comments edited in the file come with no events: waiters re-read them instead.
+  if (commentsChanged) commentFeed_.projectReplaced();
   return changed;
 }
 

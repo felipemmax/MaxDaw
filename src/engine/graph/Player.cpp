@@ -13,6 +13,9 @@ namespace {
 constexpr double kTwoPi = 6.283185307179586476925;
 // A note played this much before the record start still counts (placed at the start).
 constexpr double kEarlyNoteSeconds = 0.08;
+// Live input stamped this much before the block it would be played in has waited in the
+// queue (the processing thread stalled): its note-ons are dropped instead of played late.
+constexpr double kStaleLiveSeconds = 0.1;
 constexpr std::int64_t kNever = std::numeric_limits<std::int64_t>::min();
 
 void clearOutputs(float* const* outputs, int numChannels, int numSamples) {
@@ -258,13 +261,20 @@ void Player::publish() {
   commandsPublished_.store(commandsDone_.load(std::memory_order_relaxed), std::memory_order_release);
 }
 
-void Player::addLive(std::uint64_t track, int offset, std::uint8_t status, std::uint8_t d1, std::uint8_t d2) {
-  if (numLive_ >= static_cast<int>(live_.size())) return;
+bool Player::addLive(std::uint64_t track, int offset, std::uint8_t status, std::uint8_t d1, std::uint8_t d2,
+                     std::uint8_t size) {
+  if (numLive_ >= static_cast<int>(live_.size())) return false;
   LiveMidiEvent& event = live_[static_cast<std::size_t>(numLive_++)];
   event.track = track;
   event.offset = offset;
-  event.size = 3;
+  event.size = size;
   event.data = {status, d1, d2};
+  return true;
+}
+
+void Player::discardLiveInput() {
+  LiveItem dropped;
+  while (liveIn_.pop(dropped)) liveLost_ = true;
 }
 
 void Player::renderClick(float* left, float* right, int numSamples, std::int64_t position, bool playing) {
@@ -313,7 +323,11 @@ void Player::process(float* const* outputs, int numChannels, int numSamples, dou
   } done{processing_};
 
   if (suspended_.load()) {
+    // An offline render owns the processors. What is played meanwhile is not heard and
+    // must not pile up for a burst afterwards; the releases it contains are made good
+    // by the panic on the first block after the render.
     clearOutputs(outputs, numChannels, numSamples);
+    discardLiveInput();
     return;
   }
   pump();
@@ -322,36 +336,51 @@ void Player::process(float* const* outputs, int numChannels, int numSamples, dou
   if (graph == nullptr || std::abs(graph->config().sampleRate - sampleRate) > 0.5 || numSamples <= 0) {
     // No graph for this sample rate yet (the device just changed): stay silent.
     clearOutputs(outputs, numChannels, numSamples);
-    LiveItem dropped;
-    while (liveIn_.pop(dropped)) {
-    }
+    discardLiveInput();
     numLive_ = 0;
     publish();
     return;
   }
+  if (liveLost_) {
+    // Input was thrown away (render, device change), note-offs and pedal releases
+    // included: release everything rather than leave a note hanging.
+    panic_ = true;
+    liveLost_ = false;
+  }
 
   // --- live input: spread over the block by arrival time ---------------------------------
   const double blockSeconds = static_cast<double>(numSamples) / sampleRate;
+  const double previousBlockStart = blockTimeSeconds - blockSeconds;
   const auto earlySamples = static_cast<std::int64_t>(kEarlyNoteSeconds * sampleRate);
+  // Room left for the audition note-offs below; input beyond it waits for the next block.
+  const int liveCapacity = static_cast<int>(live_.size() - pendingOffs_.size());
   while (const LiveItem* next = liveIn_.peek()) {
     // Stamped after this block began: it belongs to the next one.
     if (next->time > blockTimeSeconds && next->time < blockTimeSeconds + 5.0) break;
+    if (numLive_ >= liveCapacity) break;
     LiveItem item;
     liveIn_.pop(item);
+    const int type = item.data[0] & 0xF0;
+    const bool noteOn = type == 0x90 && item.size >= 3 && item.data[2] > 0;
+    // A note that arrives long after it was played (the input backed up) would only
+    // sound as part of a burst; anything else (releases, pedals, controllers) still
+    // has to reach the instrument.
+    if (noteOn && item.time > 0 && item.time < previousBlockStart - kStaleLiveSeconds) continue;
     int offset = 0;
     if (item.time > 0)
-      offset = std::clamp(static_cast<int>(std::lround((item.time - (blockTimeSeconds - blockSeconds)) * sampleRate)),
-                          0, numSamples - 1);
-    addLive(0, offset, item.data[0], item.data[1], item.data[2]);
-    live_[static_cast<std::size_t>(numLive_ - 1)].size = item.size;
+      offset = std::clamp(static_cast<int>(std::lround((item.time - previousBlockStart) * sampleRate)), 0,
+                          numSamples - 1);
+    addLive(0, offset, item.data[0], item.data[1], item.data[2], item.size);
     if (playing_ && recording_) {
       // The event happened one block before the block it is played in, and the
       // player reacted to sound that left the graph a device latency earlier.
       const std::int64_t sample =
           position_ + offset - numSamples - outputLatency_.load(std::memory_order_relaxed) - graph->latencySamples();
       if (sample >= recordFrom_ - earlySamples) {
+        // Stored in beats of the graph playing now: a tempo change later in the take
+        // must not move what was already played.
         RecordedMidi event;
-        event.sample = std::max(sample, recordFrom_);
+        event.beat = graph->timebase().sampleToBeat(std::max(sample, recordFrom_));
         event.size = item.size;
         event.data = item.data;
         recorded_.push(event);
@@ -361,8 +390,10 @@ void Player::process(float* const* outputs, int numChannels, int numSamples, dou
   for (auto& pendingOff : pendingOffs_) {
     if (!pendingOff.used) continue;
     if (pendingOff.remaining < numSamples) {
-      addLive(pendingOff.track, static_cast<int>(pendingOff.remaining), 0x80, pendingOff.pitch, 0);
-      pendingOff.used = false;
+      if (addLive(pendingOff.track, static_cast<int>(pendingOff.remaining), 0x80, pendingOff.pitch, 0))
+        pendingOff.used = false;
+      else
+        pendingOff.remaining = 0;  // no room in this block: first thing in the next one
     } else {
       pendingOff.remaining -= numSamples;
     }

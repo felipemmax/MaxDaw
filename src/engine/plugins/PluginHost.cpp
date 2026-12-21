@@ -43,10 +43,26 @@ constexpr KnownSettle kKnownSettle[] = {
     {"essential keyboards", 12.0},
 };
 
+// Plugins that load a patch only when their program parameter changes. A state
+// restored into a fresh instance names the program it was saved on, which is already
+// the current one, so nothing loads: the plugin stays silent and its parameters read
+// "-" (Hype). For these the program is switched away and back once the instance can
+// process, and the state applied again so the edits made on top of the program stay.
+// Plugin names, lower case, matched exactly (after the "vst3:" prefix).
+constexpr const char* kReloadProgramAfterState[] = {"hype"};
+
 std::string utf8(const juce::String& text) { return text.toStdString(); }
 juce::String fromUtf8(std::string_view text) { return juce::String::fromUTF8(text.data(), static_cast<int>(text.size())); }
 
 std::string lower(std::string_view text) { return utf8(fromUtf8(text).toLowerCase()); }
+
+bool reloadsProgramAfterState(std::string_view pluginId) {
+  const std::string id = lower(pluginId);
+  const auto colon = id.find(':');
+  const std::string name = colon == std::string::npos ? id : id.substr(colon + 1);
+  return std::any_of(std::begin(kReloadProgramAfterState), std::end(kReloadProgramAfterState),
+                     [&](const char* known) { return name == known; });
+}
 
 std::uint64_t hashOf(const std::vector<std::uint8_t>& bytes) {
   std::uint64_t hash = 1469598103934665603ull;  // FNV-1a
@@ -163,6 +179,11 @@ bool layOutAsStereo(juce::AudioProcessor& processor, bool instrument) {
 }  // namespace
 
 struct PluginHost::Instance {
+  Instance() {
+    static std::atomic<std::uint64_t> next{1};
+    serial = next++;
+  }
+  std::uint64_t serial = 0;  // tells a later instance in the same slot apart
   std::string slotId;
   std::string plugin;  // PluginSlot::plugin as written in the project
   std::shared_ptr<juce::AudioProcessor> processor;  // what the graph runs
@@ -416,6 +437,32 @@ void PluginHost::applyState(Instance& instance, const std::vector<std::uint8_t>&
   instance.loadedAt = std::chrono::steady_clock::now();
 }
 
+void PluginHost::reloadProgram(Instance& instance, const std::vector<std::uint8_t>& state) {
+  juce::AudioProcessor* plugin = instance.inner;
+  if (plugin == nullptr || state.empty() || !reloadsProgramAfterState(instance.plugin) || plugin->getNumPrograms() < 2) return;
+  const int program = plugin->getCurrentProgram();
+  plugin->setCurrentProgram(program == 0 ? 1 : 0);
+  flush(instance);
+  plugin->setCurrentProgram(program);
+  flush(instance);
+  {
+    const juce::ScopedLock lock(instance.processor->getCallbackLock());
+    plugin->setStateInformation(state.data(), static_cast<int>(state.size()));
+  }
+  flush(instance);
+}
+
+void PluginHost::reloadProgramLater(const Instance& instance, const std::vector<std::uint8_t>& state) {
+  if (!reloadsProgramAfterState(instance.plugin)) return;
+  // A new instance is prepared by the graph owner right after sync() (Transport), so
+  // the reload runs once that is done: on the message loop, after this message.
+  const std::weak_ptr<int> alive = alive_;
+  juce::MessageManager::callAsync([this, alive, slot = instance.slotId, serial = instance.serial, state] {
+    if (alive.expired()) return;
+    if (Instance* current = find(slot); current != nullptr && current->serial == serial) reloadProgram(*current, state);
+  });
+}
+
 std::unique_ptr<PluginHost::Instance> PluginHost::create(const PluginSlot& slot, const std::vector<std::uint8_t>* explicitState,
                                                          bool throwOnFailure) {
   // Undo of a removal: the parked plugin comes back as it was.
@@ -441,7 +488,10 @@ std::unique_ptr<PluginHost::Instance> PluginHost::create(const PluginSlot& slot,
     std::unique_ptr<juce::AudioProcessor> processor = instantiate(info, session_.project().sampleRate, kInitialBlockSize);
     instance->inner = &StereoAdapter::unwrap(*processor);
     instance->processor = std::shared_ptr<juce::AudioProcessor>(processor.release(), deleteOnMessageThread);
-    if (state) applyState(*instance, *state);
+    if (state) {
+      applyState(*instance, *state);
+      reloadProgramLater(*instance, *state);
+    }
   } catch (const CommandError& e) {
     if (throwOnFailure) throw;
     instance->processor.reset();
@@ -590,6 +640,8 @@ json PluginHost::slotStatus(const Project& project) const {
     json j = {{"slot", slot.id}, {"plugin", slot.plugin}, {"owner", owner}, {"role", role}};
     if (slot.bypass) j["bypass"] = true;
     if (!slot.preset.empty()) j["preset"] = slot.preset;
+    // The loaded program, when it says more than the preset name.
+    if (const std::string program = programName(slot.id); !program.empty() && program != slot.preset) j["program"] = program;
     const Instance* instance = find(slot.id);
     j["loaded"] = instance != nullptr && instance->inner != nullptr;
     if (instance != nullptr && instance->inner == nullptr) j["error"] = instance->error;
@@ -613,7 +665,19 @@ json PluginHost::slotStatus(const Project& project) const {
 std::vector<std::uint8_t> PluginHost::stateOf(std::string_view slotId) const { return readState(requireLoaded(slotId)); }
 
 void PluginHost::setStateOf(std::string_view slotId, const std::vector<std::uint8_t>& state) {
-  applyState(requireLoaded(slotId), state);
+  Instance& instance = requireLoaded(slotId);
+  applyState(instance, state);
+  reloadProgram(instance, state);
+}
+
+std::string PluginHost::programName(std::string_view slotId) const {
+  const Instance* instance = find(slotId);
+  if (instance == nullptr || instance->inner == nullptr) return {};
+  juce::AudioProcessor& plugin = *instance->inner;
+  const int count = plugin.getNumPrograms();
+  const int current = plugin.getCurrentProgram();
+  if (count <= 1 || current < 0 || current >= count) return {};
+  return utf8(plugin.getProgramName(current).trim());
 }
 
 // --- Session hooks -----------------------------------------------------------------
@@ -643,6 +707,7 @@ void PluginHost::restoreState(const PluginSlot& slot, const std::vector<std::uin
   // sample library load twice.
   if (instance->hasStateHash && instance->stateHash == hashOf(state)) return;
   applyState(*instance, state);
+  reloadProgram(*instance, state);
 }
 
 // --- editor windows ----------------------------------------------------------------

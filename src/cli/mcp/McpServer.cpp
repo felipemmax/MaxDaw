@@ -97,8 +97,10 @@ json defaultTools() {
   tools.push_back(tool(
       "maxdaw_help",
       "Discover MaxDaw commands. No topic: every command name grouped by prefix. A group ('track'): its "
-      "commands with one-line summaries. A command ('track.add'): params schema and examples.",
-      schema::object({schema::str("topic", "Group, prefix or full command name")})));
+      "commands with one-line summaries. A command ('track.add'): params schema and examples; format 'text' "
+      "gives the same as compact text, one line per param.",
+      schema::object({schema::str("topic", "Group, prefix or full command name"),
+                      schema::str("format", "json (default) or text (compact)").oneOf({"json", "text"})})));
   tools.push_back(tool(
       "maxdaw_run",
       "Run one MaxDaw command ({command, params}) or several as one atomic undo step ({commands: [{cmd, "
@@ -166,11 +168,18 @@ class McpServer {
 
   // Handles one incoming message; nullopt = nothing to send (a notification).
   std::optional<json> handle(const json& message) {
+    // JSON-RPC ids are strings, numbers or null; anything else is never echoed.
+    const bool validId = message.is_object() && message.contains("id") &&
+                         (message["id"].is_string() || message["id"].is_number() || message["id"].is_null());
     if (!message.is_object() || !message.contains("method") || !message["method"].is_string()) {
       // A response to something we never asked, or garbage.
-      if (message.is_object() && (message.contains("result") || message.contains("error"))) return std::nullopt;
-      return failure(nullptr, kInvalidRequest, "Expected a JSON-RPC 2.0 request object with a string 'method'");
+      if (message.is_object() && !message.contains("method") && (message.contains("result") || message.contains("error")))
+        return std::nullopt;
+      return failure(validId ? message["id"] : json(nullptr), kInvalidRequest,
+                     "Expected a JSON-RPC 2.0 request object with a string 'method'");
     }
+    if (message.contains("id") && !validId)
+      return failure(nullptr, kInvalidRequest, "A request 'id' must be a string, a number or null");
     const bool isNotification = !message.contains("id");
     const json id = isNotification ? json(nullptr) : message["id"];
     const std::string method = message["method"].get<std::string>();
@@ -190,6 +199,11 @@ class McpServer {
   static json failure(const json& id, int code, const std::string& message) {
     return json{{"jsonrpc", "2.0"}, {"id", id}, {"error", json{{"code", code}, {"message", message}}}};
   }
+
+  // JSON-RPC batches (an array of messages) exist in protocol 2025-03-26 (and plain
+  // JSON-RPC 2.0 under 2024-11-05); 2025-06-18 removed them.
+  bool acceptsBatches() const { return negotiated_ == "2025-03-26" || negotiated_ == "2024-11-05"; }
+  const std::string& negotiatedVersion() const { return negotiated_; }
 
  private:
   json dispatch(const std::string& method, const json& params) {
@@ -211,12 +225,19 @@ class McpServer {
   }
 
   json initialize(const json& params) {
-    if (const auto info = params.find("clientInfo"); info != params.end() && info->is_object())
-      identify(juce::String::fromUTF8(info->value("name", "").c_str()).trim().substring(0, 64).toStdString());
+    const auto requestedIt = params.find("protocolVersion");
+    if (requestedIt != params.end() && !requestedIt->is_string())
+      throw ProtocolError{kInvalidParams, "initialize: 'protocolVersion' must be a string such as \"2025-06-18\""};
+    if (const auto info = params.find("clientInfo"); info != params.end() && info->is_object()) {
+      const auto name = info->find("name");
+      if (name != info->end() && name->is_string())
+        identify(juce::String::fromUTF8(name->get_ref<const std::string&>().c_str()).trim().substring(0, 64).toStdString());
+    }
     std::string version = kProtocolVersions[0];
-    const std::string requested = params.value("protocolVersion", "");
+    const std::string requested = requestedIt != params.end() ? requestedIt->get<std::string>() : std::string();
     for (const char* known : kProtocolVersions)
       if (requested == known) version = known;
+    negotiated_ = version;
     return json{{"protocolVersion", version},
                 {"capabilities", json{{"tools", json{{"listChanged", false}}}}},
                 {"serverInfo", json{{"name", "maxdaw"}, {"version", kVersion}}},
@@ -241,9 +262,10 @@ class McpServer {
         std::string toolName = name;
         for (auto& c : toolName)
           if (c == '.') c = '_';
-        tools.push_back(json{{"name", toolName},
-                             {"description", spec.value("summary", name)},
-                             {"inputSchema", spec.value("params", schema::none())}});
+        // "aliases" is MaxDaw's own keyword; a tool schema keeps to plain JSON Schema.
+        json inputSchema = spec.value("params", schema::none());
+        inputSchema.erase("aliases");
+        tools.push_back(json{{"name", toolName}, {"description", spec.value("summary", name)}, {"inputSchema", inputSchema}});
       }
     } catch (const CommandError&) {
       // No host: the default tools still work once one can be started.
@@ -259,7 +281,12 @@ class McpServer {
     const ProgressScope progress(*this, params);
 
     try {
-      if (name == "maxdaw_help") return textResult(dump(runCommand("help", arguments)));
+      if (name == "maxdaw_help") {
+        const json help = runCommand("help", arguments);
+        if (arguments.contains("format") && arguments["format"] == "text" && help.contains("text") && help["text"].is_string())
+          return textResult(help["text"].get<std::string>());
+        return textResult(dump(help));
+      }
       if (name == "maxdaw_overview") {
         const json overview = runCommand("project.overview", json::object());
         return textResult(overview.value("text", dump(overview)));
@@ -292,12 +319,16 @@ class McpServer {
       const json params = arguments.contains("params") && arguments["params"].is_object() ? arguments["params"] : json::object();
       return runCommand(arguments["command"].get<std::string>(), params);
     }
+    const auto atomic = arguments.find("atomic");
+    if (atomic != arguments.end() && !atomic->is_boolean())
+      throw CommandError(errc::invalid, "maxdaw_run: 'atomic' must be true or false, got " + dump(*atomic),
+                         "Leave it out for an atomic batch (one undo step, all or nothing).");
     json commands = arguments["commands"];
     for (auto& entry : commands)
       if (entry.is_object() && entry.contains("cmd") && entry["cmd"].is_string() && entry.contains("params") &&
           entry["params"].is_object())
         entry["params"] = withAbsolutePaths(entry["cmd"].get<std::string>(), entry["params"]);
-    return callHost("batch", json{{"commands", std::move(commands)}, {"atomic", arguments.value("atomic", true)}});
+    return callHost("batch", json{{"commands", std::move(commands)}, {"atomic", atomic == arguments.end() || atomic->get<bool>()}});
   }
 
   // maxdaw_comments: {action, ...} -> comment.<action> with the rest as its params.
@@ -458,6 +489,7 @@ class McpServer {
 
   HostOptions options_;
   bool allTools_;
+  std::string negotiated_;  // protocol version agreed in initialize; empty before
   RpcClient client_;
   InstanceInfo host_;
   std::map<std::string, json> schemas_;
@@ -487,13 +519,37 @@ int runMcpServer(const HostOptions& options) {
       writeLine(McpServer::failure(nullptr, kParseError, "Parse error: each line must be one JSON-RPC 2.0 message"));
       continue;
     }
-    try {
-      if (const auto response = server.handle(message)) writeLine(*response);
-    } catch (const std::exception& e) {
-      // Never let one bad message end the session.
-      if (message.is_object() && message.contains("id"))
-        writeLine(McpServer::failure(message["id"], -32603, std::string("Internal error: ") + e.what()));
+    // Never let one bad message end the session.
+    const auto handleOne = [&server](const json& one) -> std::optional<json> {
+      try {
+        return server.handle(one);
+      } catch (const std::exception& e) {
+        const bool echoable = one.is_object() && one.contains("id") && (one["id"].is_string() || one["id"].is_number());
+        if (!one.is_object() || !one.contains("id")) return std::nullopt;
+        return McpServer::failure(echoable ? one["id"] : json(nullptr), -32603, std::string("Internal error: ") + e.what());
+      }
+    };
+    if (!message.is_array()) {
+      if (const auto response = handleOne(message)) writeLine(*response);
+      continue;
     }
+    if (!server.acceptsBatches()) {
+      writeLine(McpServer::failure(
+          nullptr, kInvalidRequest,
+          "JSON-RPC batches are not supported" +
+              (server.negotiatedVersion().empty() ? std::string(" before initialize")
+                                                  : " by protocol version " + server.negotiatedVersion()) +
+              "; send one message per line"));
+      continue;
+    }
+    if (message.empty()) {
+      writeLine(McpServer::failure(nullptr, kInvalidRequest, "An empty batch is not a request"));
+      continue;
+    }
+    json responses = json::array();
+    for (const auto& one : message)
+      if (auto response = handleOne(one)) responses.push_back(std::move(*response));
+    if (!responses.empty()) writeLine(responses);
   }
   return 0;
 }

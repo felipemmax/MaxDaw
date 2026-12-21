@@ -44,12 +44,13 @@ hear. MaxDaw is designed around that:
 | | |
 |---|---|
 | **Composition** | MIDI clips, a compact text notation for notes, chords and drums, quantize, humanize, transpose, velocity and CC editing, music theory helpers (scales, chords, GM drums) |
-| **Sound** | Built-in synth, drum and sampler instruments with a library of ready-to-play presets; built-in effects (EQ, compressor, limiter, reverb, delay, chorus, gain); VST3 and VST2 plugin hosting with scan, parameters, presets and editor windows |
+| **Sound** | Built-in synth, drum and sampler instruments with a library of ready-to-play presets; built-in effects (EQ, compressor, limiter, reverb, delay, chorus, gain); VST3 and VST2 plugin hosting (VST2 through the open FST headers, can be switched off at build time) with scan, parameters, presets and editor windows; sample-player sounds (Kontakt, BBC Symphony Orchestra) set up once and reused by name |
 | **Mixing** | Volume, pan, mute/solo, sends, master bus, automation, markers, tempo and time-signature maps |
 | **Audio** | Realtime playback and recording, audio and MIDI device selection, metronome, MIDI import/export |
-| **Render & analysis** | Offline bounce to WAV/FLAC with stems and loudness, spectrum and stereo analysis |
-| **GUI** | Arrange view, piano roll with velocity lane, mixer — all driving the same commands |
-| **Agents** | CLI with JSON I/O and meaningful exit codes, stdio MCP server, atomic `batch`, undo/redo, project overview in one call |
+| **Render & analysis** | Offline bounce to WAV/FLAC with stems; loudness, true peak, spectrum, stereo and per-track levels; waits for sample players to finish loading before it plays (render settle) and warns about instruments or notes that made no sound |
+| **Collaboration** | Comments anchored to the project, a bar range, a track, a clip, a few notes or a plugin parameter, with replies, questions and resolutions; agents work through them as a queue and the human sees every agent edit live |
+| **GUI** | Arrange view, piano roll with velocity lane, mixer, comments panel — all driving the same commands |
+| **Agents** | CLI with JSON I/O and meaningful exit codes, stdio MCP server, atomic `batch`, undo/redo, project overview in one call, progress reports for long commands, screenshots of the window |
 
 ![MaxDaw piano roll](docs/images/screenshot-pianoroll.png)
 
@@ -139,8 +140,10 @@ C4:q!mf           velocity (!1..!127 or ppp..fff)
 
 ## Use it from an AI agent (MCP)
 
-`maxdaw mcp` is a stdio MCP server with five tools: `maxdaw_help`, `maxdaw_run`,
-`maxdaw_overview`, `maxdaw_write_notes` and `maxdaw_render`.
+`maxdaw mcp` is a stdio MCP server with six tools: `maxdaw_overview`, `maxdaw_help`,
+`maxdaw_run`, `maxdaw_comments`, `maxdaw_write_notes` and `maxdaw_render`.
+[`docs/MCP.md`](docs/MCP.md) has the exact setup for Claude Code, Claude Desktop, Codex CLI,
+Cursor, VS Code with Copilot and Gemini CLI, and a sample session.
 
 **Claude Code**
 
@@ -165,9 +168,16 @@ Then ask for music: *"Make a 16-bar lo-fi loop at 82 bpm with Rhodes chords, a s
 a dusty drum groove, then render it and tell me if the mix is balanced."* Run
 `maxdaw host start --gui` to watch the agent work in the window and edit along with it.
 
+To ask for a change at an exact spot, select it in the window and press **Ctrl+Alt+M**
+(*Add comment*): "fill mais agressivo" on the drums in bars 5-6, "voicing embolado" on two
+notes. The agent reads its open comments, does the work, and resolves each one with a
+sentence saying what it changed; when it needs a decision from you, it asks with a question
+comment. See [`docs/COLLABORATION.md`](docs/COLLABORATION.md).
+
 Agents that prefer a shell can use the CLI directly: stdout is the JSON result, errors go to
 stderr as `{"error":{"code","message","hint"}}`, and the exit code is 0 ok, 1 command failed,
-2 usage, 3 host unreachable. `maxdaw batch` runs many commands as one atomic undo step.
+2 usage, 3 host unreachable. `maxdaw batch` runs many commands as one atomic undo step. Every
+agent, whatever its tool, starts at [`AGENTS.md`](AGENTS.md).
 
 ## Host and data
 
@@ -184,9 +194,13 @@ stderr as `{"error":{"code","message","hint"}}`, and the exit code is 0 ok, 1 co
 
 | Document | For |
 |---|---|
+| [`AGENTS.md`](AGENTS.md) | The entry point for every agent (and a quick start for humans): using MaxDaw or developing it |
+| [`docs/AGENT-GUIDE.md`](docs/AGENT-GUIDE.md) | Composing with MaxDaw as an agent: workflow, notation, instruments, mixing by measurement |
+| [`docs/COLLABORATION.md`](docs/COLLABORATION.md) | Comments between the human and agents, step by step |
+| [`docs/MCP.md`](docs/MCP.md) | Connecting MCP clients, the tools, a sample session |
 | [`docs/COMMANDS.md`](docs/COMMANDS.md) | Every command, its parameters and examples (generated) |
+| [`docs/DEVELOPING.md`](docs/DEVELOPING.md) | Changing MaxDaw: commands, devices, UI, tests, threads, releases |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Processes, RPC, project model, threading, undo — the contract |
-| [`AGENTS.md`](AGENTS.md) | Building, testing and adding commands; written for coding agents |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | How to contribute |
 | [`CHANGELOG.md`](CHANGELOG.md) | What changed in each version |
 

@@ -60,6 +60,15 @@ std::string cell(std::string value) {
   return out;
 }
 
+// " [undoable, long-running]", or "" for a plain command.
+std::string traitsText(const CommandSpec& spec) {
+  std::vector<std::string> traits;
+  if (spec.mutates) traits.push_back("undoable");
+  if (spec.thread == CommandThread::Worker) traits.push_back("long-running");
+  if (!spec.allowInBatch || spec.thread == CommandThread::Worker) traits.push_back("not allowed in batch");
+  return traits.empty() ? std::string() : " [" + text::join(traits, ", ") + "]";
+}
+
 // docs/COMMANDS.md: every command, grouped, with its params table and examples.
 // Deterministic (registry order), so a test can tell when the checked-in file is stale.
 std::string commandsMarkdown(const CommandRegistry& registry, std::string_view prefix) {
@@ -77,11 +86,8 @@ std::string commandsMarkdown(const CommandRegistry& registry, std::string_view p
       out += "\n## " + group + "\n";
     }
     out += "\n### " + spec->name + "\n\n" + spec->summary + ".";
-    std::vector<std::string> traits;
-    if (spec->mutates) traits.push_back("undoable");
-    if (spec->thread == CommandThread::Worker) traits.push_back("long-running");
-    if (!spec->allowInBatch || spec->thread == CommandThread::Worker) traits.push_back("not allowed in batch");
-    if (!traits.empty()) out += " *(" + text::join(traits, ", ") + ")*";
+    if (const std::string traits = traitsText(*spec); !traits.empty())
+      out += " *(" + traits.substr(2, traits.size() - 3) + ")*";
     out += "\n";
     if (!spec->details.empty()) out += "\n" + spec->details + "\n";
 
@@ -100,7 +106,9 @@ std::string commandsMarkdown(const CommandRegistry& registry, std::string_view p
           std::string description = schema.value("description", "");
           if (const auto it = schema.find("minimum"); it != schema.end()) description += "; min " + text::formatNumber(it->get<double>());
           if (const auto it = schema.find("maximum"); it != schema.end()) description += "; max " + text::formatNumber(it->get<double>());
-          out += "| `" + property.key() + "` | " + typeText(schema) + " | " + cell(fallback) + " | " + cell(description) + " |\n";
+          std::string name = "`" + property.key() + "`";
+          for (const auto& alias : schema::aliasesOf(spec->params, property.key())) name += " (or `" + alias + "`)";
+          out += "| " + name + " | " + typeText(schema) + " | " + cell(fallback) + " | " + cell(description) + " |\n";
         }
       }
     }
@@ -113,13 +121,64 @@ std::string commandsMarkdown(const CommandRegistry& registry, std::string_view p
   return out;
 }
 
+// `help <command> --text`: the spec as plain text, one line per param
+// ("--name* type = default: description"), for a reader that does not want JSON Schema.
+std::string specText(const CommandSpec& spec) {
+  std::string out = spec.name + ": " + spec.summary + traitsText(spec) + "\n";
+  if (!spec.details.empty()) out += spec.details + "\n";
+  const auto properties = spec.params.find("properties");
+  if (properties != spec.params.end() && !properties->empty()) {
+    std::set<std::string> required;
+    if (const auto it = spec.params.find("required"); it != spec.params.end())
+      for (const auto& name : *it) required.insert(name.get<std::string>());
+    out += "params (* = required):\n";
+    for (const bool wantRequired : {true, false}) {
+      for (const auto& property : properties->items()) {
+        if ((required.count(property.key()) > 0) != wantRequired) continue;
+        const json& schema = property.value();
+        std::string line = "  --" + property.key() + (wantRequired ? "*" : "");
+        for (const auto& alias : schema::aliasesOf(spec.params, property.key())) line += " (or --" + alias + ")";
+        std::string type = typeText(schema);
+        for (std::string::size_type at; (at = type.find(" \\| ")) != std::string::npos;) type.replace(at, 4, "|");
+        line += " " + type;
+        if (const auto it = schema.find("default"); it != schema.end()) line += " = " + it->dump();
+        const auto min = schema.find("minimum");
+        const auto max = schema.find("maximum");
+        if (min != schema.end() && max != schema.end())
+          line += " (" + text::formatNumber(min->get<double>()) + ".." + text::formatNumber(max->get<double>()) + ")";
+        else if (min != schema.end())
+          line += " (>= " + text::formatNumber(min->get<double>()) + ")";
+        else if (max != schema.end())
+          line += " (<= " + text::formatNumber(max->get<double>()) + ")";
+        out += line + ": " + schema.value("description", "") + "\n";
+      }
+    }
+  }
+  if (!spec.examples.empty()) {
+    out += "examples:\n";
+    for (const auto& example : spec.examples) out += "  " + example + "\n";
+  }
+  return out;
+}
+
 json help(CommandContext& context, const json& params) {
   const CommandRegistry& registry = context.registry();
   const std::string topic = params.value("topic", "");
+  const bool asText = params.value("format", "json") == "text";
   if (params.value("markdown", false)) return json{{"text", commandsMarkdown(registry, topic)}};
-  if (topic.empty()) return helpIndex(registry);
+  if (topic.empty()) {
+    json index = helpIndex(registry);
+    if (!asText) return index;
+    std::string out = text::join(index["commands"].get<std::vector<std::string>>(), " ") + "\n";
+    for (const auto& group : index["groups"].items())
+      out += group.key() + ": " + text::join(group.value().get<std::vector<std::string>>(), " ") + "\n";
+    return json{{"text", out + index["hint"].get<std::string>() + "\n"}};
+  }
 
-  if (const CommandSpec* spec = registry.find(topic)) return json(specToJson(*spec));
+  if (const CommandSpec* spec = registry.find(topic)) {
+    if (asText) return json{{"text", specText(*spec)}};
+    return json(specToJson(*spec));
+  }
 
   // "track" and "track." both list the group; "tr" lists whatever starts with it.
   auto matches = registry.list(topic.back() == '.' ? topic : topic + ".");
@@ -136,6 +195,11 @@ json help(CommandContext& context, const json& params) {
     throw CommandError(errc::notFound, "No command or group matches '" + topic + "'",
                        hint + "Run 'help' without a topic to list everything.");
   }
+  if (asText) {
+    std::string out;
+    for (const CommandSpec* spec : matches) out += spec->name + ": " + spec->summary + "\n";
+    return json{{"text", out}};
+  }
   json commands = json::object();
   for (const CommandSpec* spec : matches) commands[spec->name] = spec->summary;
   return json{{"commands", commands}};
@@ -151,12 +215,17 @@ void registerHelpCommands(CommandRegistry& registry) {
     spec.details =
         "Without a topic: all command names grouped by prefix. With a group or prefix "
         "(\"track\"): the matching commands with one-line summaries. With a full command "
-        "name: its spec, including the JSON Schema of its params.";
+        "name: its spec, including the JSON Schema of its params (an \"aliases\" object lists other names a "
+        "param answers to, e.g. track.set takes --track for --id). format=text returns {text}: the same as "
+        "plain text, one line per param (\"--name* type = default (min..max): description\"); the CLI asks "
+        "for it when given --text.";
     spec.params = schema::object({
         schema::str("topic", "Group, prefix or full command name"),
+        schema::str("format", "json: the spec as JSON Schema; text: compact text in {\"text\"}").oneOf({"json", "text"}).def("json"),
         schema::boolean("markdown", "Return the full reference as Markdown in {\"text\"} (docs/COMMANDS.md)").def(false),
     });
-    spec.examples = {"maxdaw help", "maxdaw help track", "maxdaw help track.add", "maxdaw help --markdown --text"};
+    spec.examples = {"maxdaw help", "maxdaw help track", "maxdaw help track.add", "maxdaw help clip.write --text",
+                     "maxdaw help --markdown --text"};
     registry.add(std::move(spec), help);
   }
   {

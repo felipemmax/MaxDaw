@@ -214,6 +214,10 @@ struct TrackRuntime {
   std::array<std::uint8_t, 128> sequenceNotes{};  // notes the sequence has sounding
   bool sustainSent = false;
   bool bendSent = false;
+  // The instrument was bypassed for at least one block: the MIDI of those blocks
+  // (note-offs included) never reached it, so whatever it still holds is released when
+  // it plays again.
+  bool instrumentSkipped = false;
   Meter meter;
 
   explicit TrackRuntime(int maxBlock) : input(2, maxBlock), buffer(2, maxBlock) {
@@ -970,6 +974,18 @@ void PlaybackGraph::process(const ProcessArgs& args) const {
     };
 
     // --- MIDI: what the instrument missed, housekeeping, the sequence, live input --------
+    const bool hasInstrument = node.instrument && node.instrument->active();
+    if (node.instrument && node.instrument->processor != nullptr && node.instrument->bypass) {
+      runtime.instrumentSkipped = true;
+    } else if (hasInstrument && runtime.instrumentSkipped) {
+      // Back from bypass: the note-offs (and pedal releases) sent meanwhile were lost.
+      for (int each = 0; each < 16; ++each) {
+        addMidi(0xB0 | each, 64, 0, 0);
+        addMidi(0xB0 | each, 123, 0, 0);
+      }
+      runtime.sustainSent = false;
+      runtime.instrumentSkipped = false;
+    }
     if (!runtime.carry.isEmpty()) {
       for (const auto metadata : runtime.carry) midi.addEvent(metadata.data, metadata.numBytes, 0);
       runtime.carry.clear();
@@ -1083,7 +1099,6 @@ void PlaybackGraph::process(const ProcessArgs& args) const {
     std::memcpy(trackL, runtime.input.getReadPointer(0), bytesFor(n));
     std::memcpy(trackR, runtime.input.getReadPointer(1), bytesFor(n));
 
-    const bool hasInstrument = node.instrument && node.instrument->active();
     const bool hasClips = !sequence.audioClips.empty();
     if (hasInstrument || hasClips || node.ownDelay != nullptr) {
       float* sourceL = scratch.source.getWritePointer(0);

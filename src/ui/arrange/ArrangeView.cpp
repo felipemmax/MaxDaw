@@ -299,4 +299,28 @@ void ArrangeView::zoomToFit() {
   state.setScrollBeats(0.0);
 }
 
+void ArrangeView::showRange(double start, double end) {
+  UiState& state = shell_.state;
+  const int width = std::max(100, canvas_.getWidth() - 40);
+  state.setPixelsPerBeat(width / std::max(1.0, end - start), start, UiState::kTimelinePad);
+  state.setScrollBeats(std::max(0.0, start));
+}
+
+void ArrangeView::fitTrackHeights() {
+  UiState& state = shell_.state;
+  const int rows = std::max<int>(1, static_cast<int>(shell_.project().tracks.size()));
+  if (canvas_.getHeight() > 0) state.setTrackHeight(canvas_.getHeight() / rows);
+  state.setScrollY(0);
+}
+
+std::pair<int, int> ArrangeView::rowsInView() const {
+  const UiState& state = shell_.state;
+  const int tracks = static_cast<int>(shell_.project().tracks.size());
+  const int height = std::max(1, state.trackHeight());
+  const int first = (state.scrollY() + height - 1) / height;
+  const int last = std::min(tracks - 1, (state.scrollY() + canvas_.getHeight()) / height - 1);
+  if (tracks == 0 || last < first) return {0, -1};
+  return {first, last};
+}
+
 }  // namespace maxdaw::ui

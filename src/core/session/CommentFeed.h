@@ -40,6 +40,7 @@ class CommentFeed {
     bool timedOut = false;
     bool shutdown = false;
     bool truncated = false;  // `since` was older than the oldest event kept
+    bool reset = false;      // the project was replaced after `since`: no events, re-read the comments
   };
 
   std::uint64_t revision() const;
@@ -54,6 +55,11 @@ class CommentFeed {
   // published, `timeout` passes or shutdown() is called, whichever comes first.
   WaitResult wait(std::uint64_t since, const Filter& filter, std::chrono::milliseconds timeout);
 
+  // The open project was replaced (opened, created, or reloaded with other comments):
+  // events before now name comments of another project. Wakes every waiter; a wait or
+  // since() with an older cursor returns at once with `reset` set.
+  void projectReplaced();
+
   // Wakes every waiter; later waits return immediately with `shutdown` set. The host
   // calls this before it joins its RPC threads.
   void shutdown();
@@ -66,6 +72,7 @@ class CommentFeed {
   std::condition_variable changed_;
   std::deque<CommentEvent> events_;
   std::uint64_t revision_ = 0;
+  std::uint64_t resetRevision_ = 0;  // revision of the last projectReplaced()
   bool shutdown_ = false;
 };
 

@@ -15,9 +15,11 @@
 
 namespace maxdaw {
 
-// A MIDI message captured while recording, placed on the timeline.
+// A MIDI message captured while recording, placed on the timeline. In beats, converted
+// with the tempo map that was playing when it was captured, so a tempo or sample-rate
+// change later in the take leaves it where it was played.
 struct RecordedMidi {
-  std::int64_t sample = 0;
+  double beat = 0;
   std::uint8_t size = 3;
   std::array<std::uint8_t, 3> data{};
 };
@@ -66,7 +68,9 @@ class Player {
   bool sync(int timeoutMs = 250);
 
   // Exclusive access for an offline render: after suspend() returns the processing
-  // thread outputs silence and uses neither a graph nor a processor.
+  // thread outputs silence and uses neither a graph nor a processor. Live input that
+  // arrives meanwhile is discarded, and the first block after resume() sends a panic,
+  // so a key released during the render does not leave its note hanging.
   void suspend();
   void resume();
 
@@ -120,7 +124,11 @@ class Player {
   void pump();  // graph swap + commands; processing thread, or message thread when detached
   void execute(const Command& command);
   void publish();
-  void addLive(std::uint64_t track, int offset, std::uint8_t status, std::uint8_t d1, std::uint8_t d2);
+  // False when this block's live events are full (the event is not added).
+  bool addLive(std::uint64_t track, int offset, std::uint8_t status, std::uint8_t d1, std::uint8_t d2,
+               std::uint8_t size = 3);
+  // Empties the live input queue unplayed; the next block that plays sends a panic.
+  void discardLiveInput();
   void renderClick(float* left, float* right, int numSamples, std::int64_t position, bool playing);
 
   // Message thread.
@@ -157,6 +165,7 @@ class Player {
   bool jumped_ = false;
   bool release_ = false;
   bool panic_ = false;
+  bool liveLost_ = false;  // live input was discarded unplayed
   bool graphChanged_ = false;
   bool metronome_ = false;
   float metronomeGain_ = 0.5f;
