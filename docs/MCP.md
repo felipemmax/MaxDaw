@@ -173,7 +173,7 @@ session (Claude Code's `clientInfo`, so the agent's comment is signed `claude-co
 
 ```
 > {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"claude-code","version":"1"}}}
-< {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","serverInfo":{"name":"maxdaw","version":"0.1.1"},"instructions":"MaxDaw is a DAW driven by commands. ...",...}}
+< {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","serverInfo":{"name":"maxdaw","version":"0.2.0"},"instructions":"MaxDaw is a DAW driven by commands. ...",...}}
 > {"jsonrpc":"2.0","method":"notifications/initialized"}
 > {"jsonrpc":"2.0","id":2,"method":"tools/list"}
 < ... maxdaw_help, maxdaw_run, maxdaw_overview, maxdaw_comments, maxdaw_write_notes, maxdaw_render
