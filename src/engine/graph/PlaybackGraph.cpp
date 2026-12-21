@@ -6,6 +6,7 @@
 
 #include "core/model/Validation.h"
 #include "core/util/Files.h"
+#include "engine/plugins/PluginPlayHead.h"
 #include "engine/plugins/StereoAdapter.h"
 
 namespace maxdaw {
@@ -900,6 +901,23 @@ void PlaybackGraph::process(const ProcessArgs& args) const {
   const std::int64_t position = args.position;
   const double beatStart = timebase_.sampleToBeat(position);
   const double beatEnd = args.playing ? timebase_.sampleToBeat(position + n) : beatStart;
+  {
+    // The transport as third-party plugins see it through their play head (tempo
+    // sync; a VST2 plugin's time info) for the processBlock calls below.
+    const auto& signature = timebase_.signatureAt(beatStart);
+    juce::AudioPlayHead::PositionInfo info;
+    info.setTimeInSamples(position);
+    info.setTimeInSeconds(static_cast<double>(position) / config_.sampleRate);
+    info.setPpqPosition(beatStart);
+    info.setPpqPositionOfLastBarStart(timebase_.barLineAtOrBefore(beatStart));
+    info.setBpm(timebase_.bpmAtBeat(beatStart));
+    info.setTimeSignature(juce::AudioPlayHead::TimeSignature{static_cast<int>(std::lround(signature.barLength / signature.beatUnit)),
+                                                             static_cast<int>(std::lround(4.0 / signature.beatUnit))});
+    info.setIsPlaying(args.playing);
+    info.setIsLooping(args.playing && loop_.enabled);
+    if (loop_.enabled) info.setLoopPoints(juce::AudioPlayHead::LoopPoints{loop_.start, loop_.end});
+    PluginPlayHead::setPosition(info);
+  }
 
   float* masterL = scratch.master.getWritePointer(0);
   float* masterR = scratch.master.getWritePointer(1);

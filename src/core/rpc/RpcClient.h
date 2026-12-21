@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -26,11 +27,17 @@ class RpcClient {
   bool isConnected() const;
   void close();
 
+  // Receives the host's progress notifications for the call in flight (Protocol.h),
+  // on the calling thread, in order, before call() returns.
+  using ProgressHandler = std::function<void(double fraction, const std::string& message)>;
+
   // Sends one request and waits for its response; `timeoutMs <= 0` waits as long
-  // as the connection lives. A failed command rethrows the host's CommandError
-  // unchanged (code, message, hint). A dropped connection or a timeout throws
-  // E_CONNECTION and closes the client.
-  json call(const std::string& method, const json& params = json::object(), int timeoutMs = 0);
+  // as the connection lives (progress notifications do not extend a timeout). A
+  // failed command rethrows the host's CommandError unchanged (code, message,
+  // hint). A dropped connection or a timeout throws E_CONNECTION and closes the
+  // client. An exception thrown by `onProgress` is ignored.
+  json call(const std::string& method, const json& params = json::object(), int timeoutMs = 0,
+            const ProgressHandler& onProgress = {});
 
  private:
   struct Impl;

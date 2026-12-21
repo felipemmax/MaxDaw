@@ -67,9 +67,9 @@ std::string layoutText(juce::AudioProcessor& processor) {
 
 // One pass of test audio through the processor on this thread, as a render would:
 // instruments get CC1/CC11 and C4, E4 and C1 (a GM kick) held for `noteSec`,
-// effects a 440 Hz sine. Returns the output peak; `seconds` is the wall-clock time
-// it took.
-float playOnce(juce::AudioProcessor& processor, bool instrument, double noteSec, double& seconds) {
+// effects a 440 Hz sine. Returns the peak of the finite output samples; `seconds` is
+// the wall-clock time it took, `nonFinite` is set when any sample was NaN or infinite.
+float playOnce(juce::AudioProcessor& processor, bool instrument, double noteSec, double& seconds, bool& nonFinite) {
   const int channels = juce::jmax(2, processor.getTotalNumInputChannels(), processor.getTotalNumOutputChannels());
   juce::AudioBuffer<float> buffer(channels, kBlockSize);
   juce::MidiBuffer midi;
@@ -103,7 +103,16 @@ float playOnce(juce::AudioProcessor& processor, bool instrument, double noteSec,
       const juce::ScopedLock lock(processor.getCallbackLock());
       processor.processBlock(buffer, midi);
     }
-    for (int ch = 0; ch < 2; ++ch) peak = std::max(peak, buffer.getMagnitude(ch, 0, kBlockSize));
+    for (int ch = 0; ch < 2; ++ch) {
+      const float* samples = buffer.getReadPointer(ch);
+      for (int i = 0; i < kBlockSize; ++i) {
+        if (!std::isfinite(samples[i])) {
+          nonFinite = true;
+          continue;
+        }
+        peak = std::max(peak, std::abs(samples[i]));
+      }
+    }
   }
   seconds = std::chrono::duration<double>(Clock::now() - started).count();
   return peak;
@@ -166,10 +175,11 @@ json checkAudio(juce::AudioProcessor& processor, bool instrument, const Options&
   int attempts = 0;
   double speed = 0.0;
   bool audible = false;
+  bool nonFinite = false;
   for (;;) {
     ++attempts;
     double seconds = 0.0;
-    const float pass = playOnce(processor, instrument, options.noteSec, seconds);
+    const float pass = playOnce(processor, instrument, options.noteSec, seconds, nonFinite);
     // How many times faster than real time the plugin rendered (first pass).
     if (attempts == 1) speed = std::round((options.noteSec + kTailSec) / std::max(seconds, 1.0e-6) * 10.0) / 10.0;
     peak = std::max(peak, pass);
@@ -181,6 +191,8 @@ json checkAudio(juce::AudioProcessor& processor, bool instrument, const Options&
     juce::Thread::sleep(1000);
   }
   json audio = {{"peakDb", toDb(peak)}, {"silent", !audible}, {"speed", speed}};
+  // NaN or infinite samples: a broken plugin, or a host interface it disagrees with.
+  if (nonFinite) audio["nonFinite"] = true;
   if (attempts > 1) {
     audio["attempts"] = attempts;
     audio["waitedMs"] = elapsedMs(started);

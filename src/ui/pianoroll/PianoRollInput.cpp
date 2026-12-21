@@ -93,6 +93,9 @@ void Editor::paneMouseDown(Pane which, const juce::MouseEvent& e) {
     case Pane::Lane:
       laneMouseDown(e);
       break;
+    case Pane::Comments:
+      commentsMouseDown(e);
+      break;
     case Pane::Divider:
       gesture_.mode = Mode::LaneHeight;
       gesture_.down = e.getScreenPosition().toFloat();
@@ -116,6 +119,7 @@ void Editor::paneMouseDrag(Pane, const juce::MouseEvent& e) {
       break;
     case Mode::ClipLength:
     case Mode::EditCursor:
+    case Mode::TimeRange:
       rulerMouseDrag(e);
       break;
     case Mode::Keys:
@@ -154,12 +158,19 @@ void Editor::paneMouseMove(Pane which, const juce::MouseEvent& e) {
   } else if (which == Pane::Ruler) {
     pane(Pane::Ruler).setMouseCursor(nearClipEnd(e.position.x) ? juce::MouseCursor::LeftRightResizeCursor
                                                                : juce::MouseCursor::NormalCursor);
+  } else if (which == Pane::Comments) {
+    const std::vector<ClipComment> comments = clipComments();
+    const ClipComment* hit = commentInStrip(comments, e.position);
+    setHoveredComment(hit != nullptr ? hit->mark.id : std::string());
+    pane(Pane::Comments).setMouseCursor(hit != nullptr ? juce::MouseCursor::PointingHandCursor
+                                                       : juce::MouseCursor::NormalCursor);
   }
   updateHoverStatus(which, e.position);
 }
 
-void Editor::paneMouseExit(Pane) {
+void Editor::paneMouseExit(Pane which) {
   setHoverPitch(-1);
+  if (which == Pane::Comments) setHoveredComment({});
   showStatus({});
 }
 
@@ -194,7 +205,7 @@ void Editor::paneWheel(Pane which, const juce::MouseEvent& e, const juce::MouseW
   float delta = wheel.deltaY != 0.0f ? wheel.deltaY : wheel.deltaX;
   if (wheel.isReversed) delta = -delta;
   if (delta == 0.0f) return;
-  const bool sharesTime = which == Pane::Grid || which == Pane::Ruler || which == Pane::Lane;
+  const bool sharesTime = which == Pane::Grid || which == Pane::Ruler || which == Pane::Lane || which == Pane::Comments;
   const bool sharesPitch = which == Pane::Grid || which == Pane::Keys;
   if (e.mods.isCommandDown()) {
     zoomTime(std::exp(static_cast<double>(delta) * 0.9),
@@ -242,6 +253,9 @@ void Editor::gridMouseDown(const juce::MouseEvent& e) {
 
   if (e.mods.isRightButtonDown()) {
     gesture_.mode = Mode::Erase;
+    // A right-click on a note erases it; on empty space, released without dragging
+    // over notes, it opens the menu (comment on the selected notes).
+    gesture_.menuOnClick = shell_ != nullptr && noteAt(position, nullptr) < 0;
     eraseAt(position);
     return;
   }
@@ -450,7 +464,11 @@ void Editor::rulerMouseDown(const juce::MouseEvent& e) {
     gesture_.clipLength = ref.clip->length;
     return;
   }
+  // A click places the edit cursor; a drag selects a time range (with a window to
+  // keep it in) and leaves the cursor where it was.
   gesture_.mode = Mode::EditCursor;
+  gesture_.cursorAtDown = editCursor_;
+  gesture_.timeAnchor = snapped(xToBeat(e.position.x), e.mods.isShiftDown());
   rulerMouseDrag(e);
 }
 
@@ -462,9 +480,16 @@ void Editor::rulerMouseDrag(const juce::MouseEvent& e) {
   if (gesture_.mode == Mode::ClipLength) {
     gesture_.moved = true;
     gesture_.clipLength = std::max(minimumNoteLength(e.mods.isShiftDown()), beat - ref.clip->start);
-  } else {
+  } else if (gesture_.mode == Mode::EditCursor && shell_ != nullptr &&
+             gesture_.down.getDistanceFrom(e.position) > kClickTolerance) {
+    gesture_.mode = Mode::TimeRange;
+    gesture_.moved = true;
+    editCursor_ = gesture_.cursorAtDown;
+  } else if (gesture_.mode == Mode::EditCursor) {
     editCursor_ = beat;
   }
+  if (gesture_.mode == Mode::TimeRange)
+    setTimeRange(std::min(gesture_.timeAnchor, beat), std::max(gesture_.timeAnchor, beat));
   repaintContent();
 }
 
@@ -691,7 +716,10 @@ void Editor::finishGesture() {
       justDrawnAt_ = juce::Time::getMillisecondCounter();
       break;
     case Mode::Erase:
-      commitErase(gesture);
+      if (gesture.menuOnClick && !gesture.moved && gesture.originals.empty())
+        showCommentMenu(Pane::Grid, gesture.down);
+      else
+        commitErase(gesture);
       break;
     case Mode::RubberBand:
       if (!gesture.moved) {
@@ -705,7 +733,10 @@ void Editor::finishGesture() {
       commitClipLength(gesture);
       break;
     case Mode::EditCursor:
+      clearTimeRange();
       seekTransport(editCursor_);
+      break;
+    case Mode::TimeRange:
       break;
     case Mode::VelocityDrag:
     case Mode::VelocityLine:
@@ -737,11 +768,16 @@ bool Editor::keyPressed(const juce::KeyPress& key) {
   if (key.isKeyCode(juce::KeyPress::escapeKey)) {
     if (gesture_.mode != Mode::None)
       cancelGesture({});
+    else if (selection_.empty() && timeSelectionShown())
+      clearTimeRange();
     else
       setSelection({});
     return true;
   }
   if (gesture_.mode != Mode::None) return true;  // no edits from the keyboard in the middle of a drag
+
+  // The window's "add comment" key, here for the selected notes.
+  if (command && mods.isAltDown() && letter == 'M') return commentOnSelection();
 
   if (key.isKeyCode(juce::KeyPress::deleteKey) || key.isKeyCode(juce::KeyPress::backspaceKey)) {
     deleteSelection();

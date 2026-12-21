@@ -12,7 +12,7 @@ accepts `gesture` (see docs/ARCHITECTURE.md, section 5).
 
 Measure an audio file, or one track of the project, without listening. *(long-running, not allowed in batch)*
 
-Pass a file, or a track (rendered offline on its own, post-fader, for the range). Result: durationSec, peakDb, truePeakDb, rmsDb, crestDb, lufs, dcOffset, clipping, silent, silence{leadingSec,trailingSec,regions}, loudness{stepSec,lufs[]} over time, spectrum{subDb,bassDb,lowMidDb,midDb,highMidDb,highDb,centroidHz} (bands 20-60, 60-250, 250-500, 500-2k, 2k-6k, 6k-20k Hz; dB relative to the total), stereo{correlation,width,balanceDb}. The PNGs (1200x400, labelled axes) are for a vision model.
+Pass a file, or a track (rendered offline on its own, post-fader, for the range). Result: durationSec, peakDb, truePeakDb, rmsDb, crestDb, lufs, dcOffset, clipping, silent, silence{leadingSec,trailingSec,regions}, loudness{stepSec,lufs[]} over time, spectrum{subDb,bassDb,lowMidDb,midDb,highMidDb,highDb,centroidHz} (bands 20-60, 60-250, 250-500, 500-2k, 2k-6k, 6k-20k Hz; dB relative to the total), stereo{correlation,width,balanceDb}. The PNGs (1200x400, labelled axes) are for a vision model. A track is rendered like the render command does, waiting for freshly loaded sample players (waitedSec).
 
 | Param | Type | Default | Description |
 |---|---|---|---|
@@ -899,6 +899,7 @@ Sample players (Kontakt, Komplete Kontrol, BBC Symphony Orchestra) cannot be tol
 | `notes` | string |  | Anything else a player must know (CC assignments, velocity layers, tempo-synced loops) |
 | `overwrite` | boolean | `false` | Replace an existing entry of the same name |
 | `range` | object |  | Playable range, {"low": "E1", "high": "C6"} (note names or MIDI numbers) |
+| `settleSec` | number |  | Seconds a freshly loaded instance needs before it plays every note (sample streaming); an offline render waits until the slot has been loaded this long. Default: 12 for third-party instruments; min 0; max 60 |
 | `tags` | array |  | Search tags, e.g. ["piano","upright","soft"] |
 
 ```
@@ -1272,10 +1273,11 @@ maxdaw plugin.getParam --slot p1 --param cutoff
 
 Known plugins: built-in devices and scanned VST plugins.
 
-Ids are what track.setInstrument and fx.add take: builtin:<name>, vst3:<name>, vst2:<name>.
+Ids are what track.setInstrument and fx.add take: builtin:<name>, vst3:<name>, vst2:<name>. A plugin installed both as VST3 and as VST2 is listed once, as VST3 (bare names resolve to it too); its VST2 build stays usable by id and is listed with format=vst2 or all=true, with vst3 naming the VST3 build. vst2Hidden counts the VST2 builds left out. skipped: plugin files the last plugin.scan saw but this build cannot host ([{file, format, reason, vst3?}]).
 
 | Param | Type | Default | Description |
 |---|---|---|---|
+| `all` | boolean | `false` | Also list the VST2 build of plugins that are installed as VST3 too |
 | `format` | builtin \| vst3 \| vst2 |  | Only one format |
 | `kind` | instrument \| effect |  | Only instruments or only effects |
 | `query` | string |  | Words that must appear in the id, name, vendor or category |
@@ -1304,7 +1306,7 @@ maxdaw plugin.loadState --slot p1 --file C:/Music/pad.state
 
 List a plugin's parameters (value 0..1 and display text); filter with query.
 
-Large plugins expose thousands of parameters: use query and limit/offset. 'properties' lists the text settings of built-in devices (the sampler's file and folder).
+Large plugins expose thousands of parameters: use query and limit/offset. 'properties' lists the text settings of built-in devices (the sampler's file and folder). latencySamples is the plugin's current latency, the one playback and render compensate for.
 
 | Param | Type | Default | Description |
 |---|---|---|---|
@@ -1349,7 +1351,7 @@ maxdaw plugin.saveState --slot p1 --file C:/Music/pad.state
 
 Find installed plugins (new or changed files only, each in a safe child process). *(long-running, not allowed in batch)*
 
-Scans the standard VST3 folders plus any extra paths (remembered for later scans). Every plugin file is loaded in a separate process with a timeout, so a plugin that crashes or hangs is blacklisted instead of taking the host down. Results are cached in <data>/plugin-cache.json by path, size and modification time, so a second scan is instant. Run it after installing plugins; then plugin.list.
+Scans the standard VST3 and VST2 folders (VST2: VST_PATH, Program Files\VstPlugins, Program Files\Steinberg\VstPlugins, Common Files\VST2) plus any extra paths (remembered for later scans). Every plugin file is loaded in a separate process with a timeout, so a plugin that crashes or hangs is blacklisted instead of taking the host down. Results are cached in <data>/plugin-cache.json by path, size and modification time, so a second scan is instant. Run it after installing plugins; then plugin.list. Plugin files this build cannot host (32-bit VST2; any VST2 when built with MAXDAW_VST2=OFF) are listed under skipped [{file, format, reason, vst3?}], vst3 naming an installed VST3 version of the same plugin. Progress (file by file) goes to the caller as it happens.
 
 | Param | Type | Default | Description |
 |---|---|---|---|
@@ -1427,6 +1429,8 @@ maxdaw plugin.showEditor --slot p1
 ### plugin.slots
 
 Every plugin slot of the project: owner, plugin, loaded or why not.
+
+latencySamples: what the graph compensates for the slot. settlingSec (only while > 0): seconds until a freshly loaded sample player has settled; an offline render started now pre-rolls that long first.
 
 ```
 maxdaw plugin.slots
@@ -1558,8 +1562,8 @@ maxdaw project.undo --steps 3
 Bounce the project to an audio file, offline, and measure the result. *(long-running, not allowed in batch)*
 
 Faster than realtime, deterministic, no audio device needed; realtime playback stops while it runs. Default range: project start to the end of the last clip, plus a tail that ends when the mix has gone silent (at most 30 s); tailSec fixes the tail instead. Plugin latency is compensated. Default file: <project>/renders/<name>.wav (a temp folder for an unsaved project); it is overwritten.
-Result: file, durationSec, peakDb, truePeakDb, rmsDb, crestDb, lufs (integrated, BS.1770), dcOffset, clipping, silent, silence{leadingSec,trailingSec,regions}, loudness{stepSec,lufs[]}, spectrum{subDb..highDb: share of the energy per band, centroidHz}, stereo{correlation,width,balanceDb}, perTrack{id:{peakDb,rmsDb,silent}} (post-fader), stems{id:file}, warnings (what could not be played).
-With third-party plugins the render waits settleSec (default 0.5) for samples to load before it starts.
+Result: file, durationSec, peakDb, truePeakDb, rmsDb, crestDb, lufs (integrated, BS.1770), dcOffset, clipping, silent, silence{leadingSec,trailingSec,regions}, loudness{stepSec,lufs[]}, spectrum{subDb..highDb: share of the energy per band, centroidHz}, stereo{correlation,width,balanceDb}, perTrack{id:{peakDb,rmsDb,silent}} (post-fader), stems{id:file}, warnings (what could not be played), waitedSec.
+Sample players (BBC Symphony Orchestra, Kontakt, ...) stream their samples in for a while after loading: the render first processes silence until every third-party instrument has been loaded for its settle time (12 s by default, 0 for built-in devices and effects; an instrument.save settleSec overrides it) and reports that wait as waitedSec. plugin.slots shows settlingSec for instruments still settling. Progress (waiting, rendering, writing) goes to the caller as it happens.
 
 | Param | Type | Default | Description |
 |---|---|---|---|
@@ -1571,7 +1575,7 @@ With third-party plugins the render waits settleSec (default 0.5) for samples to
 | `normalize` | boolean | `false` | Scale the mix (and stems, by the same gain) to peak at normalizePeakDb |
 | `normalizePeakDb` | number | `-1` | Peak level for normalize, in dBFS; min -60; max 0 |
 | `sampleRate` | number |  | Render sample rate in Hz (default: the project's); min 8000; max 384000 |
-| `settleSec` | number |  | Wait and pre-roll before rendering, for sample players that load late; min 0; max 60 |
+| `settleSec` | number |  | Seconds every third-party instrument must have been loaded before the range is rendered, replacing each one's own settle time for this call (0 = do not wait); min 0; max 60 |
 | `spectrogram` | path |  | Also write a spectrogram of the mix to this PNG file (1200x400) |
 | `start` | number |  | First beat of the range (default 0); min 0 |
 | `tailSec` | number |  | Fixed tail after the range in seconds (default: until silence, at most 30); min 0; max 600 |
@@ -1590,7 +1594,7 @@ maxdaw render --tracks '["*"]' --format flac --normalize
 
 Load real plugins and check layout, parameters, state, audio and editor. *(long-running, not allowed in batch)*
 
-For every selected plugin: instantiate it (time reported), lay it out as stereo, count parameters and programs, render notes with CC1/CC11 (instruments) or a sine (effects) offline and measure the output (a silent plugin is kept running and tried again once a second for audioWaitSec), save and restore its state, open its editor while it is being processed, take a screenshot (again while it is one flat colour, up to 10 s), close it and unload it. Each plugin runs in its own child process by default, so one that crashes or hangs (e.g. on an activation dialog nobody answers) is reported with the step it reached; inProcess=true runs them inside this host instead. A sample player with nothing loaded is legitimately silent. Default selection: every scanned third-party plugin (run plugin.scan first). Give the CLI a long --timeout.
+For every selected plugin: instantiate it (time reported), lay it out as stereo, count parameters and programs, render notes with CC1/CC11 (instruments) or a sine (effects) offline and measure the output (a silent plugin is kept running and tried again once a second for audioWaitSec; audio.nonFinite marks NaN or infinite samples), save and restore its state, open its editor while it is being processed, take a screenshot (again while it is one flat colour, up to 10 s), close it and unload it. Each plugin runs in its own child process by default, so one that crashes or hangs (e.g. on an activation dialog nobody answers) is reported with the step it reached; inProcess=true runs them inside this host instead. A sample player with nothing loaded is legitimately silent. Default selection: every scanned third-party plugin (run plugin.scan first). Give the CLI a long --timeout. Progress (plugin by plugin) goes to the caller as it happens.
 
 | Param | Type | Default | Description |
 |---|---|---|---|
@@ -1948,18 +1952,19 @@ maxdaw transport.stop
 
 Write a PNG of the piano roll showing a MIDI clip (works without a window).
 
-Renders the clip editor off screen exactly as the window would paint it when the clip is opened: keyboard, grid, notes, ruler and velocity lane. For checking by eye what a clip looks like.
+Renders the clip editor off screen exactly as the window would paint it when the clip is opened: keyboard, grid, notes, ruler, comments and velocity lane. For checking by eye what a clip looks like. The result counts the comments drawn (on the clip, or on its track or the project at its time).
 
 | Param | Type | Default | Description |
 |---|---|---|---|
 | `clip` | string | required | MIDI clip id |
 | `file` | path | required | PNG file to write |
 | `height` | integer | `500` | Image height in pixels; min 200; max 4000 |
+| `showResolved` | boolean | `false` | Also draw resolved comments (grey) |
 | `width` | integer | `1400` | Image width in pixels; min 300; max 8000 |
 
 ```
 maxdaw ui.pianoroll.snapshot --clip c1 --file roll.png
-maxdaw ui.pianoroll.snapshot --clip c1 --file roll.png --width 900 --height 300
+maxdaw ui.pianoroll.snapshot --clip c1 --file roll.png --width 900 --height 300 --showResolved true
 ```
 
 ### ui.screenshot

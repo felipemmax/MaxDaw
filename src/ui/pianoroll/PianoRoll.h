@@ -11,6 +11,10 @@
 // MIDI clip is opened (double-click in the arrange view). Owned by the piano-roll
 // module (src/ui/pianoroll); the rest of the UI only knows this header.
 
+namespace maxdaw::ui {
+struct Shell;
+}
+
 namespace maxdaw {
 
 class PianoRoll : public juce::Component {
@@ -24,7 +28,11 @@ class PianoRoll : public juce::Component {
   virtual std::string clipId() const = 0;
 };
 
-// `context` outlives the component.
-std::unique_ptr<PianoRoll> createPianoRoll(const UiContext& context);
+// `context` outlives the component. `shell` (optional, outlives it too) is the window
+// the editor sits in: with it, the comments drawn over the notes open their thread on
+// a click, new ones can be anchored to the selected notes, and the window's time
+// selection and "show resolved comments" setting apply. Without it (an off-screen
+// snapshot) comments are only drawn.
+std::unique_ptr<PianoRoll> createPianoRoll(const UiContext& context, ui::Shell* shell = nullptr);
 
 }  // namespace maxdaw

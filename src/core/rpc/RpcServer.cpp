@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <exception>
 #include <list>
@@ -24,14 +25,90 @@ constexpr int kPollMs = 100;
 constexpr std::size_t kReadChunk = 64 * 1024;
 // A single request larger than this is treated as a protocol error, not buffered.
 constexpr std::size_t kMaxMessageBytes = 512u * 1024u * 1024u;
+// Progress notifications: at most one per interval, and a client that stops reading
+// costs the command at most the stall time once (then its progress is dropped).
+constexpr auto kProgressInterval = std::chrono::milliseconds(100);
+constexpr int kProgressStallMs = 1000;
 
-bool sendLine(juce::StreamingSocket& socket, std::string line) {
-  line += '\n';
-  return rpc::sendAll(socket, line);
-}
+// The writing side of one connection. Responses come from the connection thread,
+// progress notifications from whichever thread runs the command: one line at a time.
+class Channel {
+ public:
+  explicit Channel(juce::StreamingSocket& socket) : socket_(&socket) {}
+
+  bool send(std::string line, int stallTimeoutMs = 30000) {
+    line += '\n';
+    const std::lock_guard<std::mutex> lock(mutex_);
+    return socket_ != nullptr && rpc::sendAll(*socket_, line, stallTimeoutMs);
+  }
+  // Called before the socket goes away; later sends do nothing.
+  void close() {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    socket_ = nullptr;
+  }
+
+ private:
+  std::mutex mutex_;
+  juce::StreamingSocket* socket_;
+};
+
+// The progress of one request (with an id) while it runs.
+class RequestProgress {
+ public:
+  RequestProgress(std::shared_ptr<Channel> channel, json id) : channel_(std::move(channel)), id_(std::move(id)) {}
+
+  void report(double fraction, const std::string& message) {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    if (finished_) return;
+    const auto now = std::chrono::steady_clock::now();
+    const bool due = !sentAny_ || now - lastSent_ >= kProgressInterval || (fraction >= 1.0 && lastFraction_ < 1.0);
+    if (!due) return;
+    if (!channel_->send(rpc::encode(rpc::makeProgress(id_, fraction, message)), kProgressStallMs)) {
+      finished_ = true;  // the client is gone or not reading: stop trying
+      return;
+    }
+    sentAny_ = true;
+    lastSent_ = now;
+    lastFraction_ = fraction;
+  }
+
+  // The response is about to be sent: nothing may follow it.
+  void finish() {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    finished_ = true;
+  }
+
+ private:
+  std::shared_ptr<Channel> channel_;
+  json id_;
+  std::mutex mutex_;
+  bool finished_ = false;
+  bool sentAny_ = false;
+  double lastFraction_ = 0;
+  std::chrono::steady_clock::time_point lastSent_;
+};
 
 // Identity of the client served by this connection thread (set by "auth").
 thread_local CallerInfo connectionCaller;
+// The request this connection thread is handling right now (null: none, or a notification).
+thread_local std::shared_ptr<RequestProgress> currentRequest;
+
+// Makes `request` the current one for the handler call, and finishes it afterwards.
+class RequestScope {
+ public:
+  explicit RequestScope(std::shared_ptr<RequestProgress> request) : previous_(std::move(currentRequest)) {
+    currentRequest = std::move(request);
+  }
+  ~RequestScope() {
+    if (currentRequest) currentRequest->finish();
+    currentRequest = std::move(previous_);
+  }
+  RequestScope(const RequestScope&) = delete;
+  RequestScope& operator=(const RequestScope&) = delete;
+
+ private:
+  std::shared_ptr<RequestProgress> previous_;
+};
 
 // Constant-time comparison so the token cannot be guessed byte by byte.
 bool tokensEqual(const std::string& a, const std::string& b) {
@@ -94,6 +171,14 @@ struct RpcServer::Impl {
   }
 
   void serve(juce::StreamingSocket& socket) {
+    const auto channel = std::make_shared<Channel>(socket);
+    serveLines(socket, channel);
+    // Progress sinks a command kept beyond its request must not reach a closed socket.
+    channel->close();
+    socket.close();
+  }
+
+  void serveLines(juce::StreamingSocket& socket, const std::shared_ptr<Channel>& channel) {
     std::string buffer;
     std::size_t scanned = 0;
     std::vector<char> chunk(kReadChunk);
@@ -120,21 +205,18 @@ struct RpcServer::Impl {
         if (line.empty()) continue;
 
         bool keepOpen = true;
-        const std::string response = handleLine(line, authenticated, keepOpen);
-        if (!response.empty() && !sendLine(socket, response)) keepOpen = false;
-        if (!keepOpen) {
-          socket.close();
-          return;
-        }
+        const std::string response = handleLine(line, channel, authenticated, keepOpen);
+        if (!response.empty() && !channel->send(response)) keepOpen = false;
+        if (!keepOpen) return;
       }
       if (buffer.size() > kMaxMessageBytes) break;
     }
-    socket.close();
   }
 
   // Returns the response line ("" for notifications). Clears `keepOpen` when the
   // connection must be dropped (failed auth).
-  std::string handleLine(const std::string& line, bool& authenticated, bool& keepOpen) {
+  std::string handleLine(const std::string& line, const std::shared_ptr<Channel>& channel, bool& authenticated,
+                         bool& keepOpen) {
     const json request = json::parse(line, nullptr, /*allow_exceptions=*/false);
     if (request.is_discarded())
       return rpc::encode(rpc::makeError(nullptr, rpc::kParseError,
@@ -169,6 +251,7 @@ struct RpcServer::Impl {
     if (method == rpc::kAuthMethod)
       return isNotification ? std::string() : rpc::encode(rpc::makeResult(id, json{{"ok", true}, {"version", kVersion}}));
 
+    const RequestScope scope(isNotification ? nullptr : std::make_shared<RequestProgress>(channel, id));
     try {
       json result = handler(method, params);
       return isNotification ? std::string() : rpc::encode(rpc::makeResult(id, std::move(result)));
@@ -237,6 +320,7 @@ RpcServer::Handler makeCommandHandler(const CommandRegistry& registry, CommandCo
   return [&registry, &context, dispatch = std::move(dispatch)](const std::string& method, const json& params) -> json {
     CommandContext callContext(context);
     callContext.setCaller(connectionCaller);
+    callContext.setProgressSink(currentRpcProgress());
     const CommandSpec* spec = registry.find(method);
     const bool inlineCall = !dispatch || (spec != nullptr && spec->thread == CommandThread::Worker);
     if (inlineCall) return registry.run(callContext, method, params);
@@ -256,6 +340,12 @@ RpcServer::Handler makeCommandHandler(const CommandRegistry& registry, CommandCo
 }
 
 CallerInfo currentRpcCaller() { return connectionCaller; }
+
+ProgressSink currentRpcProgress() {
+  std::shared_ptr<RequestProgress> request = currentRequest;
+  if (!request) return {};
+  return [request](double fraction, const std::string& message) { request->report(fraction, message); };
+}
 
 CallerInfo callerFromJson(const json& client) {
   CallerInfo caller;

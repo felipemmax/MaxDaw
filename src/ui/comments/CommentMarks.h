@@ -34,6 +34,14 @@ std::vector<CommentMark> laneCommentMarks(const Project& project, const UiState&
 // Project-level timed comments (no track, or the master) for the strip under the ruler.
 std::vector<CommentMark> stripCommentMarks(const Project& project, const UiState& state, juce::Point<int> size);
 
+// For views with their own time axis (the piano roll): a mark with the comment's id,
+// colour, caption and reply count, without geometry...
+CommentMark commentMark(const Comment& comment);
+// ...and the flags of one row of marks, bottoms on `baseline`: left to right, each on
+// the lowest of `levels` levels where it does not overlap the previous flag; a flag
+// with no free level shrinks to the glyph. `width` keeps flags in view.
+void placeCommentFlags(std::vector<CommentMark*>& row, float baseline, float flagHeight, int levels, float width);
+
 void paintCommentBand(juce::Graphics& g, const CommentMark& mark);
 void paintCommentFlag(juce::Graphics& g, const CommentMark& mark, bool hovered);
 

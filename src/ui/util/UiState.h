@@ -99,9 +99,14 @@ class UiState {
 
   // --- lower pane ------------------------------------------------------------------
   Pane lowerPane() const { return lowerPane_; }
+  // The clip the piano roll edits. prune() keeps it when the clip is deleted: the
+  // piano roll then says the clip is gone, and shows it again when an undo restores
+  // it. Loading another project forgets it (forgetOpenClip, called by the piano roll).
   const std::string& openClip() const { return openClip_; }
   void setLowerPane(Pane pane);
   void openClipInPianoRoll(const std::string& clipId);
+  // Leaves the lower pane as it is.
+  void forgetOpenClip();
 
   // Where the edit cursor is while the engine has no transport to ask.
   double fallbackCursor = 0;

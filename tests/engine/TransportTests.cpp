@@ -351,6 +351,54 @@ TEST_CASE("the transport follows the project and reports its state", "[transport
   transport.stop();
 }
 
+TEST_CASE("comment edits recompile nothing and reload no plugin", "[transport][comments]") {
+  RecordingRig rig;
+  rig.session.transact("setup", [&](Project& project) {
+    addSynthTrack(project, rig.instances, {{0, 1, 60, 127}});
+  });
+  rig.start();
+  Transport& transport = *rig.transport;
+  const auto graph = transport.player().graph();
+  REQUIRE(graph != nullptr);
+  const int syncs = rig.instances.syncCalls;
+
+  const std::string trackId = rig.session.project().tracks[0].id;
+  const std::string clipId = rig.session.project().tracks[0].clips[0].id;
+  rig.session.editComments([&](Project& project) {
+    Comment comment;
+    comment.id = project.allocId(idPrefix::comment);
+    comment.anchor.track = trackId;
+    comment.anchor.clip = clipId;
+    comment.text = "mais legato aqui";
+    project.comments.push_back(std::move(comment));
+  });
+  CHECK(transport.player().graph() == graph);
+  rig.session.editComments([&](Project& project) { project.comments[0].status = commentStatus::done; });
+  CHECK(transport.player().graph() == graph);
+  // A comment edit inside a transaction that changes nothing audible either.
+  rig.session.transact("note", [&](Project& project) { project.comments[0].text = "ok"; });
+  CHECK(transport.player().graph() == graph);
+  CHECK(rig.instances.syncCalls == syncs);
+
+  // The control: a clip edit does recompile.
+  rig.session.transact("move", [&](Project& project) { project.tracks[0].clips[0].notes[0].start = 2; });
+  CHECK(transport.player().graph() != graph);
+}
+
+TEST_CASE("a loop edit recompiles even though it is transport-only", "[transport]") {
+  RecordingRig rig;
+  rig.session.transact("setup", [&](Project& project) {
+    addSynthTrack(project, rig.instances, {{0, 1, 60, 127}});
+  });
+  rig.start();
+  Transport& transport = *rig.transport;
+  const auto graph = transport.player().graph();
+  rig.session.transact("loop", [&](Project& project) {
+    project.loop = {0, 4, true};
+  });
+  CHECK(transport.player().graph() != graph);
+}
+
 TEST_CASE("midi.send auditions a note on one track", "[transport]") {
   RecordingRig rig;
   std::shared_ptr<GateSynth> synth;

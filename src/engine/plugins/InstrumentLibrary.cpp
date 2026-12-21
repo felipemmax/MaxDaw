@@ -205,6 +205,25 @@ json InstrumentLibrary::save(json meta, const std::vector<std::uint8_t>& state, 
   return meta;
 }
 
+std::optional<double> InstrumentLibrary::settleSec(std::string_view name, std::string_view pluginId) const {
+  const auto settleOf = [](const json& meta) -> std::optional<double> {
+    const auto it = meta.find("settleSec");
+    if (it == meta.end() || !it->is_number() || !(it->get<double>() >= 0.0)) return std::nullopt;
+    return it->get<double>();
+  };
+  const std::string wantedName = lower(name);
+  const std::string wantedPlugin = lower(pluginId);
+  std::optional<double> forPlugin;
+  for (const auto& entry : all()) {
+    const auto settle = settleOf(entry.meta);
+    if (!settle) continue;
+    if (!wantedName.empty() && lower(text(entry.meta, "name")) == wantedName) return settle;
+    if (!wantedPlugin.empty() && lower(text(entry.meta, "plugin")) == wantedPlugin)
+      forPlugin = std::max(forPlugin.value_or(0.0), *settle);
+  }
+  return forPlugin;
+}
+
 void InstrumentLibrary::remove(std::string_view name) {
   const Found entry = find(name);
   if (entry.builtIn != nullptr)

@@ -1,6 +1,12 @@
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <stdexcept>
 #include <thread>
+#include <utility>
+#include <vector>
+
+#include <catch2/catch_approx.hpp>
 
 #include <catch2/matchers/catch_matchers_string.hpp>
 #include <juce_core/juce_core.h>
@@ -26,6 +32,7 @@ const char* const kToken = "test-token-0123456789";
 struct RpcFixture : CoreFixture {
   std::atomic<int> dispatched{0};
   std::unique_ptr<RpcServer> server;
+  ProgressSink keptSink;  // test.progress with keep=true leaves its sink here
 
   explicit RpcFixture(bool countingDispatcher = false) {
     CommandSpec echo;
@@ -39,6 +46,25 @@ struct RpcFixture : CoreFixture {
     worker.summary = "A worker-thread command";
     worker.thread = CommandThread::Worker;
     registry.add(std::move(worker), [](CommandContext&, const json&) { return json{{"ok", true}}; });
+
+    // Reports steps+1 progress values (0, 1/steps, ..., 1), pausing between them.
+    CommandSpec progress;
+    progress.name = "test.progress";
+    progress.summary = "A worker command that reports progress";
+    progress.thread = CommandThread::Worker;
+    progress.params = schema::object({schema::integer("steps", "Steps").min(1).def(3),
+                                      schema::integer("pauseMs", "Pause between steps").min(0).def(0),
+                                      schema::boolean("keep", "Keep the progress sink after returning").def(false)});
+    registry.add(std::move(progress), [this](CommandContext& call, const json& params) {
+      const int steps = params.at("steps").get<int>();
+      call.progress(-1.0, "step 0");  // clamped to 0
+      for (int i = 1; i <= steps; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(params.at("pauseMs").get<int>()));
+        call.progress(static_cast<double>(i) / steps, "step " + std::to_string(i) + " ção");
+      }
+      if (params.at("keep").get<bool>()) keptSink = call.progressSink();
+      return json{{"steps", steps}};
+    });
 
     Session::MainThreadDispatcher dispatch;
     if (countingDispatcher)
@@ -220,6 +246,107 @@ TEST_CASE("RPC protocol edge cases", "[rpc]") {
   CHECK(failed["error"]["code"] == rpc::kCommandFailed);
   CHECK(failed["error"]["data"]["code"] == errc::invalid);
   CHECK_FALSE(failed["error"]["data"]["hint"].get<std::string>().empty());
+}
+
+TEST_CASE("long-running commands report progress on the caller's connection", "[rpc][progress]") {
+  RpcFixture f;
+  RpcClient client;
+  client.connect(f.server->port(), kToken);
+
+  SECTION("the client hands each notification to its callback, in order, before the result") {
+    std::vector<std::pair<double, std::string>> seen;
+    const json result = client.call("test.progress", {{"steps", 3}, {"pauseMs", 120}}, 0,
+                                    [&](double fraction, const std::string& message) { seen.emplace_back(fraction, message); });
+    CHECK(result["steps"] == 3);
+    REQUIRE(seen.size() == 4);
+    CHECK(seen.front().first == 0.0);
+    CHECK(seen.front().second == "step 0");
+    CHECK(seen[1].first == Catch::Approx(0.333));
+    CHECK(seen.back().first == 1.0);
+    CHECK(seen.back().second == "step 3 ção");  // UTF-8 intact
+    for (std::size_t i = 1; i < seen.size(); ++i) CHECK(seen[i].first >= seen[i - 1].first);
+  }
+  SECTION("a flood of reports is thinned out, but the first and the final one always arrive") {
+    std::vector<double> seen;
+    client.call("test.progress", {{"steps", 2000}}, 0, [&](double fraction, const std::string&) { seen.push_back(fraction); });
+    REQUIRE(seen.size() >= 2);
+    CHECK(seen.size() < 50);
+    CHECK(seen.front() == 0.0);
+    CHECK(seen.back() == 1.0);
+  }
+  SECTION("a client that does not listen gets just the result") {
+    CHECK(client.call("test.progress", {{"steps", 3}, {"pauseMs", 110}})["steps"] == 3);
+    CHECK(client.call("version")["version"] == kVersion);
+  }
+  SECTION("a callback that throws does not lose the result") {
+    const json result = client.call("test.progress", {{"steps", 2}, {"pauseMs", 110}}, 0,
+                                    [](double, const std::string&) { throw std::runtime_error("display broke"); });
+    CHECK(result["steps"] == 2);
+  }
+}
+
+TEST_CASE("progress notifications on the wire", "[rpc][progress]") {
+  RpcFixture f;
+  juce::StreamingSocket socket;
+  REQUIRE(socket.connect("127.0.0.1", f.server->port(), 2000));
+  const auto send = [&](const std::string& line) {
+    const std::string data = line + "\n";
+    REQUIRE(socket.write(data.data(), static_cast<int>(data.size())) == static_cast<int>(data.size()));
+  };
+  std::string buffer;
+  const auto receive = [&]() -> json {
+    char chunk[4096];
+    for (;;) {
+      const auto newline = buffer.find('\n');
+      if (newline != std::string::npos) {
+        const std::string line = buffer.substr(0, newline);
+        buffer.erase(0, newline + 1);
+        return json::parse(line);
+      }
+      REQUIRE(socket.waitUntilReady(true, 5000) == 1);
+      const int n = socket.read(chunk, sizeof(chunk), false);
+      REQUIRE(n > 0);
+      buffer.append(chunk, static_cast<std::size_t>(n));
+    }
+  };
+  send(R"({"jsonrpc":"2.0","id":0,"method":"auth","params":{"token":"test-token-0123456789"}})");
+  CHECK(receive()["result"]["ok"] == true);
+
+  // Notifications carry the request id in params and no id of their own.
+  send(R"({"jsonrpc":"2.0","id":"r1","method":"test.progress","params":{"steps":2,"pauseMs":120}})");
+  std::vector<json> notifications;
+  json line = receive();
+  while (!line.contains("id")) {
+    notifications.push_back(line);
+    line = receive();
+  }
+  CHECK(line["id"] == "r1");
+  CHECK(line["result"]["steps"] == 2);
+  REQUIRE(notifications.size() == 3);
+  for (const auto& notification : notifications) {
+    CHECK(notification["jsonrpc"] == "2.0");
+    CHECK(notification["method"] == rpc::kProgressMethod);
+    CHECK(notification["params"]["id"] == "r1");
+    CHECK(notification["params"]["message"].is_string());
+  }
+  CHECK(notifications[1]["params"]["fraction"] == 0.5);
+  CHECK(notifications[2]["params"]["fraction"] == 1.0);
+
+  // A request without an id (a notification) has nobody to report to.
+  send(R"({"jsonrpc":"2.0","method":"test.progress","params":{"steps":2,"pauseMs":120}})");
+  send(R"({"jsonrpc":"2.0","id":5,"method":"version"})");
+  const json afterNotification = receive();
+  CHECK(afterNotification["id"] == 5);
+
+  // A sink kept beyond its request sends nothing once the response is out.
+  send(R"({"jsonrpc":"2.0","id":6,"method":"test.progress","params":{"steps":1,"keep":true}})");
+  line = receive();
+  while (!line.contains("id")) line = receive();
+  CHECK(line["id"] == 6);
+  REQUIRE(f.keptSink);
+  f.keptSink(0.5, "late");
+  send(R"({"jsonrpc":"2.0","id":7,"method":"version"})");
+  CHECK(receive()["id"] == 7);
 }
 
 TEST_CASE("the command handler marshals through the dispatcher, except worker commands", "[rpc]") {

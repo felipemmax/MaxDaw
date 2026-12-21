@@ -66,6 +66,21 @@ rolls back all of them. (`batch` is registered as an ordinary command, so every
 front-end gets it; with `atomic:false` a failed entry is `{"error":{...}}` in the array.)
 A request without `id` is a notification: executed, no response.
 
+**Progress.** While a long command runs (`render`, `analyze`, `plugin.scan`,
+`selftest.plugins`), the host may send notifications about it on the same connection,
+before the response: `{"jsonrpc":"2.0","method":"progress","params":{"id":<request id>,
+"fraction":0.42,"message":"rendering 12 of 90 s"}}` (`fraction` 0..1 of the whole job).
+A command reports through `CommandContext::progress(fraction, message)`; the server sends
+at most one notification per 100 ms per request (the first one, and the one reaching 1,
+always), gives up on a client that does not read within a second, and sends nothing for
+a request without `id` or after the response. The notifications have no `id` of their
+own, so a client that only waits for its response line (every client before this)
+skips them. `RpcClient::call(..., onProgress)` hands them to a callback. The CLI prints
+them on stderr, as one line rewritten in place when stderr is a terminal, or as JSON
+lines `{"progress","message"}` (at most one a second) with `--progress` (stdout stays the result alone); the
+MCP server turns them into `notifications/progress` when the `tools/call` carried
+`_meta.progressToken`; the GUI's render dialog moves its progress bar.
+
 ## 3. Source layout
 
 ```
@@ -133,15 +148,17 @@ itself only uses the base modules' headers.
 
 * **Main (message) thread**: owns the `Session`. Every command runs here unless its
   spec says `thread = Worker`. The RPC server reads on its own threads and marshals.
-* **Worker commands** (`render`, `plugin.scan`, `analyze`, `comment.wait`): over RPC they run on the
-  connection's thread so the UI stays live. Rules, enforced where possible:
+* **Worker commands** (`render`, `plugin.scan`, `analyze`, `selftest.plugins`, `comment.wait`): over RPC
+  they run on the connection's thread so the UI stays live, and may report progress
+  (`CommandContext::progress`, section 2) from any thread. Rules, enforced where possible:
   * they read the model only through `Session::snapshotOnMainThread()` (a consistent copy);
   * they can never be `mutates` (`CommandRegistry::add` throws). To change the project, a
     worker finishes its slow part and then runs a separate Main command:
     `session.callOnMainThread([&] { result = registry.run(context, "clip.addAudio", params); });`
   * they cannot run inside `batch` (`E_STATE`): a batch is one transaction on the main thread;
   * called through `CommandRegistry::run` directly they run on the caller's thread, so the
-    GUI starts them from a background thread, never from a mouse handler.
+    GUI starts them from a background thread, never from a mouse handler
+    (`CommandRunner::runAsync`, which also posts their progress to the message thread).
 * **Audio thread**: reads only a `PlaybackGraph` snapshot, swapped in atomically by
   the main thread after each edit. It never locks, allocates or touches the model.
   Plugin instances outlive snapshots; they are owned by `PluginHost`.
@@ -197,7 +214,7 @@ Schema rules every command follows (`core/commands/Schema.h`):
   absolute against *their* working directory before sending (`schema::absolutizePaths`);
   the host rejects a relative one with `E_INVALID`.
 * **Reserved param names**: `json`, `pretty`, `text`, `instance`, `timeout`, `help`,
-  `autostart`, `noAutostart`, `as` (the CLI consumes those flags anywhere on the line) and
+  `autostart`, `noAutostart`, `as`, `progress` (the CLI consumes those flags anywhere on the line) and
   `gesture` (next point). `schema::kReservedParamNames` is the list. (This is why the
   comment commands take their text as `message`.)
 * **`gesture`**: every command accepts the extra string param `gesture`. Consecutive
@@ -364,14 +381,79 @@ to `clip.write`.
 
 ## 8. Engine
 
-* `PluginHost` scans VST3 (and VST2 where the build enables it) into a cache at
+* `PluginHost` scans VST3 and VST2 into a cache at
   `<data>/plugin-cache.json`, out-of-process-safe (a crashing plugin is
   blacklisted, not fatal). It instantiates plugins, owns instances keyed by slot id,
   saves/restores opaque state, exposes parameters, and opens native editor windows.
+* **VST2** (CMake option `MAXDAW_VST2`, default ON on Windows) is compiled against
+  [FST](https://git.iem.at/zmoelnig/FST), a clean-room reimplementation of the VST2 interface
+  headers (GPL-3.0-or-later), fetched into `.deps/fst-src` at a pinned tag
+  (`MAXDAW_FST_TAG` in `cmake/MaxDawDependencies.cmake`; `MAXDAW_FST_URL` picks a mirror).
+  `third_party/vst2-fst-shim` maps the `pluginterfaces/vst2.x/aeffect.h`/`aeffectx.h`
+  includes JUCE expects onto FST and fixes the two structs JUCE needs with a fixed size;
+  `JUCE_PLUGINHOST_VST=1` goes on the JUCE library. `-DMAXDAW_VST2_SDK_DIR=<folder holding
+  Steinberg's pluginterfaces/vst2.x>` uses those headers instead (no FST fetch). The scan
+  walks `VST_PATH`, `Program Files\VstPlugins`, `Program Files\Steinberg\VstPlugins`,
+  `Common Files\VST2` and the extra paths, keeps DLLs whose headers export `VSTPluginMain`
+  (or `main`) for x64, and names each plugin by what it calls itself (`Hype_x64.dll` is
+  `vst2:Hype`; a shell's sub-plugins by their own names). A plugin installed as VST3 and
+  VST2 is listed once, as VST3 (`plugin.list` hides the VST2 build unless `format=vst2` or
+  `all=true`; `PluginInfo::vst3` links the two), and bare names resolve to the VST3 build.
+  32-bit and other-processor VST2 files, and every VST2 file in a build with
+  `MAXDAW_VST2=OFF`, are reported without loading them under
+  `skipped: [{file, format, reason, vst3?}]`, `vst3` naming an installed VST3 version of the
+  same plugin.
+* **Play head**: every third-party plugin gets `PluginPlayHead` as its `AudioPlayHead`.
+  `PlaybackGraph::process` publishes the block's position (sample, seconds, beat, bar
+  start, tempo, signature, playing, loop) to it before running any processor; the value is
+  thread-local, so concurrent renders and the audio device each see their own, and a thread
+  that set none reads a stopped transport at 0 (120 bpm, 4/4). VST2 plugins need it:
+  without a play head JUCE hands them uninitialised time info.
+* **What changes reach the engine**: `ChangeSet::audible()` decides. Comments, markers and
+  other inaudible edits neither recompile the playback graph nor synchronise plugin
+  instances (a loop change does recompile: the loop is part of the graph).
 * `PlaybackGraph` is compiled from the `Project`: per track, MIDI events merged from
   clips (pre-sorted, tempo-mapped to samples), audio clip readers, instrument, FX
   chain, gain/pan, automation, sends; tracks ordered topologically by routing.
 * One `process(block)` function serves both realtime playback and offline render.
+* **Latency compensation** covers what plugins add on the way to the master: instrument,
+  track FX and master FX latencies (as each plugin reports it; for an adapted mono plugin
+  the `StereoAdapter` reports the plugin's own, following every change) are summed along
+  each path and aligned with per-edge delays at every summing point (bus and master
+  inputs, for track outputs and pre/post sends alike), so everything reaches the master
+  together and the render file starts where the range starts (`latencyCompensatedSamples`). Not compensated:
+  live MIDI monitoring (played through at once), the metronome, and bypassed slots (a
+  bypassed plugin adds no delay; its latency counts again when it is re-enabled). A
+  plugin that changes its latency is noticed (`PlaybackGraph::latencyChanged`, polled by
+  the transport) and the graph is recompiled. `plugin.params` and `plugin.slots` show each
+  slot's `latencySamples`, the number the graph uses.
+* **`Track::extra["midiChannel"]`** (1..16, set by `midi.import`; 10 = GM drums) is the
+  channel everything sent to the track's instrument uses: clip notes, CC and pitch bend,
+  and also live input and auditions, which are re-channelled to it. Without it all of
+  that goes out on channel 1 (live input keeps the channel it was played on). Export
+  (`midi.export`) writes the track on that channel; `gmProgram` is kept alongside.
+* **Recording** (`transport.record`): every enabled MIDI input is captured onto every track
+  that was armed when recording started; the loop is ignored while recording (the
+  transport runs on linearly), and `stop` adds ONE new MIDI clip per armed track for the
+  take, all in a single undo step. Times are corrected for device and graph output latency.
+* **Render settle policy**: sample players (BBC Symphony Orchestra, Kontakt, Komplete
+  Kontrol, Essential Keyboards) report ready while they still stream samples in, and
+  notes played before then are silent. `PluginInstances::readiness` gives each slot's
+  time since load (or since its state was last replaced) and the time it needs: the slot's
+  instrument-library entry `settleSec`, else the largest `settleSec` among library entries
+  for that plugin, else a small table (BBC Symphony Orchestra 15 s; Kontakt, Komplete
+  Kontrol, Essential Keyboards 12 s), else 12 s for any third-party instrument; built-in
+  devices and effects need 0. Before an offline render the renderer processes silence in
+  non-realtime mode, paced at real time, until every non-bypassed third-party instrument
+  on a track with MIDI clips has had its time (at most 60 s), then 0.5 s more as fast as
+  it goes; the wait is reported as `waitedSec` (also as progress, and in `plugin.slots`
+  as `settlingSec` beforehand). `render --settleSec` replaces the per-plugin times for
+  one call (0 = no wait). Realtime playback needs no policy: while the audio device runs
+  the player processes every plugin of the graph whether or not the transport plays, so
+  sample players finish loading on their own. A host that has only edited and rendered has
+  not opened the device yet (`DeviceHub` opens it on the first `transport.play`/`record`,
+  `midi.send`, `device.audio.set` or visible window), so there the offline policy is what
+  lets them load.
 * Built-in devices (`builtin:synth`, `builtin:drums`, `builtin:gain`, `builtin:eq`,
   `builtin:compressor`, `builtin:reverb`, `builtin:delay`) exist so sketches and tests
   need no third-party plugin and are deterministic.
@@ -383,6 +465,11 @@ to `clip.write`.
   `instrument.save`; from then on any agent can `instrument.list` and assign it by name.
 * Live MIDI input (e.g. the MPK mini Plus) is routed to armed tracks for monitoring
   and recording; `transport.record` writes a new MIDI clip when stopped.
+* `device.midi.list` gives, per input, `name`, `enabled`, `connected`, `open` (inputs open
+  with the audio device), `lastMessageMsAgo` (milliseconds since the open input last sent
+  a note or controller; null when nothing yet; clock and active sensing are not counted)
+  and `active` (one arrived in the last 300 ms) — the activity LED, for checking that a
+  keyboard is actually reaching the host.
 
 ## 9. Front-ends
 
@@ -403,8 +490,11 @@ Flags are derived from the JSON schema (`--volumeDb -6`, booleans as `--mute` /
 the CLI's working directory. stdout is the JSON result only (compact; `--pretty` to
 indent; `--text` for commands that have a human rendering). Errors go to stderr as
 `{"error":{"code","message","hint"}}` with exit code 1 (2 = usage, 3 = host unreachable).
+Long commands report progress on stderr (section 2): on a terminal as one line rewritten
+in place and wiped at the end, otherwise only with `--progress`, as JSON lines (at most
+one a second, plus the first and the last).
 The client's own flags (`--json --pretty --text --instance --timeout --help
---no-autostart --as`, and `--author`) are taken wherever they appear, which is why no
+--no-autostart --as --progress`, and `--author`) are taken wherever they appear, which is why no
 command may declare a param with one of those names (`author` is the exception: the
 comment commands declare it as an override, which `--author` already fills).
 
@@ -439,7 +529,9 @@ the same JSON the CLI prints, as one text content item; a failed command is a re
 JSON-RPC 2.0 on stdin/stdout (`initialize`, `ping`, `tools/list`, `tools/call`). The host
 is contacted, and started if needed, on the first tool call, not when the server starts;
 the server reconnects when the host was restarted in between. Relative paths in arguments
-are resolved against the MCP server's working directory.
+are resolved against the MCP server's working directory. A `tools/call` whose params carry
+`_meta.progressToken` gets the host's progress for it as `notifications/progress`
+(`progress` 0..1, always increasing, `total` 1, `message`) before its result.
 
 `maxdaw_comments` forwards `{action, ...}` to `comment.<action>` with the other arguments as
 its params (`text` is accepted for `message`, a numeric `at` is turned into text; `list`

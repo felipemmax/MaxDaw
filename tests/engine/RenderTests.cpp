@@ -1,3 +1,8 @@
+#include <algorithm>
+#include <chrono>
+#include <utility>
+#include <vector>
+
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
@@ -324,4 +329,115 @@ TEST_CASE("the render and analyze commands run on a worker against the engine", 
   const json measured = run("analyze", {{"file", result["file"]}});
   CHECK(measured["lufs"] == result["lufs"]);
   CHECK(measured["spectrum"]["midDb"].get<double>() > -0.5);
+}
+
+namespace {
+
+// A sample player still streaming its samples in: until `loadSec` of wall-clock time
+// after it was created it plays nothing at all, whatever it is asked to.
+class SlowLoadingSynth final : public TestProcessor {
+ public:
+  explicit SlowLoadingSynth(double loadSec)
+      : TestProcessor(true), readyAt_(std::chrono::steady_clock::now() + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                                                                             std::chrono::duration<double>(loadSec))) {}
+
+  void processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi) override {
+    ++blocks;
+    const bool loaded = std::chrono::steady_clock::now() >= readyAt_;
+    for (const auto event : midi) {
+      const auto message = event.getMessage();
+      if (message.isNoteOn() && loaded) ++held_;
+      if (message.isNoteOff() && held_ > 0) --held_;
+    }
+    for (int ch = 0; ch < buffer.getNumChannels(); ++ch)
+      juce::FloatVectorOperations::fill(buffer.getWritePointer(ch), held_ > 0 ? 0.5f : 0.0f, buffer.getNumSamples());
+  }
+  void reset() override { held_ = 0; }
+
+  int blocks = 0;
+
+ private:
+  std::chrono::steady_clock::time_point readyAt_;
+  int held_ = 0;
+};
+
+}  // namespace
+
+TEST_CASE("render waits for a freshly loaded sample player to settle", "[render][settle]") {
+  constexpr double kLoadSec = 0.8;
+  RenderRig rig;
+  std::shared_ptr<SlowLoadingSynth> synth;
+  std::string slot;
+  rig.session.transact("setup", [&](Project& project) {
+    Track& track = addTrack(project);
+    track.instrument = makeSlot(project);
+    slot = track.instrument->id;
+    synth = rig.instances.add<SlowLoadingSynth>(slot, kLoadSec);
+    addMidiClip(project, project.tracks.back(), 0, 2, {{0, 1, 60, 100}});
+  });
+  rig.instances.settling[slot] = {std::chrono::steady_clock::now(), kLoadSec + 0.2};
+  rig.start();
+
+  SECTION("by default: as long as the plugin says it needs, and reports the wait") {
+    std::vector<std::pair<double, std::string>> progress;
+    const json result = rig.renderer->render({{"file", rig.file("settled.wav")}, {"tailSec", 0}},
+                                             [&](double fraction, const std::string& message) {
+                                               progress.emplace_back(fraction, message);
+                                             });
+    CHECK(result["silent"] == false);
+    CHECK(result["peakDb"] == Approx(-6.0).margin(0.1));
+    CHECK(result["waitedSec"].get<double>() >= 0.6);
+    CHECK(result["waitedSec"].get<double>() <= 1.6);
+    // The wait was spent processing, at about real time: blocks for the wait on top of
+    // the 0.5 s pre-roll and the 1 s range.
+    CHECK(synth->blocks > static_cast<int>((0.5 + 1.0 + 0.5) * kRate / Transport::kBlockSize));
+
+    REQUIRE(progress.size() >= 3);
+    CHECK(progress.front().first == 0.0);
+    CHECK(progress.back().first == 1.0);
+    for (std::size_t i = 1; i < progress.size(); ++i) CHECK(progress[i].first >= progress[i - 1].first);
+    const bool toldWaiting = std::any_of(progress.begin(), progress.end(), [](const auto& entry) {
+      return entry.second.find("waiting for") != std::string::npos;
+    });
+    CHECK(toldWaiting);
+
+    // Settled now: the next render does not wait again.
+    const json again = rig.renderer->render({{"file", rig.file("again.wav")}, {"tailSec", 0}});
+    CHECK(again["waitedSec"] == 0.0);
+    CHECK(again["silent"] == false);
+  }
+  SECTION("settleSec 0 renders at once, before the samples are in: silence") {
+    const json result = rig.renderer->render({{"file", rig.file("early.wav")}, {"tailSec", 0}, {"settleSec", 0}});
+    CHECK(result["waitedSec"] == 0.0);
+    CHECK(result["silent"] == true);
+  }
+  SECTION("settleSec replaces the plugin's own settle time") {
+    const json result = rig.renderer->render({{"file", rig.file("long.wav")}, {"tailSec", 0}, {"settleSec", 1.5}});
+    CHECK(result["waitedSec"].get<double>() >= 1.3);
+    CHECK(result["silent"] == false);
+  }
+}
+
+TEST_CASE("effects and bypassed or idle instruments are not waited for", "[render][settle]") {
+  RenderRig rig;
+  std::string idle, bypassed, fx;
+  rig.session.transact("setup", [&](Project& project) {
+    addSynthTrack(project, rig.instances, {{0, 1, 60, 100}}, 2);
+    project.tracks.back().fx.push_back(makeSlot(project));
+    fx = project.tracks.back().fx.back().id;
+    rig.instances.add<GainFx>(fx);
+    Track& noClips = addTrack(project, "Idle");
+    noClips.instrument = makeSlot(project);
+    idle = noClips.instrument->id;
+    rig.instances.add<GateSynth>(idle);
+    addSynthTrack(project, rig.instances, {{0, 1, 62, 100}}, 2);
+    project.tracks.back().instrument->bypass = true;
+    bypassed = project.tracks.back().instrument->id;
+  });
+  const auto now = std::chrono::steady_clock::now();
+  for (const auto& id : {idle, bypassed, fx}) rig.instances.settling[id] = {now, 30.0};
+  rig.start();
+  const json result = rig.renderer->render({{"file", rig.file("quick.wav")}, {"tailSec", 0}});
+  CHECK(result["waitedSec"] == 0.0);
+  CHECK(result["silent"] == false);
 }

@@ -61,6 +61,30 @@ set(MAXDAW_JUCE_FULL_MODULES
 maxdaw_add_juce_library(maxdaw_juce_base ${MAXDAW_JUCE_BASE_MODULES})
 maxdaw_add_juce_library(maxdaw_juce_full ${MAXDAW_JUCE_FULL_MODULES})
 
+# VST2 hosting (options MAXDAW_VST2 and MAXDAW_VST2_SDK_DIR, see CMakeLists.txt).
+# JUCE includes the interface as <pluginterfaces/vst2.x/aeffect.h> and aeffectx.h in
+# its plugin-hosting sources only; JUCE_PLUGINHOST_VST=1 then adds the "vst2" format
+# to the plugin host and scanner (src/engine/plugins/PluginScanner.cpp). The headers
+# are Steinberg's from MAXDAW_VST2_SDK_DIR when it is set, otherwise FST's (fetched in
+# MaxDawDependencies.cmake) through the shim in third_party/vst2-fst-shim.
+if(MAXDAW_VST2)
+  if(MAXDAW_VST2_SDK_DIR)
+    foreach(header aeffect.h aeffectx.h)
+      if(NOT EXISTS "${MAXDAW_VST2_SDK_DIR}/pluginterfaces/vst2.x/${header}")
+        message(FATAL_ERROR "MAXDAW_VST2_SDK_DIR=${MAXDAW_VST2_SDK_DIR} has no pluginterfaces/vst2.x/${header}")
+      endif()
+    endforeach()
+    target_include_directories(maxdaw_juce_full PRIVATE "${MAXDAW_VST2_SDK_DIR}")
+    message(STATUS "MaxDaw: VST2 hosting on (SDK headers from ${MAXDAW_VST2_SDK_DIR})")
+  else()
+    target_include_directories(maxdaw_juce_full PRIVATE "${CMAKE_SOURCE_DIR}/third_party/vst2-fst-shim" "${fst_SOURCE_DIR}")
+    message(STATUS "MaxDaw: VST2 hosting on (FST ${MAXDAW_FST_TAG} headers)")
+  endif()
+  target_compile_definitions(maxdaw_juce_full PRIVATE JUCE_PLUGINHOST_VST=1)
+else()
+  message(STATUS "MaxDaw: VST2 hosting off (MAXDAW_VST2=OFF)")
+endif()
+
 # maxdaw_configure_target(<target>): language level + warning policy for our own code.
 function(maxdaw_configure_target target)
   target_compile_features(${target} PUBLIC cxx_std_20)

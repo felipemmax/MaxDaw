@@ -1,7 +1,9 @@
 #include "engine/render/OfflineRender.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <thread>
 
 #include <juce_audio_formats/juce_audio_formats.h>
 
@@ -42,6 +44,26 @@ class Tap final : public TrackTap {
   std::map<int, StemCapture> stems;
 };
 
+// Passes renderOffline's progress on, at most every 100 ms (and every new phase).
+class ProgressReporter {
+ public:
+  explicit ProgressReporter(const RenderProgress& sink) : sink_(sink) {}
+
+  void operator()(double fraction, const std::string& message, bool force = false) {
+    if (!sink_) return;
+    const auto now = std::chrono::steady_clock::now();
+    if (!force && now - last_ < std::chrono::milliseconds(100)) return;
+    last_ = now;
+    sink_(std::clamp(fraction, 0.0, 1.0), message);
+  }
+
+ private:
+  const RenderProgress& sink_;
+  std::chrono::steady_clock::time_point last_;
+};
+
+std::string seconds(double value) { return text::formatNumber(std::round(value * 10.0) / 10.0); }
+
 juce::File toJuceFile(const std::filesystem::path& path) {
   return juce::File(juce::String::fromUTF8(files::toUtf8(std::filesystem::absolute(path)).c_str()));
 }
@@ -67,8 +89,38 @@ OfflineRenderOutput renderOffline(const OfflineRenderInput& input) {
   args.right = blockRight.data();
   args.tap = &tap;
 
-  // Settle: the transport is stopped at the start position and silence is processed.
-  for (auto remaining = static_cast<std::int64_t>(input.settleSec * sampleRate); remaining > 0;) {
+  // Shares of the progress bar: waiting dominates a render that has to wait.
+  ProgressReporter progress(input.progress);
+  const double settleShare = input.settleWaitSec > 0 ? 0.4 : 0.0;
+  const double rangeShare = 0.9 - settleShare;
+
+  // --- settle: the transport stopped at the start position, silence processed -----------
+  double waited = 0;
+  if (input.settleWaitSec > 0) {
+    using Clock = std::chrono::steady_clock;
+    const auto began = Clock::now();
+    const std::string what = input.settleFor.empty() ? "instruments" : input.settleFor;
+    progress(0.0, "waiting for " + what + " to load (" + seconds(input.settleWaitSec) + " s)", true);
+    std::int64_t processed = 0;
+    for (;;) {
+      waited = std::chrono::duration<double>(Clock::now() - began).count();
+      if (waited >= input.settleWaitSec) break;
+      // At real-time pace: the plugin's loader threads, not this loop, are what is waited for.
+      const double ahead = static_cast<double>(processed) / sampleRate - waited;
+      if (ahead > 0.005) {
+        std::this_thread::sleep_for(std::chrono::duration<double>(std::min(ahead, 0.05)));
+        continue;
+      }
+      args.numSamples = blockSize;
+      args.position = input.start;
+      args.playing = false;
+      graph.process(args);
+      processed += blockSize;
+      progress(settleShare * waited / input.settleWaitSec,
+               "waiting for " + what + " to load: " + seconds(waited) + " of " + seconds(input.settleWaitSec) + " s");
+    }
+  }
+  for (auto remaining = static_cast<std::int64_t>(input.prerollSec * sampleRate); remaining > 0;) {
     args.numSamples = static_cast<int>(std::min<std::int64_t>(blockSize, remaining));
     args.position = input.start;
     args.playing = false;
@@ -78,6 +130,8 @@ OfflineRenderOutput renderOffline(const OfflineRenderInput& input) {
   tap.capturing = true;
 
   // --- the range -----------------------------------------------------------------------
+  const double rangeSeconds = static_cast<double>(rangeLength) / sampleRate;
+  progress(settleShare, "rendering 0 of " + seconds(rangeSeconds) + " s", true);
   std::int64_t position = input.start;
   bool first = true;
   while (position < input.end) {
@@ -90,7 +144,11 @@ OfflineRenderOutput renderOffline(const OfflineRenderInput& input) {
     mixLeft.insert(mixLeft.end(), blockLeft.begin(), blockLeft.begin() + args.numSamples);
     mixRight.insert(mixRight.end(), blockRight.begin(), blockRight.begin() + args.numSamples);
     position += args.numSamples;
+    const double done = static_cast<double>(position - input.start) / sampleRate;
+    progress(settleShare + rangeShare * done / std::max(rangeSeconds, 1e-9),
+             "rendering " + seconds(done) + " of " + seconds(rangeSeconds) + " s");
   }
+  progress(0.9, "rendering the tail", true);
 
   // --- the tail: sequence stopped, notes released, effects ring out ----------------------------
   const double silence = std::pow(10.0, kTailSilenceDb / 20.0);
@@ -129,8 +187,11 @@ OfflineRenderOutput renderOffline(const OfflineRenderInput& input) {
     tail = std::max<std::int64_t>(0, std::min(tail, tail - quiet + keep));
   }
 
+  progress(1.0, "rendered", true);
+
   OfflineRenderOutput output;
   output.sampleRate = sampleRate;
+  output.waitedSec = waited;
   output.tailSec = static_cast<double>(tail) / sampleRate;
   output.trackLevels = std::move(tap.levels);
   const auto length = static_cast<int>(rangeLength + tail);

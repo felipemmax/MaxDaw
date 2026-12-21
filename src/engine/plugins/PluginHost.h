@@ -3,6 +3,7 @@
 #include <atomic>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -59,6 +60,11 @@ class PluginHost final : public PluginService,
   // --- PluginInstances -------------------------------------------------------------
   std::vector<std::string> sync(const Project& project) override;
   std::shared_ptr<juce::AudioProcessor> processorFor(std::string_view slotId) const override;
+  // loadedSec counts from creation or the last state applied; settleSec is what the
+  // slot's plugin needs as an instrument (0 for effects and built-in devices): the
+  // slot's library entry's "settleSec", else the largest one among the library
+  // entries for that plugin, else a short table of known sample players, else 12 s.
+  std::optional<Readiness> readiness(std::string_view slotId) const override;
 
   // --- catalogue -------------------------------------------------------------------
   // Built-in devices first, then scanned plugins (VST3 before VST2).
@@ -72,10 +78,19 @@ class PluginHost final : public PluginService,
     bool rescan = false;
     bool retryFailed = false;
     int timeoutSec = 90;  // per plugin file
+    // Optional: fraction 0..1 and what is happening, from the calling thread or a
+    // scanning thread (one at a time).
+    std::function<void(double fraction, const std::string& message)> progress;
   };
   // Scans new and changed plugin files, each in a child process. May be called from
-  // a worker thread. Returns the summary plugin.scan reports.
+  // a worker thread. Returns the summary plugin.scan reports, with "skipped":
+  // [{file, format, reason, vst3?}] for plugin files this build cannot host (32-bit
+  // VST2, or any VST2 when built with MAXDAW_VST2=OFF); vst3 names an installed VST3
+  // version.
   json scan(const ScanOptions& options);
+  // What the last scan skipped (above), less what this build can host after all (a
+  // cache written by a build without VST2 also skipped x64 VST2 plugins).
+  std::vector<json> skippedPluginFiles() const;
   PluginCatalog& catalog() { return catalog_; }
 
   // --- instances -------------------------------------------------------------------
@@ -93,7 +108,12 @@ class PluginHost final : public PluginService,
   juce::AudioProcessor& requireProcessor(std::string_view slotId) const;
   // Empty when the slot is loaded; otherwise why it is not.
   std::string loadError(std::string_view slotId) const;
-  // [{slot, plugin, owner, role, loaded, error?, loadMs?, editor}] for every slot of `project`.
+  // The latency the graph compensates for this slot (the stereo adapter's, which
+  // follows the plugin's). Same errors as requireProcessor.
+  int latencySamples(std::string_view slotId) const;
+  // [{slot, plugin, owner, role, loaded, error?, loadMs?, latencySamples?, settlingSec?,
+  // editor?}] for every slot of `project`. settlingSec: seconds until a freshly loaded
+  // instrument has settled (an offline render started now waits that long).
   json slotStatus(const Project& project) const;
 
   std::vector<std::uint8_t> stateOf(std::string_view slotId) const;
@@ -134,6 +154,7 @@ class PluginHost final : public PluginService,
   Instance* find(std::string_view slotId) const;
   Instance& requireLoaded(std::string_view slotId) const;
   static void applyState(Instance& instance, const std::vector<std::uint8_t>& state);
+  double settleSecOf(const PluginSlot& slot) const;
   static std::vector<std::uint8_t> readState(Instance& instance);
   static void flush(Instance& instance);
 
@@ -151,6 +172,11 @@ class PluginHost final : public PluginService,
 // self-test child process has no PluginHost). Message thread only.
 std::unique_ptr<juce::AudioProcessor> instantiatePlugin(juce::AudioPluginFormatManager& formats, const PluginInfo& plugin,
                                                         double sampleRate, int blockSize);
+
+// The settle time of a third-party instrument whose library entry sets none: a short
+// table of known sample players (BBC Symphony Orchestra 15 s, Kontakt, Komplete
+// Kontrol, Essential Keyboards 12 s), else 12 s; 0 for built-in devices.
+double knownSettleSec(std::string_view pluginId);
 
 class Engine;
 // The engine's plugin module as its concrete type (for the plugin commands).

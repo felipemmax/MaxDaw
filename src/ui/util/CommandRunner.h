@@ -37,6 +37,9 @@ class CommandRunner {
   };
 
   using AsyncDone = std::function<void(std::optional<json> result, juce::String error)>;
+  // Progress of a worker command (CommandContext::progress): fraction 0..1 and what
+  // it is doing, on the message thread.
+  using AsyncProgress = std::function<void(double fraction, const juce::String& message)>;
 
   explicit CommandRunner(const UiContext& context);
   ~CommandRunner();
@@ -51,8 +54,10 @@ class CommandRunner {
   std::optional<json> runBatch(json commands, const juce::String& what);
   // Worker commands (render, plugin.scan, analyze) must not block the message
   // thread: this runs one on a background thread and calls `done` on the message
-  // thread afterwards (not at all when the runner is destroyed first).
-  void runAsync(std::string name, json params, AsyncDone done);
+  // thread afterwards (not at all when the runner is destroyed first). `progress`,
+  // when given, gets the command's progress reports on the message thread, all of
+  // them before `done`.
+  void runAsync(std::string name, json params, AsyncDone done, AsyncProgress progress = {});
 
   bool has(std::string_view name) const;
   // True while a GUI-initiated command is executing.

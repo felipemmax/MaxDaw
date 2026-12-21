@@ -1,6 +1,7 @@
 #pragma once
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -49,6 +50,21 @@ class PluginInstances {
   // Processors are stereo-out (the main output bus is laid out as stereo; extra
   // output buses are disabled); instruments accept MIDI.
   virtual std::shared_ptr<juce::AudioProcessor> processorFor(std::string_view slotId) const = 0;
+
+  // How long a slot's instance has been loaded, and how long it needs to be before
+  // it plays every note. Sample players (BBC Symphony Orchestra, Kontakt, Komplete
+  // Kontrol) report ready while they still stream their samples in on background
+  // threads: what is played before then comes out silent or with notes missing. The
+  // renderer pre-rolls until every instrument has had its time (Renderer.h).
+  struct Readiness {
+    double loadedSec = 0;  // since the instance was created or its state last replaced
+    double settleSec = 0;  // what it needs; 0 = plays at once
+  };
+  // nullopt when the slot has no live instance or the implementation does not know.
+  virtual std::optional<Readiness> readiness(std::string_view slotId) const {
+    static_cast<void>(slotId);
+    return std::nullopt;
+  }
 };
 
 // Defined by the plugin module. Throws CommandError E_UNSUPPORTED when the engine

@@ -12,8 +12,11 @@ set(FETCHCONTENT_QUIET OFF)
 set(MAXDAW_JUCE_TAG 8.0.15)
 set(MAXDAW_JSON_TAG v3.12.0)
 set(MAXDAW_CATCH2_TAG v3.16.1)
+set(MAXDAW_FST_TAG v0.177.0)  # commit 30f49e6fe97cb822eaadcc6e1ae9941d004bff54
+set(MAXDAW_FST_URL "https://git.iem.at/zmoelnig/FST.git" CACHE STRING
+    "Where FST is fetched from (mirror: https://github.com/IOhannes/FST.git)")
 
-# maxdaw_fetch(<name> <git url> <tag>)
+# maxdaw_fetch(<name> <git url> <tag> [extra FetchContent_Declare options...])
 #
 # Downloads on first use, then writes a stamp. When the stamp exists the source
 # directory is used as-is (FETCHCONTENT_SOURCE_DIR_<NAME>), so configuring a second
@@ -36,7 +39,8 @@ function(maxdaw_fetch name url tag)
     SOURCE_DIR "${source_dir}"
     BINARY_DIR "${CMAKE_BINARY_DIR}/_deps/${name}-build"
     SYSTEM
-    EXCLUDE_FROM_ALL)
+    EXCLUDE_FROM_ALL
+    ${ARGN})
 
   if(NOT EXISTS "${stamp}")
     # First population: serialise against other configure runs sharing .deps.
@@ -70,4 +74,13 @@ if(MAXDAW_BUILD_TESTS)
   set(CATCH_INSTALL_EXTRAS OFF CACHE INTERNAL "")
   maxdaw_fetch(catch2 https://github.com/catchorg/Catch2.git ${MAXDAW_CATCH2_TAG})
   list(APPEND CMAKE_MODULE_PATH "${catch2_SOURCE_DIR}/extras")
+endif()
+
+# --- FST ---------------------------------------------------------------------
+# A clean-room reimplementation of the VST2 interface (GPL-3.0-or-later), for VST2
+# hosting when no MAXDAW_VST2_SDK_DIR is given (see CMakeLists.txt). Only its headers
+# are used: SOURCE_SUBDIR names a folder without a CMakeLists.txt, so FST's own
+# example plugins and hosts are not configured.
+if(MAXDAW_VST2 AND NOT MAXDAW_VST2_SDK_DIR)
+  maxdaw_fetch(fst "${MAXDAW_FST_URL}" ${MAXDAW_FST_TAG} SOURCE_SUBDIR maxdaw-headers-only)
 endif()

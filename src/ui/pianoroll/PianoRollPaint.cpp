@@ -50,6 +50,9 @@ void Editor::paintPane(Pane which, juce::Graphics& g) {
     case Pane::Lane:
       paintLane(g);
       break;
+    case Pane::Comments:
+      paintCommentStrip(g);
+      break;
   }
 }
 
@@ -214,6 +217,9 @@ void Editor::paintGrid(juce::Graphics& g) {
 
   paintTimeLines(g, bounds, true);
   paintOutsideClip(g, bounds, clipData);
+  paintTimeSelection(g, bounds, false);
+  // Comments: translucent areas under the notes, their edges over them (below).
+  paintCommentAreas(g, false);
 
   // Notes: unselected first, the selection on top.
   const double from = xToBeat(static_cast<float>(dirty.getX() - 2)) - clipData.start;
@@ -261,6 +267,7 @@ void Editor::paintGrid(juce::Graphics& g) {
     });
     for (const Note& note : previews) label(note, true);
   }
+  paintCommentAreas(g, true);
 
   // Clip end (the length handle), edit cursor, rubber band.
   const double clipLength = gesture_.mode == Mode::ClipLength ? gesture_.clipLength : clipData.length;
@@ -306,6 +313,7 @@ void Editor::paintRuler(juce::Graphics& g) {
   g.fillRect(clipX0, 0.0f, clipX1 - clipX0, static_cast<float>(height));
   g.setColour(trackColour());
   g.fillRect(clipX0, static_cast<float>(height - 3), clipX1 - clipX0, 3.0f);
+  paintTimeSelection(g, bounds, true);
 
   g.setFont(theme::font(11.0f));
   for (const BarInfo& bar : barsInRange(project, from, to)) {

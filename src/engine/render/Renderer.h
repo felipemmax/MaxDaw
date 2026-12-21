@@ -34,11 +34,22 @@ class Transport;
 // audio as long as the plugins themselves are deterministic, which the built-in ones
 // are.
 //
-// Settling: sample players load samples on background threads and can report ready
-// too early. When the project uses a third-party plugin the render waits `settleSec`
-// (default 0.5 s) of wall-clock time after switching to non-realtime mode, then
-// processes the same length of silence before the range starts. Built-in-only
-// projects do neither. Raise settleSec when the first notes of a render are missing.
+// Settle policy: sample players (BBC Symphony Orchestra, Kontakt, Komplete Kontrol)
+// report ready while they still stream their samples in; notes played before then
+// come out silent. Every non-bypassed third-party instrument on a track with MIDI
+// clips must have been loaded for its settle time (PluginInstances::readiness: 12 s
+// by default for VST3/VST2 instruments, 0 for built-in devices and effects; the
+// instrument library's "settleSec" and a short table of known players override it).
+// Before the range, the render processes silence, in non-realtime mode and at real-
+// time pace, until the least settled one has had its time (at most 60 s), and
+// reports the wall-clock seconds as waitedSec. The `settleSec` option replaces every
+// such instrument's settle time for one call (0 = do not wait). Projects with any
+// third-party plugin then get 0.5 s more silence as fast as it goes, for plugins
+// that need a moment after the switch to non-realtime mode. Realtime playback needs
+// none of this: the audio device runs the plugins all the time, playing or not.
+//
+// Progress (render and track analysis): "preparing plugins", "waiting for <plugin>
+// to load: 5 of 12 s", "rendering 12 of 90 s", "analysing", "writing <file>".
 class Renderer final : public RenderService {
  public:
   // `instances` and `transport` may be nullptr.
@@ -46,11 +57,13 @@ class Renderer final : public RenderService {
 
   // --- RenderService --------------------------------------------------------------------
   // Options are the params of the `render` command; all are optional.
-  json render(const json& options) override;
+  json render(const json& options) override { return render(options, {}); }
+  // Same, reporting progress to `progress` (from the calling thread).
+  json render(const json& options, const RenderProgress& progress);
 
   // The `analyze` command: {"file"} or {"track", "start"?, "end"?}, plus optional
   // "spectrogram" / "waveform" image paths.
-  json analyze(const json& options);
+  json analyze(const json& options, const RenderProgress& progress = {});
 
  private:
   struct Setup {
@@ -71,7 +84,8 @@ class Renderer final : public RenderService {
     double endBeat = 0;
     int latencySamples = 0;
   };
-  Product run(const Setup& setup);
+  // `progress` gets 0..0.9 (preparing, settling, rendering); the caller reports the rest.
+  Product run(const Setup& setup, const RenderProgress& progress);
 
   Session& session_;
   PluginInstances* instances_ = nullptr;

@@ -37,10 +37,10 @@ struct RpcClient::Impl {
     if (!rpc::sendAll(socket, line)) drop("Lost the connection to the host while sending");
   }
 
-  // Next complete line from the host.
-  std::string readLine(int timeoutMs) {
-    using Clock = std::chrono::steady_clock;
-    const auto deadline = Clock::now() + std::chrono::milliseconds(timeoutMs);
+  using Clock = std::chrono::steady_clock;
+
+  // Next complete line from the host; `timeoutMs` > 0 gives up at `deadline`.
+  std::string readLine(int timeoutMs, Clock::time_point deadline) {
     std::vector<char> chunk(kReadChunk);
     for (;;) {
       const auto newline = buffer.find('\n', scanned);
@@ -100,18 +100,35 @@ void RpcClient::setIdentity(std::string name, std::string kind) {
   impl_->identityKind = std::move(kind);
 }
 
-json RpcClient::call(const std::string& method, const json& params, int timeoutMs) {
+json RpcClient::call(const std::string& method, const json& params, int timeoutMs, const ProgressHandler& onProgress) {
   if (!impl_->socket.isConnected())
     throw CommandError(errc::connection, "Not connected to a MaxDaw host", "Start one with 'maxdaw host start'.");
 
   const long long id = impl_->nextId++;
+  const auto deadline = Impl::Clock::now() + std::chrono::milliseconds(std::max(0, timeoutMs));
   impl_->send(rpc::makeRequest(id, method, params));
 
   for (;;) {
-    const std::string line = impl_->readLine(timeoutMs);
+    const std::string line = impl_->readLine(timeoutMs, deadline);
     if (line.empty()) continue;
     const json response = json::parse(line, nullptr, /*allow_exceptions=*/false);
     if (response.is_discarded() || !response.is_object()) impl_->drop("The host sent a malformed response");
+    if (!response.contains("id") && response.contains("method")) {
+      // A notification from the host. Only progress exists; anything else is skipped.
+      const auto progress = response.find("params");
+      if (onProgress && response["method"] == rpc::kProgressMethod && progress != response.end() &&
+          progress->is_object() && progress->contains("id") && (*progress)["id"] == json(id)) {
+        const auto fraction = progress->find("fraction");
+        const auto message = progress->find("message");
+        try {
+          onProgress(fraction != progress->end() && fraction->is_number() ? fraction->get<double>() : 0.0,
+                     message != progress->end() && message->is_string() ? message->get<std::string>() : std::string());
+        } catch (const std::exception&) {
+          // A display problem must not lose the result.
+        }
+      }
+      continue;
+    }
     // An error without a usable id (parse error, failed auth) still answers us.
     const bool idMatches = response.contains("id") && response["id"] == json(id);
     const bool anonymousError = response.contains("error") && (!response.contains("id") || response["id"].is_null());

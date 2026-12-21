@@ -34,7 +34,9 @@ json pluginList(PluginHost& host, const json& params) {
   const std::string query = juce::String::fromUTF8(params.value("query", std::string()).c_str()).toLowerCase().toStdString();
   const std::string kind = params.value("kind", std::string());
   const std::string format = params.value("format", std::string());
+  const bool everyBuild = params.value("all", false);
   json plugins = json::array();
+  int vst2Hidden = 0;
   for (const auto& info : host.plugins()) {
     if (!kind.empty() && (kind == "instrument") != info.instrument) continue;
     if (!format.empty() && format != info.format) continue;
@@ -45,13 +47,22 @@ json pluginList(PluginHost& host, const json& params) {
         all = all && haystack.containsIgnoreCase(word);
       if (!all) continue;
     }
+    // A plugin installed as VST3 and VST2 is listed once, as the VST3 it prefers.
+    if (!info.vst3.empty() && format != "vst2" && !everyBuild) {
+      ++vst2Hidden;
+      continue;
+    }
     json j = {{"id", info.id}, {"name", info.name}, {"vendor", info.vendor},
               {"kind", info.instrument ? "instrument" : "effect"}, {"format", info.format}};
     if (!info.description.empty()) j["description"] = info.description;
+    if (!info.vst3.empty()) j["vst3"] = info.vst3;
     plugins.push_back(std::move(j));
   }
   json result = {{"plugins", plugins}};
+  if (vst2Hidden > 0) result["vst2Hidden"] = vst2Hidden;
   if (const auto failures = host.catalog().failures(); !failures.empty()) result["blacklisted"] = failures.size();
+  if (const auto skipped = host.skippedPluginFiles(); !skipped.empty() && (format.empty() || format == "vst2"))
+    result["skipped"] = skipped;
   return result;
 }
 
@@ -61,6 +72,7 @@ json pluginParams(PluginHost& host, const json& params) {
   json result = pluginparams::list(processor, params.value("query", std::string()), params.at("offset").get<int>(),
                                    params.at("limit").get<int>());
   result["slot"] = slot;
+  result["latencySamples"] = host.latencySamples(slot);
   if (const json properties = propertiesOf(processor); !properties.empty()) result["properties"] = properties;
   return result;
 }
@@ -145,10 +157,14 @@ void registerPluginCommands(CommandRegistry& registry, Engine& engine) {
     spec.name = "plugin.scan";
     spec.summary = "Find installed plugins (new or changed files only, each in a safe child process)";
     spec.details =
-        "Scans the standard VST3 folders plus any extra paths (remembered for later scans). Every plugin file is "
-        "loaded in a separate process with a timeout, so a plugin that crashes or hangs is blacklisted instead of "
-        "taking the host down. Results are cached in <data>/plugin-cache.json by path, size and modification time, "
-        "so a second scan is instant. Run it after installing plugins; then plugin.list.";
+        "Scans the standard VST3 and VST2 folders (VST2: VST_PATH, Program Files\\VstPlugins, Program "
+        "Files\\Steinberg\\VstPlugins, Common Files\\VST2) plus any extra paths (remembered for later scans). Every "
+        "plugin file is loaded in a separate process with a timeout, so a plugin that crashes or hangs is blacklisted "
+        "instead of taking the host down. Results are cached in <data>/plugin-cache.json by path, size and modification "
+        "time, so a second scan is instant. Run it after installing plugins; then plugin.list. Plugin files this build "
+        "cannot host (32-bit VST2; any VST2 when built with MAXDAW_VST2=OFF) are listed under skipped "
+        "[{file, format, reason, vst3?}], vst3 naming an installed VST3 version of the same plugin. Progress "
+        "(file by file) goes to the caller as it happens.";
     spec.params = schema::object({
         schema::array("paths", "Extra directories to search (absolute)").items({{"type", "string"}, {"format", "path"}}),
         schema::boolean("rescan", "Scan every file again, ignoring the cache").def(false),
@@ -164,6 +180,7 @@ void registerPluginCommands(CommandRegistry& registry, Engine& engine) {
       options.rescan = params.at("rescan").get<bool>();
       options.retryFailed = params.at("retryFailed").get<bool>();
       options.timeoutSec = params.at("timeoutSec").get<int>();
+      options.progress = [&context](double fraction, const std::string& message) { context.progress(fraction, message); };
       json result = host.scan(options);
       // Slots that were waiting for a plugin that is now known get loaded.
       context.session().callOnMainThread([&] { host.sync(context.session().project()); });
@@ -174,11 +191,17 @@ void registerPluginCommands(CommandRegistry& registry, Engine& engine) {
     CommandSpec spec;
     spec.name = "plugin.list";
     spec.summary = "Known plugins: built-in devices and scanned VST plugins";
-    spec.details = "Ids are what track.setInstrument and fx.add take: builtin:<name>, vst3:<name>, vst2:<name>.";
+    spec.details =
+        "Ids are what track.setInstrument and fx.add take: builtin:<name>, vst3:<name>, vst2:<name>. A plugin "
+        "installed both as VST3 and as VST2 is listed once, as VST3 (bare names resolve to it too); its VST2 build "
+        "stays usable by id and is listed with format=vst2 or all=true, with vst3 naming the VST3 build. vst2Hidden "
+        "counts the VST2 builds left out. skipped: plugin files the last plugin.scan saw but this build cannot host "
+        "([{file, format, reason, vst3?}]).";
     spec.params = schema::object({
         schema::str("query", "Words that must appear in the id, name, vendor or category"),
         schema::str("kind", "Only instruments or only effects").oneOf({"instrument", "effect"}),
         schema::str("format", "Only one format").oneOf({"builtin", "vst3", "vst2"}),
+        schema::boolean("all", "Also list the VST2 build of plugins that are installed as VST3 too").def(false),
     });
     spec.examples = {"maxdaw plugin.list --kind instrument", "maxdaw plugin.list --query kontakt"};
     registry.add(std::move(spec), [&host](CommandContext&, const json& params) { return pluginList(host, params); });
@@ -187,6 +210,9 @@ void registerPluginCommands(CommandRegistry& registry, Engine& engine) {
     CommandSpec spec;
     spec.name = "plugin.slots";
     spec.summary = "Every plugin slot of the project: owner, plugin, loaded or why not";
+    spec.details =
+        "latencySamples: what the graph compensates for the slot. settlingSec (only while > 0): seconds until a "
+        "freshly loaded sample player has settled; an offline render started now pre-rolls that long first.";
     spec.params = schema::none();
     spec.examples = {"maxdaw plugin.slots"};
     registry.add(std::move(spec), [&host](CommandContext& context, const json&) {
@@ -199,7 +225,8 @@ void registerPluginCommands(CommandRegistry& registry, Engine& engine) {
     spec.summary = "List a plugin's parameters (value 0..1 and display text); filter with query";
     spec.details =
         "Large plugins expose thousands of parameters: use query and limit/offset. 'properties' lists the text "
-        "settings of built-in devices (the sampler's file and folder).";
+        "settings of built-in devices (the sampler's file and folder). latencySamples is the plugin's current "
+        "latency, the one playback and render compensate for.";
     spec.params = schema::object({
         slotParam(),
         schema::str("query", "Words that must appear in the parameter name or id"),

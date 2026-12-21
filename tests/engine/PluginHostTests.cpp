@@ -374,3 +374,84 @@ TEST_CASE("a plugin that cannot be laid out as stereo is adapted", "[plugins]") 
   CHECK(out.getMagnitude(0, 0, out.getNumSamples()) == Approx(0.25).margin(0.001));
   CHECK(out.getMagnitude(1, 0, out.getNumSamples()) == Approx(0.25).margin(0.001));
 }
+
+namespace {
+
+// A mono plugin whose latency is its block size once prepared, the first byte of a
+// state it is given, or whatever it announces on its own.
+struct LatentMono final : juce::AudioProcessor {
+  LatentMono()
+      : juce::AudioProcessor(BusesProperties()
+                                 .withInput("In", juce::AudioChannelSet::mono(), true)
+                                 .withOutput("Out", juce::AudioChannelSet::mono(), true)) {}
+  void announce(int samples) { setLatencySamples(samples); }
+  const juce::String getName() const override { return "Latent mono"; }
+  void prepareToPlay(double, int block) override { setLatencySamples(block); }
+  void releaseResources() override {}
+  void processBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&) override {}
+  double getTailLengthSeconds() const override { return 0; }
+  bool acceptsMidi() const override { return false; }
+  bool producesMidi() const override { return false; }
+  juce::AudioProcessorEditor* createEditor() override { return nullptr; }
+  bool hasEditor() const override { return false; }
+  int getNumPrograms() override { return 1; }
+  int getCurrentProgram() override { return 0; }
+  void setCurrentProgram(int) override {}
+  const juce::String getProgramName(int) override { return {}; }
+  void changeProgramName(int, const juce::String&) override {}
+  void getStateInformation(juce::MemoryBlock&) override {}
+  void setStateInformation(const void* data, int size) override {
+    if (size >= 1) setLatencySamples(static_cast<const std::uint8_t*>(data)[0]);
+  }
+};
+
+struct LatencyListener final : juce::AudioProcessorListener {
+  int changes = 0;
+  void audioProcessorChanged(juce::AudioProcessor*, const ChangeDetails& details) override {
+    if (details.latencyChanged) ++changes;
+  }
+  void audioProcessorParameterChanged(juce::AudioProcessor*, int, float) override {}
+};
+
+}  // namespace
+
+TEST_CASE("an adapted plugin's latency is the adapter's, also when it changes later", "[plugins][latency]") {
+  juce::ScopedJuceInitialiser_GUI gui;
+  auto owned = std::make_unique<LatentMono>();
+  owned->announce(10);
+  LatentMono* plugin = owned.get();
+  StereoAdapter adapter(std::move(owned), false);
+  CHECK(adapter.getLatencySamples() == 10);  // from the start
+
+  adapter.setRateAndBufferSizeDetails(48000, 256);
+  adapter.prepareToPlay(48000, 256);
+  CHECK(plugin->getLatencySamples() == 256);
+  CHECK(adapter.getLatencySamples() == 256);
+
+  LatencyListener listener;
+  adapter.addListener(&listener);
+  plugin->announce(300);  // on its own, e.g. a lookahead switched on in its editor
+  CHECK(adapter.getLatencySamples() == 300);
+  CHECK(listener.changes == 1);  // whoever watches the adapter hears of it
+
+  const std::uint8_t state[] = {42};
+  adapter.setStateInformation(state, 1);
+  CHECK(adapter.getLatencySamples() == 42);
+  plugin->setStateInformation(state, 1);  // the host applies states to the plugin itself
+  CHECK(adapter.getLatencySamples() == 42);
+  CHECK(listener.changes == 2);
+  adapter.removeListener(&listener);
+}
+
+TEST_CASE("plugin.params and plugin.slots report the latency the graph compensates", "[plugins][latency]") {
+  EngineFixture f;
+  const std::string track = f.run("track.add")["id"];
+  const std::string slot = f.run("fx.add", {{"track", track}, {"plugin", "builtin:delay"}})["slot"];
+  const json params = f.run("plugin.params", {{"slot", slot}, {"limit", 1}});
+  REQUIRE(params.contains("latencySamples"));
+  CHECK(params["latencySamples"] == f.host().processorFor(slot)->getLatencySamples());
+  const json slots = f.run("plugin.slots")["slots"];
+  REQUIRE(slots.size() == 1);
+  CHECK(slots[0]["latencySamples"] == params["latencySamples"]);
+  CHECK_FALSE(slots[0].contains("settlingSec"));  // built-in devices need no settling
+}

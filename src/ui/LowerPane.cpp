@@ -30,7 +30,7 @@ LowerPane::LowerPane(Shell& shell) : shell_(shell), mixer_(shell), comments_(she
   addChildComponent(comments_);
 
   try {
-    pianoRoll_ = createPianoRoll(shell_.context);
+    pianoRoll_ = createPianoRoll(shell_.context, &shell_);
   } catch (const std::exception& error) {
     shell_.runner.report(juce::String("Piano roll unavailable: ") + juce::String::fromUTF8(error.what()), true);
   }

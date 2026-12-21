@@ -85,8 +85,9 @@ void Transport::refresh() { rebuild(nullptr, true); }
 
 void Transport::projectChanged(const ChangeSet& changes, const Project& before) {
   const Project& project = session_.project();
-  if (changes.empty()) return;
-  if (changes.transportOnly() && before.loop == project.loop) return;  // markers only
+  // Markers and comments change nothing that is heard; the loop region is compiled
+  // into the graph, so a loop edit still recompiles.
+  if (!changes.audible() && before.loop == project.loop) return;
 
   if (devices_ != nullptr && before.sampleRate != project.sampleRate) devices_->setClockSampleRate(project.sampleRate);
 

@@ -43,7 +43,7 @@ hear. MaxDaw is designed around that:
 | | |
 |---|---|
 | **Composition** | MIDI clips, a compact text notation for notes, chords and drums, quantize, humanize, transpose, velocity and CC editing, music theory helpers (scales, chords, GM drums) |
-| **Sound** | Built-in synth, drum and sampler instruments with a library of ready-to-play presets; built-in effects (EQ, compressor, limiter, reverb, delay, chorus, gain); VST3 plugin hosting with scan, parameters, presets and editor windows |
+| **Sound** | Built-in synth, drum and sampler instruments with a library of ready-to-play presets; built-in effects (EQ, compressor, limiter, reverb, delay, chorus, gain); VST3 and VST2 plugin hosting with scan, parameters, presets and editor windows |
 | **Mixing** | Volume, pan, mute/solo, sends, master bus, automation, markers, tempo and time-signature maps |
 | **Audio** | Realtime playback and recording, audio and MIDI device selection, metronome, MIDI import/export |
 | **Render & analysis** | Offline bounce to WAV/FLAC with stems and loudness, spectrum and stereo analysis |
@@ -196,7 +196,9 @@ regenerate `docs/COMMANDS.md` with `scripts/gen-docs.ps1` when you change a comm
 
 MaxDaw is free software under the [GNU Affero General Public License v3.0](LICENSE).
 It is built on [JUCE](https://juce.com), used under its AGPLv3 option. Third-party
-dependencies: [nlohmann/json](https://github.com/nlohmann/json) (MIT) and
-[Catch2](https://github.com/catchorg/Catch2) (BSL-1.0, tests only).
+dependencies: [nlohmann/json](https://github.com/nlohmann/json) (MIT),
+[Catch2](https://github.com/catchorg/Catch2) (BSL-1.0, tests only) and, for VST2
+hosting, [FST](https://git.iem.at/zmoelnig/FST) (GPL-3.0-or-later). Details in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 VST is a registered trademark of Steinberg Media Technologies GmbH.

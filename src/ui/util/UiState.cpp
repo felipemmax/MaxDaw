@@ -123,11 +123,9 @@ void UiState::prune(const Project& project) {
     timeTracks.erase(removed, timeTracks.end());
     changed = true;
   }
+  // openClip_ stays: a deleted clip comes back with an undo, and the piano roll shows
+  // it again by itself.
   if (changed) selectionDidChange();
-  if (!openClip_.empty() && !project.findClip(openClip_)) {
-    openClip_.clear();
-    listeners_.call([](Listener& l) { l.lowerPaneChanged(); });
-  }
 }
 
 void UiState::setTimeSelection(TimeSelection selection) {
@@ -188,6 +186,12 @@ void UiState::setLowerPane(Pane pane) {
 void UiState::openClipInPianoRoll(const std::string& clipId) {
   openClip_ = clipId;
   lowerPane_ = Pane::PianoRoll;
+  listeners_.call([](Listener& l) { l.lowerPaneChanged(); });
+}
+
+void UiState::forgetOpenClip() {
+  if (openClip_.empty()) return;
+  openClip_.clear();
   listeners_.call([](Listener& l) { l.lowerPaneChanged(); });
 }
 

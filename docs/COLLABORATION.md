@@ -27,10 +27,19 @@ The reference for the data model and every command is `docs/ARCHITECTURE.md`, se
   clip...*, *Comment on track / instrument / effect...*, *Add project comment ...*. Write
   the request in a sentence or two and save (Ctrl+Enter). **For:** says who should act:
   *Agent* (preselected), *Human* (a note or question for a person) or *Anyone*.
-* The window does not anchor comments to notes yet (the piano roll has no comment
-  action). For a note range, comment on the clip and the bars and name the notes in the
-  text, or ask the agent to narrow it: `comment.set --id n7 --pitchLow 60 --pitchHigh 64`
-  (agents can anchor to notes with `pitchLow`/`pitchHigh` directly).
+* **Notes, in the piano roll:** select the notes you mean and press **Ctrl+Alt+M** (or
+  right-click an empty spot of the grid: *Comment on the selected notes...*). The comment
+  is anchored to the clip, the notes' bars and their pitch range: `Piano (t1) · clip Verse
+  (c3) · bars 2-3 · notes C4-E4`. With no note selected, drag a range in the piano roll's
+  ruler first: the comment covers those bars of the clip, every pitch. *Comment here*
+  (right-click) is one pitch at one point. Agents anchor to notes with
+  `pitchLow`/`pitchHigh` (`comment.set --id n7 --pitchLow 60 --pitchHigh 64` narrows one).
+* The piano roll shows the comments on its clip, and those on its track or on the whole
+  project (dimmer) at the clip's time: a translucent area over the pitch band (every row
+  when there is none), a line for a point, and a flag in the strip under the ruler.
+  Hover a flag to read it, click it to open the thread. Note editing is unaffected: the
+  areas never take a click. Agents see the same with `ui.pianoroll.snapshot --clip c3
+  --file roll.png`, whose result counts the comments drawn.
 * The **Comments panel** lists the open requests; *Go there* jumps to the spot. Replies,
   *Assign to*, *Reopen* and *Resolve* are in each comment's popover and context menu.
 * When an agent resolves a request it says in one sentence what it changed; listen, and

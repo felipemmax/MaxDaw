@@ -25,7 +25,8 @@ class Engine;
 // runs it through a Player, and implements play / stop / seek / record.
 //
 // Graph upkeep (message thread): every committed change is looked at through its
-// ChangeSet. Marker-only changes compile nothing; a loop change, a fader move or a
+// ChangeSet. Marker- and comment-only changes (ChangeSet::audible() false, loop
+// unchanged) compile nothing and touch no plugin; a loop change, a fader move or a
 // note drag recompiles, but only the tracks whose clips changed have their events
 // rebuilt (the rest are shared with the previous graph), so a recompile per mouse
 // move is cheap. Plugin instances are synchronised and prepared before a graph that

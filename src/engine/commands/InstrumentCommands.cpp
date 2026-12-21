@@ -76,7 +76,7 @@ json instrumentSave(PluginHost& host, CommandContext& context, const json& param
   const std::vector<std::uint8_t> state = host.stateOf(slotId);
 
   json meta = {{"name", params.at("name").get<std::string>()}, {"plugin", info.id}};
-  for (const char* key : {"category", "tags", "description", "range", "articulations", "drumMap", "notes"})
+  for (const char* key : {"category", "tags", "description", "range", "articulations", "drumMap", "notes", "settleSec"})
     if (const auto it = params.find(key); it != params.end()) meta[key] = *it;
   json stored = host.instruments().save(std::move(meta), state, params.at("overwrite").get<bool>());
   return json{{"saved", stored.at("name")}, {"plugin", info.id}, {"stateBytes", state.size()}};
@@ -165,6 +165,11 @@ void registerInstrumentCommands(CommandRegistry& registry, Engine& engine) {
             .items({{"type", "object"}}),
         schema::object("drumMap", "For kits: MIDI note number -> piece, {\"36\": \"Kick\"}"),
         schema::str("notes", "Anything else a player must know (CC assignments, velocity layers, tempo-synced loops)"),
+        schema::num("settleSec",
+                    "Seconds a freshly loaded instance needs before it plays every note (sample streaming); an offline "
+                    "render waits until the slot has been loaded this long. Default: 12 for third-party instruments")
+            .min(0)
+            .max(60),
         schema::boolean("overwrite", "Replace an existing entry of the same name").def(false),
     });
     spec.examples = {"maxdaw instrument.save --slot p1 --name \"Phoenix Rhodes\" --category keys --tags '[\"rhodes\",\"electric piano\"]'"};

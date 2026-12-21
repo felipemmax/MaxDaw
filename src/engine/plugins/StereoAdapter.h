@@ -8,17 +8,28 @@
 // laid out that way (main output stereo, other buses off). For the few that cannot
 // (mono-only output, an input bus that will not switch off), this wrapper presents
 // a plain stereo processor and does the channel mapping around the real one.
+//
+// The adapter reports the plugin's latency as its own, from construction on and
+// whenever the plugin changes it (after prepareToPlay, a state or mode change, or
+// on its own), so whoever asks the adapter or the plugin gets the same number the
+// graph compensates for.
 
 namespace maxdaw {
 
-class StereoAdapter final : public juce::AudioProcessor {
+class StereoAdapter final : public juce::AudioProcessor, private juce::AudioProcessorListener {
  public:
   StereoAdapter(std::unique_ptr<juce::AudioProcessor> inner, bool instrument)
       : juce::AudioProcessor(instrument ? BusesProperties().withOutput("Output", juce::AudioChannelSet::stereo(), true)
                                         : BusesProperties()
                                               .withInput("Input", juce::AudioChannelSet::stereo(), true)
                                               .withOutput("Output", juce::AudioChannelSet::stereo(), true)),
-        inner_(std::move(inner)) {}
+        inner_(std::move(inner)) {
+    followLatency();
+    inner_->addListener(this);
+  }
+  ~StereoAdapter() override { inner_->removeListener(this); }
+  StereoAdapter(const StereoAdapter&) = delete;
+  StereoAdapter& operator=(const StereoAdapter&) = delete;
 
   juce::AudioProcessor& inner() { return *inner_; }
 
@@ -42,13 +53,14 @@ class StereoAdapter final : public juce::AudioProcessor {
     inner_->prepareToPlay(sampleRate, samplesPerBlock);
     const int channels = juce::jmax(2, inner_->getTotalNumInputChannels(), inner_->getTotalNumOutputChannels());
     scratch_.setSize(channels, juce::jmax(samplesPerBlock, 16));
-    setLatencySamples(inner_->getLatencySamples());
+    followLatency();
   }
   void releaseResources() override { inner_->releaseResources(); }
   void reset() override { inner_->reset(); }
   void setNonRealtime(bool offline) noexcept override {
     juce::AudioProcessor::setNonRealtime(offline);
     inner_->setNonRealtime(offline);
+    followLatency();
   }
   void setPlayHead(juce::AudioPlayHead* newPlayHead) override {
     juce::AudioProcessor::setPlayHead(newPlayHead);
@@ -86,9 +98,22 @@ class StereoAdapter final : public juce::AudioProcessor {
   const juce::String getProgramName(int index) override { return inner_->getProgramName(index); }
   void changeProgramName(int index, const juce::String& name) override { inner_->changeProgramName(index, name); }
   void getStateInformation(juce::MemoryBlock& destData) override { inner_->getStateInformation(destData); }
-  void setStateInformation(const void* data, int sizeInBytes) override { inner_->setStateInformation(data, sizeInBytes); }
+  void setStateInformation(const void* data, int sizeInBytes) override {
+    inner_->setStateInformation(data, sizeInBytes);
+    followLatency();
+  }
 
  private:
+  // setLatencySamples does nothing (and tells no listener) when the value is the same.
+  void followLatency() { setLatencySamples(inner_->getLatencySamples()); }
+
+  // A plugin announces a new latency through its AudioProcessor (JUCE calls this
+  // synchronously from setLatencySamples, on whichever thread the plugin used).
+  void audioProcessorChanged(juce::AudioProcessor*, const juce::AudioProcessorListener::ChangeDetails& details) override {
+    if (details.latencyChanged) followLatency();
+  }
+  void audioProcessorParameterChanged(juce::AudioProcessor*, int, float) override {}
+
   std::unique_ptr<juce::AudioProcessor> inner_;
   juce::AudioBuffer<float> scratch_;
 };

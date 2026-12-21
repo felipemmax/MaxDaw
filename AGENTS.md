@@ -27,6 +27,7 @@ scripts/gen-docs.ps1                    # regenerate docs/COMMANDS.md after chan
 * Working in parallel with someone else? Use your own build directory:
   `scripts/build.ps1 -BuildDir build-<you>` and `scripts/test.ps1 -BuildDir build-<you>`.
 * Our own code must compile with zero warnings (`/W4`).
+* VST2 hosting is on by default (`MAXDAW_VST2`, headers from FST fetched into `.deps/`, see `third_party/vst2-fst-shim`); `-DMAXDAW_VST2=OFF` turns it off (VST2 files then appear under `skipped`), `-DMAXDAW_VST2_SDK_DIR=<folder with Steinberg's pluginterfaces/vst2.x>` (or that environment variable before the first configure) uses Steinberg's headers instead.
 * Binaries land in `<build>/bin`: `maxdaw.exe`, `maxdaw-host.exe`, `maxdaw_*_tests.exe`.
 
 ## Using it

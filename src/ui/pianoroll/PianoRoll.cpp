@@ -5,11 +5,12 @@
 
 #include "core/music/CommandSupport.h"
 #include "ui/pianoroll/PianoRollEditor.h"
+#include "ui/util/Shell.h"
 
 namespace maxdaw {
 
-std::unique_ptr<PianoRoll> createPianoRoll(const UiContext& context) {
-  return std::make_unique<pianoroll::Editor>(context);
+std::unique_ptr<PianoRoll> createPianoRoll(const UiContext& context, ui::Shell* shell) {
+  return std::make_unique<pianoroll::Editor>(context, shell);
 }
 
 namespace pianoroll {
@@ -19,6 +20,10 @@ namespace {
 constexpr int kToolbarHeight = 30;
 constexpr int kScrollBarSize = 10;
 constexpr int kDividerHeight = 4;
+// The comment strip under the ruler: one row of flags, two once the clip has two
+// comments (flags at one spot, like several on the whole clip, then stay readable).
+constexpr int kCommentStripShort = 22;
+constexpr int kCommentStripTall = 38;
 constexpr int kMinRowHeight = 4;
 constexpr int kMaxRowHeight = 40;
 constexpr double kMinPixelsPerBeat = 0.02;
@@ -164,18 +169,26 @@ void PaneComponent::mouseDoubleClick(const juce::MouseEvent& e) { editor_.paneDo
 void PaneComponent::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) {
   editor_.paneWheel(pane_, e, wheel);
 }
+juce::String PaneComponent::getTooltip() { return editor_.paneTooltip(pane_); }
 
 // --- construction ------------------------------------------------------------------
 
-Editor::Editor(const UiContext& context) : context_(context), look_(std::make_unique<ToolbarLook>()) {
+Editor::Editor(const UiContext& context, ui::Shell* shell)
+    : context_(context), shell_(shell), look_(std::make_unique<ToolbarLook>()) {
   setOpaque(true);
   setWantsKeyboardFocus(true);
   setLookAndFeel(look_.get());
 
-  for (const Pane p : {Pane::Corner, Pane::Ruler, Pane::Keys, Pane::Grid, Pane::Divider, Pane::LaneHeader, Pane::Lane}) {
+  for (const Pane p : {Pane::Corner, Pane::Ruler, Pane::Keys, Pane::Grid, Pane::Divider, Pane::LaneHeader, Pane::Lane,
+                       Pane::Comments}) {
     panes_.push_back(std::make_unique<PaneComponent>(*this, p));
     addChildComponent(*panes_.back());
   }
+  commentButton_.setTooltip("Comments on this clip. Click: comment on the selected notes (Ctrl+Alt+M), or open one");
+  commentButton_.onClick = [this] {
+    showCommentMenu(Pane::Comments, {-1.0f, -1.0f});
+  };
+  addChildComponent(commentButton_);
   for (juce::ScrollBar* bar : {&horizontalBar_, &verticalBar_}) {
     bar->setAutoHide(false);
     bar->addListener(this);
@@ -186,12 +199,18 @@ Editor::Editor(const UiContext& context) : context_(context), look_(std::make_un
   addChildComponent(playhead_);
 
   context_.session.addListener(this);
+  if (shell_ != nullptr) {
+    shell_->state.addListener(this);
+    shownResolved_ = shell_->state.showResolvedComments();
+    shownTimeSelection_ = shell_->state.timeSelection();
+  }
   refreshFromProject(true);
   startTimerHz(30);
 }
 
 Editor::~Editor() {
   stopTimer();
+  if (shell_ != nullptr) shell_->state.removeListener(this);
   context_.session.removeListener(this);
   horizontalBar_.removeListener(this);
   verticalBar_.removeListener(this);
@@ -410,8 +429,18 @@ void Editor::setClip(const std::string& clipId) {
 
 void Editor::projectChanged(const ChangeSet& changes, const Project&) {
   if (clipId_.empty()) return;
+  // Another project: its clip with this id, if any, is not the one that was open. A
+  // clip deleted by an edit stays open (empty state) so that undo brings it back.
+  if (changes.reset && !context_.session.project().findClip(clipId_)) {
+    setClip({});
+    if (shell_ != nullptr) shell_->state.forgetOpenClip();
+    return;
+  }
   const bool clipTouched = changes.reset || changes.structure || containsId(changes.clips, clipId_);
-  if (!clipTouched && !changes.tempo && !containsId(changes.tracks, trackId_)) return;
+  if (!clipTouched && !changes.tempo && !containsId(changes.tracks, trackId_)) {
+    if (changes.comments) repaintComments();
+    return;
+  }
   // A listener must not throw: the edit is already committed.
   try {
     refreshFromProject(clipTouched);
@@ -428,6 +457,7 @@ void Editor::refreshFromProject(bool notesChanged) {
   horizontalBar_.setVisible(visible);
   verticalBar_.setVisible(visible);
   laneBox_.setVisible(visible);
+  commentButton_.setVisible(visible);
 
   if (!ref) {
     index_.rebuild({});
@@ -436,6 +466,7 @@ void Editor::refreshFromProject(bool notesChanged) {
     hidden_.clear();
     gesture_ = {};
     trackId_.clear();
+    hoveredComment_.clear();
     playhead_.setVisible(false);
     updateToolbarState();
     repaint();
@@ -458,6 +489,7 @@ void Editor::refreshFromProject(bool notesChanged) {
   clampView();
   updateScrollBars();
   updateToolbarState();
+  updateCommentButton();
   repaintContent();
   if (!wasVisible) repaint();
 }
@@ -702,6 +734,11 @@ void Editor::resized() {
   juce::Rectangle<int> rulerArea = area.removeFromTop(rulerHeight);
   pane(Pane::Corner).setBounds(rulerArea.removeFromLeft(keysWidth));
   pane(Pane::Ruler).setBounds(rulerArea);
+  juce::Rectangle<int> stripArea = area.removeFromTop(stripLevels_ > 1 ? kCommentStripTall : kCommentStripShort);
+  commentCorner_ = stripArea.removeFromLeft(keysWidth);
+  commentButton_.setBounds(commentCorner_.withTrimmedRight(1).withSizeKeepingCentre(
+      std::min(keysWidth - 10, 38), std::min(commentCorner_.getHeight() - 2, 22)));
+  pane(Pane::Comments).setBounds(stripArea);
   pane(Pane::Keys).setBounds(area.removeFromLeft(keysWidth));
   pane(Pane::Grid).setBounds(area);
   const juce::Rectangle<int> laneHeader = laneArea.removeFromLeft(keysWidth);
@@ -721,7 +758,13 @@ void Editor::paint(juce::Graphics& g) {
   g.fillAll(theme::background);
   g.setColour(theme::panel);
   g.fillRect(toolbarArea_);
-  if (hasClip()) return;
+  if (hasClip()) {
+    g.fillRect(commentCorner_);
+    g.setColour(theme::gridBar);
+    g.fillRect(commentCorner_.withLeft(commentCorner_.getRight() - 1));
+    g.fillRect(commentCorner_.withTop(commentCorner_.getBottom() - 1));
+    return;
+  }
   g.setColour(theme::textDim);
   g.setFont(theme::font(14.0f));
   juce::String message = "No MIDI clip open";
@@ -791,13 +834,21 @@ void Editor::updateHoverStatus(Pane which, juce::Point<float> position) {
       if (index >= 0) {
         const Note& note = ref.clip->notes[static_cast<std::size_t>(index)];
         text += "  vel " + juce::String(note.velocity) + "  len " + juce::String(note.length, 3);
+      } else if (const std::string id = commentInGrid(position); !id.empty()) {
+        if (const Comment* comment = project.findComment(id))
+          text += "  |  " + juce::String(id) + ": " + ui::firstLine(comment->text, 40);
       }
     }
   } else if (which == Pane::Lane) {
     text = laneName() + " " + juce::String(laneValueAt(position.y)) + "  " +
            juce::String(barBeatText(project, xToBeat(position.x)));
-  } else if (which == Pane::Ruler) {
+  } else if (which == Pane::Ruler || which == Pane::Comments) {
     text = juce::String(barBeatText(project, xToBeat(position.x)));
+    const Comment* comment = which == Pane::Comments ? project.findComment(hoveredComment_) : nullptr;
+    if (comment != nullptr)
+      text += "  |  " + juce::String(comment->id) + ": " + ui::firstLine(comment->text, 40);
+    else if (shell_ != nullptr)
+      text += "  drag: time range to comment on";
   }
   if (!selection_.empty()) text += "  |  " + juce::String(selection_.size()) + " sel";
   showStatus(text);

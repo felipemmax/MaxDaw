@@ -17,6 +17,12 @@
 // `method` is a command name, `params` its params object. One message per line;
 // a line may be megabytes long. A request without "id" is a notification: it is
 // executed and gets no response.
+//
+// While a long-running command works, the host may send notifications about it
+// before the response, on the same connection:
+//   <- {"jsonrpc":"2.0","method":"progress","params":{"id":7,"fraction":0.42,"message":"rendering"}}
+// `id` is the request's id, `fraction` 0..1 of the whole job. They carry no "id" of
+// their own, so a client that only waits for the line with its id skips them.
 
 namespace maxdaw::rpc {
 
@@ -26,10 +32,13 @@ inline constexpr int kCommandFailed = -32000;  // any CommandError; see error.da
 inline constexpr int kUnauthorized = -32001;
 
 inline constexpr const char* kAuthMethod = "auth";
+inline constexpr const char* kProgressMethod = "progress";
 
 json makeRequest(const json& id, const std::string& method, const json& params);
 json makeResult(const json& id, json result);
 json makeError(const json& id, int rpcCode, const CommandError& error);
+// The progress notification for request `id`; `fraction` is rounded to 0.001.
+json makeProgress(const json& id, double fraction, const std::string& message);
 
 // Rebuilds the CommandError carried by a response's "error" member.
 CommandError errorFromJson(const json& errorObject);

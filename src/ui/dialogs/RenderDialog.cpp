@@ -183,16 +183,26 @@ void RenderDialog::render() {
 
   rendering_ = true;
   render_.setEnabled(false);
+  progressValue_ = -1.0;  // indeterminate until the first report
+  progress_.setTextToDisplay({});
   progress_.setVisible(true);
   results_.setText("Rendering...", juce::dontSendNotification);
   juce::Component::SafePointer<RenderDialog> self(this);
-  shell_.runner.runAsync("render", params, [self](std::optional<json> result, juce::String error) {
-    if (self == nullptr) return;
-    self->rendering_ = false;
-    self->render_.setEnabled(true);
-    self->progress_.setVisible(false);
-    self->results_.setText(result ? describe(*result) : "Render failed.\n\n" + error, juce::dontSendNotification);
-  });
+  shell_.runner.runAsync(
+      "render", params,
+      [self](std::optional<json> result, juce::String error) {
+        if (self == nullptr) return;
+        self->rendering_ = false;
+        self->render_.setEnabled(true);
+        self->progress_.setVisible(false);
+        self->results_.setText(result ? describe(*result) : "Render failed.\n\n" + error, juce::dontSendNotification);
+      },
+      [self](double fraction, const juce::String& message) {
+        if (self == nullptr || !self->rendering_) return;
+        self->progressValue_ = fraction;
+        self->progress_.setTextToDisplay(message);
+        self->results_.setText("Rendering... " + message, juce::dontSendNotification);
+      });
 }
 
 juce::String RenderDialog::describe(const json& result) {

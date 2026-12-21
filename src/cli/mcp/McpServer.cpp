@@ -155,6 +155,8 @@ json defaultTools() {
   return tools;
 }
 
+void writeLine(const json& message);
+
 class McpServer {
  public:
   explicit McpServer(HostOptions options)
@@ -254,6 +256,7 @@ class McpServer {
       throw ProtocolError{kInvalidParams, "tools/call needs a string 'name'"};
     const std::string name = params["name"].get<std::string>();
     json arguments = params.contains("arguments") && params["arguments"].is_object() ? params["arguments"] : json::object();
+    const ProgressScope progress(*this, params);
 
     try {
       if (name == "maxdaw_help") return textResult(dump(runCommand("help", arguments)));
@@ -395,10 +398,43 @@ class McpServer {
     return schemas_.emplace(command, std::move(schema)).first->second;
   }
 
+  // A client that wants progress puts a token in tools/call's params._meta; while
+  // that call runs, the host's progress notifications go out as MCP
+  // notifications/progress for it (only ever increasing, as MCP requires).
+  class ProgressScope {
+   public:
+    ProgressScope(McpServer& server, const json& params) : server_(server) {
+      const auto meta = params.find("_meta");
+      if (meta == params.end() || !meta->is_object()) return;
+      const auto token = meta->find("progressToken");
+      if (token != meta->end() && (token->is_string() || token->is_number_integer())) {
+        server_.progressToken_ = *token;
+        server_.progressSent_ = -1.0;
+      }
+    }
+    ~ProgressScope() { server_.progressToken_ = nullptr; }
+    ProgressScope(const ProgressScope&) = delete;
+    ProgressScope& operator=(const ProgressScope&) = delete;
+
+   private:
+    McpServer& server_;
+  };
+
+  RpcClient::ProgressHandler progressHandler() {
+    if (progressToken_.is_null()) return {};
+    return [this](double fraction, const std::string& message) {
+      if (fraction <= progressSent_) return;
+      progressSent_ = fraction;
+      writeLine(json{{"jsonrpc", "2.0"},
+                     {"method", "notifications/progress"},
+                     {"params", {{"progressToken", progressToken_}, {"progress", fraction}, {"total", 1.0}, {"message", message}}}});
+    };
+  }
+
   json callHost(const std::string& method, const json& params) {
     ensureConnected();
     try {
-      return client_.call(method, params);
+      return client_.call(method, params, 0, progressHandler());
     } catch (const CommandError& e) {
       if (e.code != errc::connection) throw;
       client_.close();
@@ -425,6 +461,8 @@ class McpServer {
   RpcClient client_;
   InstanceInfo host_;
   std::map<std::string, json> schemas_;
+  json progressToken_;  // of the tools/call in progress; null: the client wants none
+  double progressSent_ = -1.0;
 };
 
 void writeLine(const json& message) {

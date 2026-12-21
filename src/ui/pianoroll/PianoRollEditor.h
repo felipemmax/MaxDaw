@@ -9,8 +9,12 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include "ui/Theme.h"
+#include "ui/comments/CommentButton.h"
+#include "ui/comments/CommentMarks.h"
+#include "ui/comments/CommentModel.h"
 #include "ui/pianoroll/PianoRoll.h"
 #include "ui/pianoroll/PianoRollModel.h"
+#include "ui/util/UiState.h"
 
 // The piano-roll component itself. Private to src/ui/pianoroll: the rest of the UI
 // only sees PianoRoll.h. The class is split over several files by concern:
@@ -19,6 +23,7 @@
 //   PianoRollPaint.cpp     painting of every pane
 //   PianoRollInput.cpp     mouse and keyboard gestures (preview only, no project edits)
 //   PianoRollEdit.cpp      everything that changes the project: one command per gesture
+//   PianoRollComments.cpp  comments over the notes: which, where, their strip and menu
 //
 // It keeps no copy of the project. Every paint and every gesture looks the clip up
 // in the session again, so what an agent writes while the editor is open is what
@@ -41,7 +46,9 @@ inline const juce::Colour clipEnd{0xffe6e8eb};
 inline const juce::Colour rubberBand{0xff4f9dde};
 }  // namespace colours
 
-enum class Pane { Corner, Ruler, Keys, Grid, Divider, LaneHeader, Lane };
+// The order is the order of Editor::panes_. Comments is the strip under the ruler
+// that holds the comments' flags.
+enum class Pane { Corner, Ruler, Keys, Grid, Divider, LaneHeader, Lane, Comments };
 enum class Tool { Select, Draw };
 enum class LaneKind { Velocity, Modulation, Sustain, Expression, PitchBend };
 enum class NotePart { None, Body, LeftEdge, RightEdge };
@@ -50,7 +57,7 @@ class Editor;
 
 // A pane paints and handles the mouse by calling back into the editor, which owns
 // all the state. There is no component per note.
-class PaneComponent final : public juce::Component {
+class PaneComponent final : public juce::Component, public juce::TooltipClient {
  public:
   PaneComponent(Editor& editor, Pane pane);
   void paint(juce::Graphics& g) override;
@@ -61,6 +68,7 @@ class PaneComponent final : public juce::Component {
   void mouseExit(const juce::MouseEvent& e) override;
   void mouseDoubleClick(const juce::MouseEvent& e) override;
   void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
+  juce::String getTooltip() override;
 
  private:
   Editor& editor_;
@@ -77,14 +85,21 @@ class ToolbarLook;
 
 class Editor final : public PianoRoll,
                      private Session::Listener,
+                     private ui::UiState::Listener,
                      private juce::ScrollBar::Listener,
                      private juce::Timer {
  public:
-  explicit Editor(const UiContext& context);
+  // `shell` may be null: see createPianoRoll.
+  Editor(const UiContext& context, ui::Shell* shell);
   ~Editor() override;
 
   void setClip(const std::string& clipId) override;
   std::string clipId() const override { return clipId_; }
+
+  // Without a shell (a snapshot) the editor has its own "show resolved comments".
+  void setShowResolvedComments(bool show);
+  // How many comments the editor draws for the open clip.
+  int visibleCommentCount() const { return static_cast<int>(clipComments(false).size()); }
 
   // --- juce::Component ---------------------------------------------------------
   void paint(juce::Graphics& g) override;
@@ -100,6 +115,7 @@ class Editor final : public PianoRoll,
   void paneMouseExit(Pane pane);
   void paneDoubleClick(Pane pane, const juce::MouseEvent& e);
   void paneWheel(Pane pane, const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel);
+  juce::String paneTooltip(Pane pane);
 
  private:
   // What a mouse gesture is doing. A gesture only changes this preview state; the
@@ -114,6 +130,7 @@ class Editor final : public PianoRoll,
     Erase,
     ClipLength,
     EditCursor,
+    TimeRange,  // a drag in the ruler or the comment strip: the window's time selection
     Keys,
     VelocityDrag,
     VelocityLine,
@@ -151,8 +168,23 @@ class Editor final : public PianoRoll,
     long long lastSlot = 0;           // ControllerDraw: where the previous mouse position landed
     int lastValue = 0;
     double rangeFrom = 0, rangeTo = 0;  // ControllerErase, clip-relative beats
+    double cursorAtDown = 0;            // EditCursor: where the cursor was before the press
+    double timeAnchor = 0;              // TimeRange: where the drag began, project beats
+    bool menuOnClick = false;           // Erase that began on empty grid: a click is a menu
     int lastKey = -1;
     int laneHeightAtDown = 0;
+  };
+
+  // A comment as the editor draws it: its time and pitch band over the grid, and its
+  // flag (and, for a range, a bar along its span) in the comment strip.
+  struct ClipComment {
+    ui::CommentMark mark;       // strip coordinates
+    juce::Colour colour;        // over the grid (the flag of a project comment is dimmer)
+    double start = 0;           // project beats
+    double end = 0;             // == start: a point
+    int pitchLow = -1;          // -1: every row
+    int pitchHigh = -1;
+    bool projectLevel = false;  // about the whole project at that time: drawn dimmer
   };
 
   struct ControllerPoint {
@@ -296,7 +328,42 @@ class Editor final : public PianoRoll,
   void undoRedo(bool redo);
   void seekTransport(double beat);
 
+  // --- comments and the time selection (PianoRollComments.cpp) -------------------------
+  // The comments about the open clip, laid out for the current view: anchored to the
+  // clip, or timed on its track or the whole project and overlapping the clip.
+  // Without `withFlags` the strip's flags are left empty (painting the grid needs none).
+  std::vector<ClipComment> clipComments(bool withFlags = true) const;
+  bool showResolvedComments() const;
+  // Grid coordinates: the pitch band, or every row (a point is a 2 px line).
+  juce::Rectangle<float> commentArea(const ClipComment& comment) const;
+  const ClipComment* commentInStrip(const std::vector<ClipComment>& comments, juce::Point<float> position) const;
+  // The comment whose pitch band holds `position` (grid coordinates); unless
+  // `pitchedOnly`, else the one whose time span does.
+  std::string commentInGrid(juce::Point<float> position, bool pitchedOnly = false) const;
+  void paintCommentStrip(juce::Graphics& g);
+  void paintCommentAreas(juce::Graphics& g, bool overNotes);
+  void paintTimeSelection(juce::Graphics& g, juce::Rectangle<int> area, bool ruler);
+  void commentsMouseDown(const juce::MouseEvent& e);
+  void setHoveredComment(const std::string& id);
+  void repaintComments();
+  void updateCommentButton();
+  void openCommentThread(const std::string& commentId);
+  // What "comment on the selection" anchors to now, and a short name for it.
+  ui::CommentDraft selectionDraft() const;
+  juce::String selectionDraftName() const;
+  bool commentOnSelection();
+  void showCommentMenu(Pane pane, juce::Point<float> position);
+  // The window's time selection when it is about this clip (on its track, or on no
+  // track), clipped to the clip; nullopt otherwise or without a shell.
+  std::optional<std::pair<double, double>> clipTimeRange() const;
+  bool timeSelectionShown() const;
+  void setTimeRange(double from, double to);
+  void clearTimeRange();
+  void selectionChanged() override;
+  void viewChanged() override;
+
   const UiContext context_;
+  ui::Shell* const shell_;
   std::string clipId_;
   std::string trackId_;  // the clip's track when it was last seen
 
@@ -342,6 +409,14 @@ class Editor final : public PianoRoll,
   std::vector<juce::Colour> noteColours_;  // by velocity, for the current track colour
   juce::Colour noteColourBase_;
 
+  // Comments.
+  bool showResolvedLocal_ = false;  // without a shell
+  bool shownResolved_ = false;      // the window's setting as last drawn
+  ui::TimeSelection shownTimeSelection_;
+  std::string hoveredComment_;
+  juce::Rectangle<int> commentCorner_;  // left of the strip, over the keyboard
+  int stripLevels_ = 1;                 // rows of flags in the strip (see updateCommentButton)
+
   // Children.
   std::unique_ptr<ToolbarLook> look_;
   std::vector<std::unique_ptr<PaneComponent>> panes_;
@@ -356,6 +431,7 @@ class Editor final : public PianoRoll,
   juce::TextEditor strengthField_, velocityField_;
   juce::Label strengthLabel_, velocityLabel_, statusLabel_;
   juce::TextButton auditionButton_{"Audition"}, followButton_{"Follow"}, fitButton_{"Fit"};
+  ui::CommentButton commentButton_;
   juce::Rectangle<int> toolbarArea_;
 };
 

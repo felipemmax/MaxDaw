@@ -28,7 +28,9 @@ float wantedFlagWidth(const CommentMark& mark, float flagHeight) {
 
 float iconOnlyWidth(float flagHeight) { return 5.0f + glyphWidth(flagHeight) + 4.0f; }
 
-CommentMark baseMark(const Comment& comment) {
+}  // namespace
+
+CommentMark commentMark(const Comment& comment) {
   CommentMark mark;
   mark.id = comment.id;
   mark.colour = commentColour(comment);
@@ -38,9 +40,7 @@ CommentMark baseMark(const Comment& comment) {
   return mark;
 }
 
-// Places the flags of one row: left to right, each on the lowest level where it does
-// not overlap the previous flag; when no level is free it shrinks to the glyph.
-void placeFlags(std::vector<CommentMark*>& row, float baseline, float flagHeight, int levels, float canvasWidth) {
+void placeCommentFlags(std::vector<CommentMark*>& row, float baseline, float flagHeight, int levels, float canvasWidth) {
   std::sort(row.begin(), row.end(), [](const CommentMark* a, const CommentMark* b) { return a->band.getX() < b->band.getX(); });
   std::vector<float> rightEdge(static_cast<std::size_t>(std::max(1, levels)), -1.0e9f);
   for (CommentMark* mark : row) {
@@ -66,8 +66,6 @@ void placeFlags(std::vector<CommentMark*>& row, float baseline, float flagHeight
   }
 }
 
-}  // namespace
-
 std::vector<CommentMark> laneCommentMarks(const Project& project, const UiState& state, juce::Point<int> size) {
   std::vector<CommentMark> marks;
   const int rowHeight = state.trackHeight();
@@ -79,7 +77,7 @@ std::vector<CommentMark> laneCommentMarks(const Project& project, const UiState&
     if (!place.onLane()) continue;
     const float top = static_cast<float>(place.trackIndex * rowHeight - state.scrollY());
     if (top + static_cast<float>(rowHeight) < 0.0f || top > static_cast<float>(size.y)) continue;
-    CommentMark mark = baseMark(comment);
+    CommentMark mark = commentMark(comment);
     const float laneTop = top + 1.0f;
     const float laneHeight = static_cast<float>(rowHeight) - 3.0f;
     if (place.timed) {
@@ -108,7 +106,7 @@ std::vector<CommentMark> laneCommentMarks(const Project& project, const UiState&
   for (std::size_t i = 0; i < marks.size(); ++i) byRow[rows[i]].push_back(&marks[i]);
   for (auto& [row, members] : byRow) {
     const float bottom = static_cast<float>((row + 1) * rowHeight - state.scrollY()) - 4.0f;
-    placeFlags(members, bottom, flagHeight, levels, width);
+    placeCommentFlags(members, bottom, flagHeight, levels, width);
   }
   return marks;
 }
@@ -124,7 +122,7 @@ std::vector<CommentMark> stripCommentMarks(const Project& project, const UiState
     const auto x0 = static_cast<float>(state.beatToX(place.start));
     const auto x1 = static_cast<float>(state.beatToX(place.end));
     if (x1 < -2.0f || x0 > width + 2.0f) continue;
-    CommentMark mark = baseMark(comment);
+    CommentMark mark = commentMark(comment);
     mark.bar = true;
     mark.point = place.isPoint();
     mark.band = mark.point ? juce::Rectangle<float>(x0 - 1.0f, 0.0f, 2.0f, height)
@@ -133,7 +131,7 @@ std::vector<CommentMark> stripCommentMarks(const Project& project, const UiState
   }
   std::vector<CommentMark*> row;
   for (auto& mark : marks) row.push_back(&mark);
-  placeFlags(row, height - 3.0f, height - 4.0f, 1, width);
+  placeCommentFlags(row, height - 3.0f, height - 4.0f, 1, width);
   return marks;
 }
 

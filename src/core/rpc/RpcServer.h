@@ -12,6 +12,10 @@ namespace maxdaw {
 // JSON-RPC server on 127.0.0.1 (see Protocol.h). One thread accepts, one thread
 // per connection reads lines, authenticates and calls the handler. The server
 // knows nothing about commands or threads: the handler decides where work runs.
+//
+// Progress: while the handler runs a request that has an id, currentRpcProgress()
+// (below) gives a sink that sends "progress" notifications for it on the same
+// connection, before the response. Clients that do not look at them still work.
 class RpcServer {
  public:
   // Called on a connection thread for each authenticated request; several
@@ -50,13 +54,23 @@ class RpcServer {
 // Each call runs on a copy of `context` whose caller is the identity the connection
 // sent with "auth": {"token", "client": {"name": "claude-code", "kind": "agent"}}.
 // A client that sends none is {agent, "agent"}. `context`'s own caller (the GUI's
-// human) is never used for RPC calls.
+// human) is never used for RPC calls. The copy's progress sink is
+// currentRpcProgress(), so CommandContext::progress reaches the caller.
 RpcServer::Handler makeCommandHandler(const CommandRegistry& registry, CommandContext& context,
                                       Session::MainThreadDispatcher dispatch);
 
 // The identity the client of the connection served by the calling thread sent with
 // "auth"; {agent, "agent"} when it sent none or the thread serves no connection.
 CallerInfo currentRpcCaller();
+
+// A sink that reports progress of the request the calling connection thread is
+// handling, as {"method":"progress","params":{"id","fraction","message"}} on its
+// connection. Empty when the thread handles no request, or the request is a
+// notification (no id: nobody to tell). The sink may be copied to and called from
+// any thread while the request runs; it sends at most one notification per 100 ms
+// (the first, and one that reaches fraction 1, always go), never blocks for long on
+// a client that does not read, and does nothing once the response has been sent.
+ProgressSink currentRpcProgress();
 
 // Reads {"name", "kind"} as sent with "auth" (invalid or missing parts fall back to
 // the defaults; names are trimmed and cut to 64 bytes).

@@ -150,3 +150,36 @@ TEST_CASE("instrument.save captures a slot's sound with metadata for whoever pic
   files::writeTextAtomic(f.data.path() / "instruments" / "broken.json", "{ nope");
   CHECK(f.run("instrument.list")["instruments"].size() >= 13);
 }
+
+TEST_CASE("settle times: the slot's library entry, the plugin's entries, a table, the default", "[instruments][settle]") {
+  EngineFixture f;
+  // Built-in devices play at once.
+  const std::string track = f.run("track.add")["id"];
+  const std::string slot = f.run("track.setInstrument", {{"track", track}, {"plugin", "builtin:synth"}})["slot"];
+  const auto ready = f.host().readiness(slot);
+  REQUIRE(ready.has_value());
+  CHECK(ready->settleSec == 0.0);
+  CHECK(ready->loadedSec >= 0.0);
+  CHECK(ready->loadedSec < 30.0);
+  CHECK_FALSE(f.host().readiness("p999").has_value());
+
+  // instrument.save keeps a settleSec with the sound.
+  f.run("instrument.save", {{"slot", slot}, {"name", "Slow Pad"}, {"settleSec", 3}});
+  CHECK(f.run("instrument.get", {{"name", "Slow Pad"}})["settleSec"] == 3);
+
+  InstrumentLibrary library(f.data.path() / "other-library", {});
+  const std::vector<std::uint8_t> state{1, 2, 3};
+  library.save({{"name", "BBC Strings"}, {"plugin", "vst3:BBC Symphony Orchestra"}, {"settleSec", 20}}, state, false);
+  library.save({{"name", "BBC Brass"}, {"plugin", "vst3:BBC Symphony Orchestra"}, {"settleSec", 25}}, state, false);
+  library.save({{"name", "Grand"}, {"plugin", "vst3:Kontakt 8"}}, state, false);
+  CHECK(library.settleSec("BBC Strings", "vst3:BBC Symphony Orchestra") == 20.0);
+  CHECK(library.settleSec("bbc strings", "") == 20.0);
+  CHECK(library.settleSec("", "vst3:bbc symphony orchestra") == 25.0);  // the most any entry asks
+  CHECK_FALSE(library.settleSec("Grand", "vst3:Kontakt 8").has_value());
+  CHECK_FALSE(library.settleSec("Nope", "vst3:Other").has_value());
+
+  CHECK(knownSettleSec("vst3:BBC Symphony Orchestra") == 15.0);
+  CHECK(knownSettleSec("vst3:Kontakt 8") == 12.0);
+  CHECK(knownSettleSec("vst2:Some Synth") == 12.0);
+  CHECK(knownSettleSec("builtin:drums") == 0.0);
+}

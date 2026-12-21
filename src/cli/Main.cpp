@@ -3,9 +3,14 @@
 //
 //   stdout  the result, JSON only (compact; --pretty indents; --text prints a
 //           result's "text" member raw)
-//   stderr  {"error":{"code","message","hint"}}
+//   stderr  {"error":{"code","message","hint"}}; progress of long commands when
+//           stderr is a terminal (one line, rewritten) or --progress is given
+//           (then a JSON line per second: {"progress":0.42,"message":"..."})
 //   exit    0 ok | 1 command failed | 2 usage | 3 host unreachable
 
+#include <algorithm>
+#include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <iostream>
@@ -27,6 +32,8 @@
 #include <fcntl.h>
 #include <io.h>
 #include <windows.h>
+#else
+#include <unistd.h>
 #endif
 
 namespace maxdaw {
@@ -62,12 +69,15 @@ Options (anywhere on the line):
                       (default: $MAXDAW_AUTHOR or "cli")
   --as agent|human    what you are (default: $MAXDAW_AUTHOR_KIND or agent)
   --no-autostart      fail (exit 3) instead of starting a host
+  --progress          report progress of long commands (render, analyze, plugin.scan,
+                      selftest.plugins) on stderr even when it is not a terminal
   --version           print the client version
 
 Batch lines are either JSON ({"cmd":"track.add","params":{"name":"Bass"}}) or CLI style
 (track.add --name Bass); blank lines and lines starting with # are skipped.
 
-Output: stdout = JSON result. stderr = {"error":{"code","message","hint"}}.
+Output: stdout = JSON result. stderr = {"error":{"code","message","hint"}}, and progress
+(a line rewritten in place on a terminal; JSON lines {"progress","message"} with --progress).
 Exit codes: 0 ok, 1 command failed, 2 usage error, 3 host unreachable.
 )";
 
@@ -75,6 +85,7 @@ struct GlobalOptions {
   HostOptions host;
   bool pretty = false;
   bool text = false;
+  bool progress = false;  // --progress: report progress even when stderr is not a terminal
   int timeoutMs = 0;
 };
 
@@ -101,6 +112,77 @@ void printResult(const json& result, const GlobalOptions& options) {
   }
   writeStdout(result.dump(options.pretty ? 2 : -1, ' ', false, json::error_handler_t::replace) + "\n");
 }
+
+bool stderrIsTerminal() {
+#if defined(_WIN32)
+  return _isatty(_fileno(stderr)) != 0;
+#else
+  return isatty(fileno(stderr)) != 0;
+#endif
+}
+
+// Shows the host's progress notifications on stderr; stdout stays the result alone.
+// On a terminal: one status line rewritten in place and wiped at the end. With
+// --progress and no terminal (an agent's pipe, a log file): one JSON line per second
+// at most, plus the first and the final one, to keep a reader's input small.
+class ProgressPrinter {
+ public:
+  explicit ProgressPrinter(const GlobalOptions& options)
+      : terminal_(stderrIsTerminal()), enabled_(terminal_ || options.progress) {}
+  ~ProgressPrinter() { clear(); }
+  ProgressPrinter(const ProgressPrinter&) = delete;
+  ProgressPrinter& operator=(const ProgressPrinter&) = delete;
+
+  // The handler to give RpcClient::call; empty when progress is not wanted.
+  RpcClient::ProgressHandler handler() {
+    if (!enabled_) return {};
+    return [this](double fraction, const std::string& message) { show(fraction, message); };
+  }
+
+  // Removes the status line, so what follows on stderr starts on a clean line.
+  void clear() {
+    if (!terminal_ || shownWidth_ == 0) return;
+    write("\r" + std::string(static_cast<std::size_t>(shownWidth_), ' ') + "\r");
+    shownWidth_ = 0;
+  }
+
+ private:
+  // Wider lines wrap, and a wrapped line cannot be rewritten in place.
+  static constexpr int kMaxWidth = 78;
+
+  void show(double fraction, const std::string& message) {
+    const int percent = static_cast<int>(std::lround(std::clamp(fraction, 0.0, 1.0) * 100.0));
+    if (!terminal_) {
+      const auto now = std::chrono::steady_clock::now();
+      if (printedAny_ && fraction < 1.0 && now - lastPrinted_ < std::chrono::seconds(1)) return;
+      printedAny_ = true;
+      lastPrinted_ = now;
+      write(json{{"progress", std::round(fraction * 1000.0) / 1000.0}, {"message", message}}.dump(
+                -1, ' ', false, json::error_handler_t::replace) +
+            "\n");
+      return;
+    }
+    juce::String line = juce::String("[") + juce::String(percent).paddedLeft(' ', 3) + "%] " +
+                        juce::String::fromUTF8(message.c_str());
+    if (line.length() > kMaxWidth) line = line.substring(0, kMaxWidth - 3) + "...";
+    const int width = line.length();
+    std::string text = "\r" + line.toStdString();
+    if (width < shownWidth_) text += std::string(static_cast<std::size_t>(shownWidth_ - width), ' ');
+    write(text);
+    shownWidth_ = width;
+  }
+
+  static void write(const std::string& text) {
+    std::fwrite(text.data(), 1, text.size(), stderr);
+    std::fflush(stderr);
+  }
+
+  bool terminal_;
+  bool enabled_;
+  int shownWidth_ = 0;  // characters of the status line now on screen
+  bool printedAny_ = false;
+  std::chrono::steady_clock::time_point lastPrinted_;
+};
 
 int exitCodeFor(const CommandError& error) {
   if (error.code == errc::usage) return kExitUsage;
@@ -165,6 +247,8 @@ std::vector<std::string> extractGlobalOptions(const std::vector<std::string>& ar
       options.text = true;
     } else if (arg == "--no-autostart") {
       options.host.autoStart = false;
+    } else if (arg == "--progress") {
+      options.progress = true;
     } else if (arg == "--version" && rest.empty()) {
       wantsVersion = true;
     } else if ((arg == "--help" || arg == "-h") && rest.empty()) {
@@ -250,7 +334,12 @@ int runCommand(const std::string& command, std::vector<std::string> args, const 
     const json& paramsSchema = schemas.paramsSchema(command);
     params = withAbsolutePaths(paramsSchema, parseFlagArgs(paramsSchema, args, command));
   }
-  printResult(client.call(command, params, options.timeoutMs), options);
+  json result;
+  {
+    ProgressPrinter progress(options);
+    result = client.call(command, params, options.timeoutMs, progress.handler());
+  }
+  printResult(result, options);
   return kExitOk;
 }
 
@@ -312,7 +401,11 @@ int runBatch(const std::vector<std::string>& args, const GlobalOptions& options)
     }
   }
 
-  const json results = client.call("batch", json{{"commands", commands}, {"atomic", atomic}}, options.timeoutMs);
+  json results;
+  {
+    ProgressPrinter progress(options);
+    results = client.call("batch", json{{"commands", commands}, {"atomic", atomic}}, options.timeoutMs, progress.handler());
+  }
   printResult(results, options);
   for (const auto& result : results)
     if (result.is_object() && result.contains("error")) return kExitCommandFailed;

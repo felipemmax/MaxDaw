@@ -692,6 +692,89 @@ TEST_CASE("MCP server speaks JSON-RPC over stdio and drives the host", "[e2e][mc
   CHECK(tracks[0]["pan"] == -0.5);
 }
 
+TEST_CASE("long commands report progress: CLI stderr with --progress, MCP notifications/progress", "[e2e][progress]") {
+  Sandbox sandbox;
+  REQUIRE(sandbox.run({"project.new", "--name", "Progresso"}).exitCode == 0);
+  REQUIRE(sandbox.run({"track.add", "--name", "Piano"}).exitCode == 0);
+  REQUIRE(sandbox.run({"track.setInstrument", "--track", "t1", "--plugin", "builtin:synth"}).exitCode == 0);
+  REQUIRE(sandbox.run({"clip.write", "--track", "t1", "--notes", "C4:q E4 G4 C5"}).exitCode == 0);
+
+  // Without --progress and without a terminal, stderr stays quiet and stdout is the result.
+  CliResult quiet = sandbox.run({"render", "--file", files::toUtf8(sandbox.root() / "quiet.wav")}, true);
+  INFO(quiet.output);
+  REQUIRE(quiet.exitCode == 0);
+  CHECK(quiet.parsed()["silent"] == false);
+
+  // --progress: JSON lines on stderr, the result alone on stdout.
+  CliResult stdoutOnly = sandbox.run({"--progress", "render", "--file", files::toUtf8(sandbox.root() / "a.wav")});
+  REQUIRE(stdoutOnly.exitCode == 0);
+  CHECK(stdoutOnly.parsed()["waitedSec"] == 0.0);
+  CliResult both = sandbox.run({"--progress", "render", "--file", files::toUtf8(sandbox.root() / "b.wav")}, true);
+  INFO(both.output);
+  REQUIRE(both.exitCode == 0);
+  std::vector<json> progress;
+  json last;
+  std::istringstream lines(both.output);
+  for (std::string line; std::getline(lines, line);) {
+    if (line.empty()) continue;
+    const json message = json::parse(line);
+    if (message.contains("progress")) progress.push_back(message);
+    else last = message;
+  }
+  REQUIRE(progress.size() >= 2);
+  CHECK(progress.front()["progress"] == 0.0);
+  CHECK(progress.front()["message"] == "preparing plugins");
+  CHECK(progress.back()["progress"] == 1.0);
+  CHECK(last["file"].is_string());
+
+  // MCP: a tools/call with a progressToken gets notifications/progress for it.
+  const auto input = sandbox.root() / "mcp-progress.jsonl";
+  {
+    const json withToken = {{"jsonrpc", "2.0"},
+                            {"id", 2},
+                            {"method", "tools/call"},
+                            {"params",
+                             {{"name", "maxdaw_render"},
+                              {"arguments", {{"file", files::toUtf8(sandbox.root() / "mcp.wav")}}},
+                              {"_meta", {{"progressToken", "render-1"}}}}}};
+    const json withoutToken = {{"jsonrpc", "2.0"},
+                               {"id", 3},
+                               {"method", "tools/call"},
+                               {"params", {{"name", "maxdaw_render"}, {"arguments", {{"file", files::toUtf8(sandbox.root() / "mcp2.wav")}}}}}};
+    std::ofstream out(input, std::ios::binary);
+    out << R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}})" << "\n"
+        << withToken.dump() << "\n"
+        << withoutToken.dump() << "\n";
+  }
+  const CliResult mcp = sandbox.runWithInput({"mcp"}, input);
+  INFO(mcp.output);
+  REQUIRE(mcp.exitCode == 0);
+  std::vector<json> notifications;
+  std::vector<int> replyOrder;
+  std::istringstream mcpLines(mcp.output);
+  for (std::string line; std::getline(mcpLines, line);) {
+    if (line.empty()) continue;
+    const json message = json::parse(line);
+    if (message.contains("id")) {
+      replyOrder.push_back(message["id"].get<int>());
+      if (message["id"] == 2) CHECK(notifications.size() >= 2);  // all of them came before the result
+    } else {
+      notifications.push_back(message);
+    }
+  }
+  CHECK(replyOrder == std::vector<int>{1, 2, 3});
+  REQUIRE(notifications.size() >= 2);
+  double previous = -1.0;
+  for (const auto& notification : notifications) {
+    CHECK(notification["method"] == "notifications/progress");
+    CHECK(notification["params"]["progressToken"] == "render-1");
+    CHECK(notification["params"]["total"] == 1.0);
+    CHECK(notification["params"]["progress"].get<double>() > previous);  // MCP: always increasing
+    previous = notification["params"]["progress"].get<double>();
+  }
+  CHECK(previous == 1.0);
+}
+
 TEST_CASE("MAXDAW_MCP_TOOLS=all lists every command as a tool", "[e2e][mcp]") {
   Sandbox sandbox;
   const auto input = sandbox.root() / "mcp-all.jsonl";

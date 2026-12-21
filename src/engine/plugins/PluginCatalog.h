@@ -62,7 +62,14 @@ struct PluginInfo {
   std::string description;  // built-in devices only
   bool instrument = false;
   std::string descriptionXml;
+  // VST2 only: the id of the VST3 build of the same plugin, when one is installed.
+  // Listings show the VST3 one by default; this one stays addressable by its id.
+  std::string vst3;
 };
+
+// Letters and digits only, lower case, without a trailing "x64" / "64": the names of
+// a plugin's VST2 and VST3 builds compare equal ("Hype_x64", "Hype").
+std::string comparablePluginName(std::string_view name);
 
 // The scanner child process hands its result to the parent as JSON.
 json scanResultToJson(const ScanResult& result);
@@ -72,7 +79,8 @@ class PluginCatalog {
  public:
   using Scanner = std::function<ScanResult(const PluginCandidate&)>;
   using Stamper = std::function<std::optional<FileStamp>(const std::string& file)>;  // nullopt: file is gone
-  using Progress = std::function<void(const PluginCandidate&, const ScanResult&)>;
+  // After each scanned file: `done` of `total` files to scan are finished.
+  using Progress = std::function<void(const PluginCandidate&, const ScanResult&, int done, int total)>;
 
   struct Summary {
     int files = 0;    // candidates looked at
@@ -104,14 +112,21 @@ class PluginCatalog {
   Summary update(const std::vector<PluginCandidate>& found, const Scanner& scanner, const Stamper& stamper,
                  const UpdateOptions& options, const Progress& progress = {});
 
-  // Plugins with their ids, sorted by format then name. The id is
-  // "<format>:<name>", with "#<uid>" appended only for names used more than once.
+  // Plugins with their ids, VST3 before VST2, then by id. The id is "<format>:<name>",
+  // with "#<uid>" appended only for names used more than once. A VST2 plugin whose
+  // VST3 build is also installed names it in `vst3`.
   std::vector<PluginInfo> plugins() const;
   std::vector<json> failures() const;
 
   // Extra directories the user asked to scan; remembered in the cache.
   std::vector<std::string> extraPaths() const;
   void addExtraPaths(const std::vector<std::string>& paths);
+
+  // Plugin files the last scan saw but could not scan because this build cannot
+  // host their format: [{file, format, reason, vst3?}] (findUnhostedPluginFiles).
+  // Kept in the cache, so plugin.list can still tell after a restart.
+  std::vector<json> skipped() const;
+  void setSkipped(std::vector<json> skipped);
 
  private:
   struct Entry {
@@ -131,6 +146,7 @@ class PluginCatalog {
   mutable std::mutex mutex_;
   std::vector<Entry> entries_;
   std::vector<std::string> extraPaths_;
+  std::vector<json> skipped_;
 };
 
 }  // namespace maxdaw

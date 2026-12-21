@@ -11,6 +11,7 @@
 #include "engine/devices/BuiltinDevice.h"
 #include "engine/devices/Devices.h"
 #include "engine/plugins/PluginEditorWindow.h"
+#include "engine/plugins/PluginPlayHead.h"
 #include "engine/plugins/PluginScanner.h"
 #include "engine/plugins/StereoAdapter.h"
 
@@ -22,6 +23,25 @@ constexpr const char* kBuiltinPrefix = "builtin:";
 constexpr int kInitialBlockSize = 512;
 constexpr std::size_t kMaxParkedLive = 4;     // removed plugins kept loaded for a quick undo
 constexpr std::size_t kMaxParkedStates = 64;  // removed plugins whose state is remembered
+
+// Settle policy (see PluginInstances::readiness and Renderer.h): seconds a freshly
+// loaded third-party instrument needs before it plays every note, unless the slot's
+// library entry, or any library entry for its plugin, sets "settleSec". Sample
+// players keep streaming samples in after they report ready; BBC Symphony
+// Orchestra needs about 10 s of processing, Kontakt-based players a few seconds per
+// gigabyte. Built-in devices and effects need nothing.
+constexpr double kDefaultInstrumentSettleSec = 12.0;
+constexpr double kMaxSettleSec = 60.0;
+struct KnownSettle {
+  const char* name;  // lower case, found anywhere in the plugin id
+  double seconds;
+};
+constexpr KnownSettle kKnownSettle[] = {
+    {"bbc symphony orchestra", 15.0},  // a whole orchestra; ~10 s measured, with margin
+    {"kontakt", 12.0},
+    {"komplete kontrol", 12.0},
+    {"essential keyboards", 12.0},
+};
 
 std::string utf8(const juce::String& text) { return text.toStdString(); }
 juce::String fromUtf8(std::string_view text) { return juce::String::fromUTF8(text.data(), static_cast<int>(text.size())); }
@@ -69,6 +89,7 @@ json infoToJson(const PluginInfo& info) {
   if (!info.version.empty()) j["version"] = info.version;
   if (!info.file.empty()) j["file"] = info.file;
   if (!info.description.empty()) j["description"] = info.description;
+  if (!info.vst3.empty()) j["vst3"] = info.vst3;
   return j;
 }
 
@@ -103,6 +124,15 @@ std::vector<InstrumentPreset> builtInInstruments() {
     }
   }
   return presets;
+}
+
+// The id of an installed VST3 plugin with the same name as a VST2 file, or "".
+std::string vst3VersionOf(const std::string& vst2File, const std::vector<PluginInfo>& installed) {
+  const std::string wanted = comparablePluginName(files::toUtf8(files::fromUtf8(vst2File).stem()));
+  if (wanted.empty()) return {};
+  for (const auto& plugin : installed)
+    if (plugin.format == "vst3" && comparablePluginName(plugin.name) == wanted) return plugin.id;
+  return {};
 }
 
 // Main output stereo, every other bus off; effects keep a stereo main input.
@@ -142,6 +172,8 @@ struct PluginHost::Instance {
   std::uint64_t stateHash = 0;                      // last state applied or captured
   bool hasStateHash = false;
   double loadMs = 0;
+  // When it was created or got a new state (a sample player then loads samples).
+  std::chrono::steady_clock::time_point loadedAt = std::chrono::steady_clock::now();
   std::unique_ptr<PluginEditorWindow> window;
 };
 
@@ -255,7 +287,11 @@ json PluginHost::scan(const ScanOptions& options) {
       throw CommandError(errc::notFound, "No directory at " + path, "paths lists extra directories to search for plugins.");
   catalog_.addExtraPaths(options.paths);
 
+  const auto report = [&](double fraction, const std::string& message) {
+    if (options.progress) options.progress(fraction, message);
+  };
   const auto started = std::chrono::steady_clock::now();
+  report(0.0, "looking for plugin files");
   const auto found = findPluginFiles(catalog_.extraPaths());
   PluginCatalog::UpdateOptions update;
   update.rescan = options.rescan;
@@ -266,8 +302,22 @@ json PluginHost::scan(const ScanOptions& options) {
   const int timeoutMs = std::max(5, options.timeoutSec) * 1000;
   const auto summary = catalog_.update(
       found, [&](const PluginCandidate& candidate) { return scanPluginInChildProcess(scanner, candidate, timeoutMs); },
-      stampPluginFile, update);
+      stampPluginFile, update, [&](const PluginCandidate& candidate, const ScanResult& scanned, int done, int total) {
+        const std::string name = files::toUtf8(files::fromUtf8(candidate.file).filename());
+        report(0.05 + 0.9 * done / std::max(1, total), (scanned.ok ? "scanned " : "failed ") + name + " (" +
+                                                             std::to_string(done) + " of " + std::to_string(total) + ")");
+      });
   ++catalogRevision_;
+
+  // Files of formats this build cannot host are reported, not silently ignored.
+  report(0.95, "looking for VST2 plugins");
+  std::vector<json> skipped = findUnhostedPluginFiles(catalog_.extraPaths());
+  const auto installed = catalog_.plugins();
+  for (auto& item : skipped) {
+    const std::string vst3 = vst3VersionOf(item.value("file", std::string()), installed);
+    if (!vst3.empty()) item["vst3"] = vst3;
+  }
+  catalog_.setSkipped(skipped);
 
   const auto elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
   json result = {{"files", summary.files},   {"scanned", summary.scanned}, {"cached", summary.cached},
@@ -275,6 +325,23 @@ json PluginHost::scan(const ScanOptions& options) {
                  {"formats", hostedPluginFormats()}};
   if (summary.removed > 0) result["removed"] = summary.removed;
   if (!summary.failures.empty()) result["failures"] = summary.failures;
+  if (!skipped.empty()) result["skipped"] = std::move(skipped);
+  report(1.0, "done");
+  return result;
+}
+
+std::vector<json> PluginHost::skippedPluginFiles() const {
+  const auto hosted = hostedPluginFormats();
+  std::vector<json> result;
+  for (auto& item : catalog_.skipped()) {
+    const std::string format = item.value("format", std::string());
+    // A cache written by a build without VST2 skipped x64 VST2 plugins too; this build
+    // scans those, and only other processors' binaries stay skipped.
+    if (std::find(hosted.begin(), hosted.end(), format) != hosted.end() &&
+        (format != "vst2" || inspectVst2Binary(juce::File(fromUtf8(item.value("file", std::string())))) == Vst2Binary::x64))
+      continue;
+    result.push_back(item);
+  }
   return result;
 }
 
@@ -302,6 +369,7 @@ std::unique_ptr<juce::AudioProcessor> instantiatePlugin(juce::AudioPluginFormatM
   if (instance == nullptr)
     throw CommandError(errc::plugin, "Could not load " + plugin.id + ": " + (error.isEmpty() ? std::string("the plugin gave no reason") : utf8(error)),
                        "Check that " + plugin.file + " still exists and is licensed; plugin.scan --rescan refreshes the catalogue.");
+  instance->setPlayHead(&PluginPlayHead::instance());
   if (layOutAsStereo(*instance, plugin.instrument)) {
     instance->setRateAndBufferSizeDetails(sampleRate, blockSize);
     return instance;
@@ -345,6 +413,7 @@ void PluginHost::applyState(Instance& instance, const std::vector<std::uint8_t>&
   }
   instance.stateHash = hashOf(state);
   instance.hasStateHash = true;
+  instance.loadedAt = std::chrono::steady_clock::now();
 }
 
 std::unique_ptr<PluginHost::Instance> PluginHost::create(const PluginSlot& slot, const std::vector<std::uint8_t>* explicitState,
@@ -380,7 +449,8 @@ std::unique_ptr<PluginHost::Instance> PluginHost::create(const PluginSlot& slot,
     instance->error = e.what();
     instance->failedAtRevision = catalogRevision_.load();
   }
-  instance->loadMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+  instance->loadedAt = std::chrono::steady_clock::now();
+  instance->loadMs = std::chrono::duration<double, std::milli>(instance->loadedAt - started).count();
   return instance;
 }
 
@@ -456,6 +526,39 @@ std::shared_ptr<juce::AudioProcessor> PluginHost::processorFor(std::string_view 
   return instance != nullptr ? instance->processor : nullptr;
 }
 
+std::optional<PluginInstances::Readiness> PluginHost::readiness(std::string_view slotId) const {
+  const Instance* instance = find(slotId);
+  if (instance == nullptr || instance->inner == nullptr) return std::nullopt;
+  Readiness result;
+  result.loadedSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - instance->loadedAt).count();
+  for (const auto& track : session_.project().tracks)
+    if (track.instrument && track.instrument->id == slotId) result.settleSec = settleSecOf(*track.instrument);
+  return result;
+}
+
+double PluginHost::settleSecOf(const PluginSlot& slot) const {
+  if (slot.plugin.rfind(kBuiltinPrefix, 0) == 0) return 0.0;
+  try {
+    if (const auto fromLibrary = instruments_.settleSec(slot.preset, slot.plugin))
+      return std::min(*fromLibrary, kMaxSettleSec);
+  } catch (const std::exception&) {
+    // An unreadable library costs the default, not the render.
+  }
+  return knownSettleSec(slot.plugin);
+}
+
+double knownSettleSec(std::string_view pluginId) {
+  if (pluginId.rfind(kBuiltinPrefix, 0) == 0) return 0.0;
+  const std::string id = lower(pluginId);
+  for (const auto& known : kKnownSettle)
+    if (id.find(known.name) != std::string::npos) return known.seconds;
+  return kDefaultInstrumentSettleSec;
+}
+
+int PluginHost::latencySamples(std::string_view slotId) const {
+  return requireLoaded(slotId).processor->getLatencySamples();
+}
+
 PluginHost::Instance* PluginHost::find(std::string_view slotId) const {
   const auto found = instances_.find(slotId);
   return found != instances_.end() ? found->second.get() : nullptr;
@@ -492,6 +595,9 @@ json PluginHost::slotStatus(const Project& project) const {
     if (instance != nullptr && instance->inner == nullptr) j["error"] = instance->error;
     if (instance != nullptr && instance->inner != nullptr) {
       j["loadMs"] = std::round(instance->loadMs);
+      j["latencySamples"] = instance->processor->getLatencySamples();
+      if (const auto ready = readiness(slot.id); ready && ready->settleSec > ready->loadedSec)
+        j["settlingSec"] = std::ceil(ready->settleSec - ready->loadedSec);
       if (instance->window != nullptr) j["editor"] = true;
     }
     slots.push_back(std::move(j));
@@ -513,6 +619,8 @@ void PluginHost::setStateOf(std::string_view slotId, const std::vector<std::uint
 // --- Session hooks -----------------------------------------------------------------
 
 void PluginHost::projectChanged(const ChangeSet& changes, const Project&) {
+  // Comments, markers and the loop never touch a plugin.
+  if (!changes.audible()) return;
   try {
     // Another project: its "p1" has nothing to do with the old one's.
     if (changes.reset) dropEverything();

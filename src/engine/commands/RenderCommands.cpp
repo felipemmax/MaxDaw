@@ -4,6 +4,16 @@
 
 namespace maxdaw {
 
+namespace {
+
+// The caller's progress (clamped, never throwing), or nothing when nobody listens.
+RenderProgress progressOf(const CommandContext& context) {
+  if (!context.progressSink()) return {};
+  return [&context](double fraction, const std::string& message) { context.progress(fraction, message); };
+}
+
+}  // namespace
+
 void registerRenderCommands(CommandRegistry& registry, Engine& engine) {
   if (engine.renderer() == nullptr) return;
 
@@ -18,8 +28,13 @@ void registerRenderCommands(CommandRegistry& registry, Engine& engine) {
       "Result: file, durationSec, peakDb, truePeakDb, rmsDb, crestDb, lufs (integrated, BS.1770), dcOffset, "
       "clipping, silent, silence{leadingSec,trailingSec,regions}, loudness{stepSec,lufs[]}, "
       "spectrum{subDb..highDb: share of the energy per band, centroidHz}, stereo{correlation,width,balanceDb}, "
-      "perTrack{id:{peakDb,rmsDb,silent}} (post-fader), stems{id:file}, warnings (what could not be played).\n"
-      "With third-party plugins the render waits settleSec (default 0.5) for samples to load before it starts.";
+      "perTrack{id:{peakDb,rmsDb,silent}} (post-fader), stems{id:file}, warnings (what could not be played), "
+      "waitedSec.\n"
+      "Sample players (BBC Symphony Orchestra, Kontakt, ...) stream their samples in for a while after loading: "
+      "the render first processes silence until every third-party instrument has been loaded for its settle time "
+      "(12 s by default, 0 for built-in devices and effects; an instrument.save settleSec overrides it) and "
+      "reports that wait as waitedSec. plugin.slots shows settlingSec for instruments still settling. Progress "
+      "(waiting, rendering, writing) goes to the caller as it happens.";
   spec.params = schema::object({
       schema::path("file", "Output file (default: <project>/renders/<name>.<format>)"),
       schema::num("start", "First beat of the range (default 0)").min(0),
@@ -36,13 +51,18 @@ void registerRenderCommands(CommandRegistry& registry, Engine& engine) {
       schema::boolean("analyze", "Include the measurements (false: just durationSec, peakDb, perTrack)").def(true),
       schema::path("spectrogram", "Also write a spectrogram of the mix to this PNG file (1200x400)"),
       schema::path("waveform", "Also write a waveform of the mix to this PNG file (1200x400)"),
-      schema::num("settleSec", "Wait and pre-roll before rendering, for sample players that load late").min(0).max(60),
+      schema::num("settleSec",
+                  "Seconds every third-party instrument must have been loaded before the range is rendered, "
+                  "replacing each one's own settle time for this call (0 = do not wait)")
+          .min(0)
+          .max(60),
   });
   spec.thread = CommandThread::Worker;
   spec.examples = {"maxdaw render", "maxdaw render --file mix.wav --start 0 --end 32 --spectrogram mix.png",
                    "maxdaw render --tracks '[\"*\"]' --format flac --normalize"};
-  registry.add(std::move(spec),
-               [&engine](CommandContext&, const json& params) { return rendererOf(engine).render(params); });
+  registry.add(std::move(spec), [&engine](CommandContext& context, const json& params) {
+    return rendererOf(engine).render(params, progressOf(context));
+  });
 }
 
 }  // namespace maxdaw

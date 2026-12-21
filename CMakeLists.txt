@@ -22,6 +22,20 @@ endforeach()
 option(MAXDAW_BUILD_TESTS "Build the Catch2 test executables" ON)
 option(MAXDAW_WARNINGS_AS_ERRORS "Treat warnings in MaxDaw code as errors" OFF)
 
+# VST2 hosting (wired up in cmake/MaxDawTargets.cmake). The VST2 interface headers
+# come from FST, fetched like the other dependencies, unless MAXDAW_VST2_SDK_DIR names
+# a folder with Steinberg's own pluginterfaces/vst2.x headers, which then wins. The
+# directory can also come from the environment variable of that name at the first
+# configure (scripts/build.ps1 passes no -D options).
+if(WIN32)
+  set(maxdaw_vst2_default ON)
+else()
+  set(maxdaw_vst2_default OFF)
+endif()
+option(MAXDAW_VST2 "Host VST2 plugins (interface headers from FST unless MAXDAW_VST2_SDK_DIR is set)" ${maxdaw_vst2_default})
+set(MAXDAW_VST2_SDK_DIR "$ENV{MAXDAW_VST2_SDK_DIR}" CACHE PATH
+    "Folder containing Steinberg's pluginterfaces/vst2.x/aeffect.h and aeffectx.h, used instead of FST; empty = FST")
+
 include(cmake/MaxDawDependencies.cmake)
 include(cmake/MaxDawTargets.cmake)
 

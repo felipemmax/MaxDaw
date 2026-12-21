@@ -26,12 +26,14 @@ void registerPluginSelftestCommands(CommandRegistry& registry, Engine& engine) {
   spec.details =
       "For every selected plugin: instantiate it (time reported), lay it out as stereo, count parameters and programs, "
       "render notes with CC1/CC11 (instruments) or a sine (effects) offline and measure the output (a silent plugin is "
-      "kept running and tried again once a second for audioWaitSec), save and restore its state, open its editor while "
+      "kept running and tried again once a second for audioWaitSec; audio.nonFinite marks NaN or infinite samples), "
+      "save and restore its state, open its editor while "
       "it is being processed, take a screenshot (again while it is one flat colour, up to 10 s), close it and unload "
       "it. Each plugin runs in its own child process by default, so "
       "one that crashes or hangs (e.g. on an activation dialog nobody answers) is reported with the step it reached; "
       "inProcess=true runs them inside this host instead. A sample player with nothing loaded is legitimately silent. "
-      "Default selection: every scanned third-party plugin (run plugin.scan first). Give the CLI a long --timeout.";
+      "Default selection: every scanned third-party plugin (run plugin.scan first). Give the CLI a long --timeout. "
+      "Progress (plugin by plugin) goes to the caller as it happens.";
   spec.params = schema::object({
       schema::array("plugins", "Plugin ids to test (default: all scanned plugins)").items({{"type", "string"}}),
       schema::str("query", "Only plugins whose id contains these words"),
@@ -87,7 +89,11 @@ void registerPluginSelftestCommands(CommandRegistry& registry, Engine& engine) {
     const Session& session = context.session();
     json rows = json::array();
     int ok = 0;
+    const auto total = static_cast<double>(selected.size());
     for (const auto& info : selected) {
+      context.progress(static_cast<double>(rows.size()) / total, "testing " + info.id + " (" +
+                                                                    std::to_string(rows.size() + 1) + " of " +
+                                                                    std::to_string(selected.size()) + ")");
       if (inProcess) {
         rows.push_back(selftest::testPlugin(
             info, options, [&](const PluginInfo& plugin) { return host.instantiate(plugin, selftest::kSampleRate, selftest::kBlockSize); },
@@ -98,6 +104,7 @@ void registerPluginSelftestCommands(CommandRegistry& registry, Engine& engine) {
       }
       if (rows.back().value("ok", false)) ++ok;
     }
+    context.progress(1.0, "done");
     json result = {{"tested", rows.size()}, {"ok", ok}, {"failed", static_cast<int>(rows.size()) - ok}, {"plugins", rows}};
     result["dir"] = files::toUtf8(options.dir);
     return result;

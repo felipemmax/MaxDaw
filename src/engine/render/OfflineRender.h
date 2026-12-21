@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -22,6 +23,10 @@ namespace maxdaw {
 // The same PlaybackGraph::process as realtime playback is used, in blocks of the
 // graph's maxBlockSize, so a render is what playback would have produced — minus the
 // graph's latency, which is removed: sample 0 of the result is `start`.
+
+// Fraction 0..1 of the work, and what is being done ("rendering 12 of 90 s").
+using RenderProgress = std::function<void(double fraction, const std::string& message)>;
+
 struct OfflineRenderInput {
   std::shared_ptr<const PlaybackGraph> graph;
   std::int64_t start = 0;  // timeline samples
@@ -33,9 +38,18 @@ struct OfflineRenderInput {
   double maxTailSec = 30.0;
   // Tracks (indices of the graph) whose post-fader output is returned as a stem.
   std::set<int> stemTracks;
-  // Silence processed before the range starts, with the transport stopped: time for
+  // Settle: before the range, silence is processed with the transport stopped at
+  // `start`, at real-time pace, until this much wall-clock time has passed. Freshly
+  // loaded sample players finish streaming their samples meanwhile, while being
+  // processed as during playback (Renderer.h, settle policy). `settleFor` names what
+  // is waited for, in progress messages.
+  double settleWaitSec = 0;
+  std::string settleFor;
+  // Then this much more silence (audio seconds, as fast as it goes): time for
   // instruments to settle after being switched to non-realtime mode.
-  double settleSec = 0;
+  double prerollSec = 0;
+  // Optional; called on the rendering thread at most every 100 ms or so.
+  RenderProgress progress;
 };
 
 struct OfflineRenderOutput {
@@ -44,6 +58,7 @@ struct OfflineRenderOutput {
   std::map<int, juce::AudioBuffer<float>> stems;        // same length as `mix`, latency removed
   std::vector<analysis::LevelAccumulator> trackLevels;  // per track of the graph, post-fader
   double tailSec = 0;
+  double waitedSec = 0;  // wall-clock seconds spent settling
 };
 
 OfflineRenderOutput renderOffline(const OfflineRenderInput& input);

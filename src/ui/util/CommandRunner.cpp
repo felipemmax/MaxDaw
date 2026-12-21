@@ -126,18 +126,25 @@ std::optional<json> CommandRunner::execute(std::string_view name, json params, b
   return result;
 }
 
-void CommandRunner::runAsync(std::string name, json params, AsyncDone done) {
+void CommandRunner::runAsync(std::string name, json params, AsyncDone done, AsyncProgress progress) {
   report(describeCommand(name, params) + " ...");
   ++activeWorkers_;
   auto alive = alive_;
   const CommandRegistry* registry = &context_.registry;
-  CommandContext* commands = &context_.commands;
-  workers_.emplace_back([this, alive, registry, commands, name = std::move(name), params = std::move(params),
-                         done = std::move(done)]() mutable {
+  CommandContext commands(context_.commands);
+  if (progress)
+    commands.setProgressSink([alive, progress = std::move(progress)](double fraction, const std::string& message) {
+      // Posted in order, so every report arrives before `done` (posted last).
+      juce::MessageManager::callAsync([alive, progress, fraction, message = toJuce(message)]() {
+        if (alive->load()) progress(fraction, message);
+      });
+    });
+  workers_.emplace_back([this, alive, registry, commands = std::move(commands), name = std::move(name),
+                         params = std::move(params), done = std::move(done)]() mutable {
     std::optional<json> result;
     juce::String failure;
     try {
-      result = registry->run(*commands, name, params);
+      result = registry->run(commands, name, params);
     } catch (const CommandError& error) {
       failure = errorText(error);
     } catch (const std::exception& error) {

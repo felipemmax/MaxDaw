@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
-#include <thread>
 
 #include "core/commands/CommandError.h"
 #include "core/util/Files.h"
@@ -15,8 +14,10 @@ namespace maxdaw {
 
 namespace {
 
-constexpr double kDefaultSettleSec = 0.5;
+constexpr double kPrerollSec = 0.5;     // silence after the switch to non-realtime mode
+constexpr double kMaxSettleWaitSec = 60.0;
 constexpr double kMaxRenderSeconds = 3.0 * 3600.0;
+constexpr const char* kBuiltinPrefix = "builtin:";
 
 double round1(double value) { return std::round(value * 10.0) / 10.0; }
 double round3(double value) { return std::round(value * 1000.0) / 1000.0; }
@@ -43,6 +44,16 @@ std::string safeName(const std::string& name) {
   return out.empty() ? "render" : out;
 }
 
+// "vst3:BBC Symphony Orchestra" -> "BBC Symphony Orchestra".
+std::string pluginName(const std::string& pluginId) {
+  const auto colon = pluginId.find(':');
+  return colon == std::string::npos ? pluginId : pluginId.substr(colon + 1);
+}
+
+void report(const RenderProgress& progress, double fraction, const std::string& message) {
+  if (progress) progress(fraction, message);
+}
+
 void writeImages(const json& options, const juce::AudioBuffer<float>& audio, double sampleRate, json& result) {
   if (const auto file = optionalPath(options, "spectrogram")) {
     analysis::writeSpectrogramPng(audio, sampleRate, *file);
@@ -59,13 +70,16 @@ void writeImages(const json& options, const juce::AudioBuffer<float>& audio, dou
 Renderer::Renderer(Session& session, PluginInstances* instances, Transport* transport)
     : session_(session), instances_(instances), transport_(transport) {}
 
-Renderer::Product Renderer::run(const Setup& setup) {
+Renderer::Product Renderer::run(const Setup& setup, const RenderProgress& progress) {
+  report(progress, 0.0, "preparing plugins");
   const std::lock_guard<std::mutex> lock(renderMutex_);
   Product product;
   std::shared_ptr<const PlaybackGraph> graph;
   std::set<int> stemIndices;
   bool thirdParty = false;
   bool offlineBegun = false;
+  double settleWait = 0;
+  std::string settleFor;
 
   // Whatever happens below, realtime gets its processors back.
   struct Restore {
@@ -105,7 +119,7 @@ Renderer::Product Renderer::run(const Setup& setup) {
       }
     }
     project.forEachSlot([&](const PluginSlot& slot) {
-      thirdParty = thirdParty || slot.plugin.rfind("builtin:", 0) != 0;
+      thirdParty = thirdParty || slot.plugin.rfind(kBuiltinPrefix, 0) != 0;
     });
 
     GraphConfig config;
@@ -123,6 +137,24 @@ Renderer::Product Renderer::run(const Setup& setup) {
       instances_->sync(project);
       // Forced: every render starts from freshly reset processors.
       preparer.prepareAll(project, *instances_, config.sampleRate, config.maxBlockSize, true, true);
+
+      // Settle policy (header): how long until the least settled instrument has had its time.
+      for (const auto& track : project.tracks) {
+        if (!track.instrument || track.instrument->bypass) continue;
+        const PluginSlot& slot = *track.instrument;
+        const bool playsMidi = std::any_of(track.clips.begin(), track.clips.end(),
+                                           [](const Clip& clip) { return clip.type == ClipType::Midi; });
+        if (slot.plugin.rfind(kBuiltinPrefix, 0) == 0 || !playsMidi || instances_->processorFor(slot.id) == nullptr)
+          continue;
+        const auto ready = instances_->readiness(slot.id);
+        const double needed = setup.settleSec.value_or(ready ? ready->settleSec : 0.0);
+        const double remaining = needed - (ready ? ready->loadedSec : 0.0);
+        if (remaining > settleWait) {
+          settleWait = remaining;
+          settleFor = pluginName(slot.plugin);
+        }
+      }
+      settleWait = std::min(settleWait, kMaxSettleWaitSec);
     }
     PlaybackGraph::CompileInput input{project, product.projectDir, config, instances_, &files, nullptr, nullptr};
     graph = PlaybackGraph::compile(input);
@@ -135,11 +167,13 @@ Renderer::Product Renderer::run(const Setup& setup) {
   input.end = timebase.beatToSample(product.endBeat);
   input.tailSec = setup.tailSec;
   input.stemTracks = stemIndices;
-  input.settleSec = setup.settleSec.value_or(thirdParty ? kDefaultSettleSec : 0.0);
+  input.settleWaitSec = settleWait;
+  input.settleFor = settleFor;
+  input.prerollSec = thirdParty ? kPrerollSec : 0.0;
+  if (progress)
+    input.progress = [&progress](double fraction, const std::string& message) { progress(0.02 + 0.88 * fraction, message); };
   if (static_cast<double>(input.end - input.start) / timebase.sampleRate() > kMaxRenderSeconds)
     throw CommandError(errc::invalid, "The render range is longer than three hours", "Pass a shorter start..end range.");
-  if (thirdParty && input.settleSec > 0)
-    std::this_thread::sleep_for(std::chrono::duration<double>(input.settleSec));
 
   product.audio = renderOffline(input);
   product.latencySamples = graph->latencySamples();
@@ -148,7 +182,7 @@ Renderer::Product Renderer::run(const Setup& setup) {
   return product;
 }
 
-json Renderer::render(const json& options) {
+json Renderer::render(const json& options, const RenderProgress& progress) {
   const auto started = std::chrono::steady_clock::now();
   Setup setup;
   setup.startBeat = optionalNumber(options, "start");
@@ -172,7 +206,7 @@ json Renderer::render(const json& options) {
   if (format != "wav" && format != "flac")
     throw CommandError(errc::invalid, "Unknown audio format '" + format + "'", "Use wav or flac.");
 
-  Product product = run(setup);
+  Product product = run(setup, progress);
   const Project& project = *product.project;
   juce::AudioBuffer<float>& mix = product.audio.mix;
   const double sampleRate = product.audio.sampleRate;
@@ -209,6 +243,7 @@ json Renderer::render(const json& options) {
   }
 
   if (options.value("analyze", true)) {
+    report(progress, 0.9, "analysing");
     result.update(analysis::analyze(mix, sampleRate));
     result["sampleRate"] = sampleRate;
   } else {
@@ -221,6 +256,7 @@ json Renderer::render(const json& options) {
     perTrack[product.trackIds[i]] = product.audio.trackLevels[i].toJson();
   result["perTrack"] = perTrack;
 
+  report(progress, 0.95, "writing " + files::toUtf8(file->filename()));
   writeAudioFile(mix, sampleRate, *file, format, bitDepth);
   if (!product.audio.stems.empty()) {
     json stems = json::object();
@@ -238,11 +274,13 @@ json Renderer::render(const json& options) {
 
   if (product.latencySamples > 0) result["latencyCompensatedSamples"] = product.latencySamples;
   if (!product.warnings.empty()) result["warnings"] = product.warnings;
+  result["waitedSec"] = round1(product.audio.waitedSec);
   result["renderSec"] = round3(std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count());
+  report(progress, 1.0, "done");
   return result;
 }
 
-json Renderer::analyze(const json& options) {
+json Renderer::analyze(const json& options, const RenderProgress& progress) {
   const auto file = optionalPath(options, "file");
   const std::string track = options.value("track", std::string());
   if (file.has_value() == !track.empty())
@@ -252,10 +290,13 @@ json Renderer::analyze(const json& options) {
   json result;
   if (file) {
     double sampleRate = 0;
+    report(progress, 0.0, "reading " + files::toUtf8(file->filename()));
     const juce::AudioBuffer<float> audio = readAudioFile(*file, sampleRate);
+    report(progress, 0.5, "analysing");
     result = analysis::analyze(audio, sampleRate);
     result["file"] = files::toUtf8(*file);
     writeImages(options, audio, sampleRate, result);
+    report(progress, 1.0, "done");
     return result;
   }
 
@@ -264,15 +305,18 @@ json Renderer::analyze(const json& options) {
   setup.endBeat = optionalNumber(options, "end");
   setup.tailSec = optionalNumber(options, "tailSec");
   setup.stemTracks = {track};
-  Product product = run(setup);
+  Product product = run(setup, progress);
   const int index = product.project->trackIndex(track);
   const juce::AudioBuffer<float>& audio = product.audio.stems.at(index);
+  report(progress, 0.9, "analysing");
   result = analysis::analyze(audio, product.audio.sampleRate);
   result["track"] = track;
   result["startBeat"] = product.startBeat;
   result["endBeat"] = product.endBeat;
   writeImages(options, audio, product.audio.sampleRate, result);
   if (!product.warnings.empty()) result["warnings"] = product.warnings;
+  if (product.audio.waitedSec > 0) result["waitedSec"] = round1(product.audio.waitedSec);
+  report(progress, 1.0, "done");
   return result;
 }
 

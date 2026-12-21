@@ -61,6 +61,10 @@
 // latency is compensated from the next compile (the transport checks latencyChanged()
 // on its timer and recompiles).
 //
+// Transport for plugins: process() publishes the block's position (sample, beat, bar
+// start, tempo, signature, playing, loop) through PluginPlayHead before it runs any
+// processor, so tempo-synced plugins follow the project in playback and in renders.
+//
 // MIDI channel: a track's events go to its instrument on Track::extra "midiChannel"
 // (1..16; midi.import sets 10 for drums), else on channel 1. With an explicit channel,
 // live input and auditions are re-channelled to it too.

@@ -34,6 +34,20 @@ ScannedPlugin pluginFromJson(const json& j) {
 
 }  // namespace
 
+std::string comparablePluginName(std::string_view name) {
+  std::string out;
+  for (const char c : name) {
+    const char lowered = c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
+    if ((lowered >= 'a' && lowered <= 'z') || (lowered >= '0' && lowered <= '9')) out += lowered;
+  }
+  for (const std::string_view suffix : {std::string_view("x64"), std::string_view("64")})
+    if (out.size() > suffix.size() && out.compare(out.size() - suffix.size(), std::string::npos, suffix) == 0) {
+      out.resize(out.size() - suffix.size());
+      break;
+    }
+  return out;
+}
+
 json scanResultToJson(const ScanResult& result) {
   json plugins = json::array();
   for (const auto& plugin : result.plugins) plugins.push_back(pluginToJson(plugin));
@@ -62,6 +76,7 @@ void PluginCatalog::load() {
   const std::lock_guard lock(mutex_);
   entries_.clear();
   extraPaths_.clear();
+  skipped_.clear();
   if (cacheFile_.empty()) return;
   json cache;
   try {
@@ -73,6 +88,9 @@ void PluginCatalog::load() {
   if (const auto paths = cache.find("paths"); paths != cache.end() && paths->is_array())
     for (const auto& path : *paths)
       if (path.is_string()) extraPaths_.push_back(path.get<std::string>());
+  if (const auto skipped = cache.find("skipped"); skipped != cache.end() && skipped->is_array())
+    for (const auto& item : *skipped)
+      if (item.is_object() && item.contains("file") && item["file"].is_string()) skipped_.push_back(item);
   const auto files = cache.find("files");
   if (files == cache.end() || !files->is_array()) return;
   for (const auto& file : *files) {
@@ -102,7 +120,9 @@ json PluginCatalog::toJson() const {
     j["plugins"] = std::move(plugins);
     files.push_back(std::move(j));
   }
-  return json{{"format", "maxdaw-plugin-cache"}, {"version", kCacheVersion}, {"paths", extraPaths_}, {"files", files}};
+  json cache = {{"format", "maxdaw-plugin-cache"}, {"version", kCacheVersion}, {"paths", extraPaths_}, {"files", files}};
+  if (!skipped_.empty()) cache["skipped"] = skipped_;
+  return cache;
 }
 
 void PluginCatalog::saveLocked() const {
@@ -162,6 +182,7 @@ PluginCatalog::Summary PluginCatalog::update(const std::vector<PluginCandidate>&
   if (!jobs.empty()) {
     std::atomic<std::size_t> next{0};
     std::mutex progressMutex;
+    std::size_t finished = 0;  // under progressMutex
     const auto work = [&] {
       for (;;) {
         const std::size_t index = next.fetch_add(1);
@@ -174,7 +195,7 @@ PluginCatalog::Summary PluginCatalog::update(const std::vector<PluginCandidate>&
         }
         if (progress) {
           const std::lock_guard lock(progressMutex);
-          progress(job.candidate, job.result);
+          progress(job.candidate, job.result, static_cast<int>(++finished), static_cast<int>(jobs.size()));
         }
       }
     };
@@ -245,6 +266,16 @@ std::vector<PluginInfo> PluginCatalog::plugins() const {
     const std::string base = info.format + ":" + info.name;
     if (nameCount[base] == 1) info.id = base;
   }
+  for (auto& info : result) {
+    if (info.format != "vst2") continue;
+    const std::string name = comparablePluginName(info.name);
+    if (name.empty()) continue;
+    for (const auto& other : result)
+      if (other.format == "vst3" && comparablePluginName(other.name) == name) {
+        info.vst3 = other.id;
+        break;
+      }
+  }
   std::sort(result.begin(), result.end(), [](const PluginInfo& a, const PluginInfo& b) {
     // "vst3" before "vst2": where both exist the VST3 is the one to prefer.
     return a.format != b.format ? a.format > b.format : a.id < b.id;
@@ -274,6 +305,18 @@ void PluginCatalog::addExtraPaths(const std::vector<std::string>& paths) {
     changed = true;
   }
   if (changed) saveLocked();
+}
+
+std::vector<json> PluginCatalog::skipped() const {
+  const std::lock_guard lock(mutex_);
+  return skipped_;
+}
+
+void PluginCatalog::setSkipped(std::vector<json> skipped) {
+  const std::lock_guard lock(mutex_);
+  if (skipped == skipped_) return;
+  skipped_ = std::move(skipped);
+  saveLocked();
 }
 
 }  // namespace maxdaw

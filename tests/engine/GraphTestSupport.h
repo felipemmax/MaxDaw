@@ -1,10 +1,13 @@
 #pragma once
 
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <juce_audio_formats/juce_audio_formats.h>
@@ -182,6 +185,19 @@ class TestInstances final : public PluginInstances {
     const auto it = processors.find(std::string(slotId));
     return it == processors.end() ? nullptr : it->second;
   }
+  std::optional<Readiness> readiness(std::string_view slotId) const override {
+    const auto it = settling.find(std::string(slotId));
+    if (it == settling.end()) return std::nullopt;
+    const double loaded = std::chrono::duration<double>(std::chrono::steady_clock::now() - it->second.loadedAt).count();
+    return Readiness{loaded, it->second.settleSec};
+  }
+
+  // What readiness() reports for a slot: loaded at `loadedAt`, needing `settleSec`.
+  struct Settling {
+    std::chrono::steady_clock::time_point loadedAt;
+    double settleSec = 0;
+  };
+  std::map<std::string, Settling> settling;
 
   template <typename T, typename... Args>
   std::shared_ptr<T> add(const std::string& slotId, Args&&... args) {

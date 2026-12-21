@@ -1,5 +1,8 @@
 #include "core/rpc/Protocol.h"
 
+#include <algorithm>
+#include <cmath>
+
 namespace maxdaw::rpc {
 
 json makeRequest(const json& id, const std::string& method, const json& params) {
@@ -18,6 +21,13 @@ json makeError(const json& id, int rpcCode, const CommandError& error) {
   return json{{"jsonrpc", "2.0"},
               {"id", id},
               {"error", {{"code", rpcCode}, {"message", error.what()}, {"data", std::move(data)}}}};
+}
+
+json makeProgress(const json& id, double fraction, const std::string& message) {
+  const double rounded = std::round(std::clamp(fraction, 0.0, 1.0) * 1000.0) / 1000.0;
+  return json{{"jsonrpc", "2.0"},
+              {"method", kProgressMethod},
+              {"params", {{"id", id}, {"fraction", rounded}, {"message", message}}}};
 }
 
 CommandError errorFromJson(const json& errorObject) {

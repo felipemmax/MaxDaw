@@ -1,5 +1,8 @@
 #pragma once
 
+#include <algorithm>
+#include <exception>
+#include <functional>
 #include <string>
 #include <utility>
 
@@ -10,6 +13,12 @@
 namespace maxdaw {
 
 class CommandRegistry;
+
+// Where a long-running command's progress goes: `fraction` (0..1) of the whole job
+// and a short text saying what it is doing now. RPC turns each call into a "progress"
+// notification on the caller's connection (RpcServer.h); the GUI moves a progress bar.
+// Must be callable from any thread.
+using ProgressSink = std::function<void(double fraction, const std::string& message)>;
 
 // Who issued a command. The GUI's context is the human at the keyboard; every RPC
 // connection (CLI, MCP) carries the identity its client sent with "auth". Comments
@@ -23,8 +32,8 @@ struct CallerInfo {
 };
 
 // What a handler can reach: the session, the registry it was called through, the
-// engine when the process has one, and the caller. Cheap to construct and to copy;
-// holds references only (plus the caller).
+// engine when the process has one, the caller and where progress goes. Cheap to
+// construct and to copy; holds references only (plus the caller and progress sink).
 class CommandContext {
  public:
   CommandContext(Session& session, const CommandRegistry& registry, EngineServices* engine = nullptr)
@@ -54,11 +63,28 @@ class CommandContext {
   const CallerInfo& caller() const { return caller_; }
   void setCaller(CallerInfo caller) { caller_ = std::move(caller); }
 
+  // Tells whoever waits for this command how far it got. Worker commands call it
+  // from their own thread as they go (render, analyze, plugin.scan, selftest.plugins);
+  // nothing happens when nobody listens. `fraction` is clamped to 0..1. Never throws:
+  // a failing listener must not fail the command.
+  void progress(double fraction, const std::string& message) const {
+    if (!progress_) return;
+    try {
+      progress_(std::clamp(fraction, 0.0, 1.0), message);
+    } catch (const std::exception&) {
+      // Progress is advisory.
+    }
+  }
+  // The sink progress() reports to; the RPC server and the GUI set one per call.
+  void setProgressSink(ProgressSink sink) { progress_ = std::move(sink); }
+  const ProgressSink& progressSink() const { return progress_; }
+
  private:
   Session& session_;
   const CommandRegistry& registry_;
   EngineServices* engine_;
   CallerInfo caller_;
+  ProgressSink progress_;
 };
 
 }  // namespace maxdaw

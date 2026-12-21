@@ -24,8 +24,12 @@
 //                  "articulations": [{"name": "Legato", "keyswitch": "C-1"}, ...],
 //                  "drumMap": {"36": "Kick", "38": "Snare"},
 //                  "notes": "CC1 = dynamics, CC11 = expression",
+//                  "settleSec": 15,
 //                  "state": "<slug>.bin"}
 //   <slug>.bin    the plugin state, exactly as the plugin wrote it
+//
+// "settleSec" (optional): seconds a freshly loaded instance needs before it plays
+// every note; an offline render waits that long (see Renderer.h).
 //
 // Entries shipped with MaxDaw (the built-in synth programs and drum kits) are not
 // files; they are passed to the constructor and can be shadowed by a saved entry
@@ -57,6 +61,10 @@ class InstrumentLibrary {
   json save(json meta, const std::vector<std::uint8_t>& state, bool overwrite);
   // Throws E_NOT_FOUND, or E_STATE for an entry shipped with MaxDaw.
   void remove(std::string_view name);
+
+  // "settleSec" of the entry called `name` when it sets one; otherwise the largest
+  // "settleSec" among the entries that use `pluginId`; nullopt when none sets it.
+  std::optional<double> settleSec(std::string_view name, std::string_view pluginId) const;
 
   const std::filesystem::path& directory() const { return directory_; }
 
