@@ -27,6 +27,7 @@ inline constexpr char pluginSlot = 'p';
 inline constexpr char send = 's';
 inline constexpr char automation = 'a';
 inline constexpr char marker = 'm';
+inline constexpr char comment = 'n';
 }  // namespace idPrefix
 
 inline constexpr const char* kMasterId = "master";
@@ -134,6 +135,64 @@ struct TimeSigPoint {
   bool operator==(const TimeSigPoint&) const = default;
 };
 
+// --- comments ---------------------------------------------------------------
+// Anchored remarks between humans and agents ("bars 5-6, drums: fill more
+// aggressive"). They are project data (saved in project.json under "comments") but
+// NOT part of the undo history; see Session. Helpers: core/model/Comments.h.
+
+// Where a comment points. Every field is optional; an empty anchor is a remark about
+// the whole project. Ids are checked when a comment is written; a target deleted
+// later leaves the comment "orphaned" (computed, never stored, never auto-deleted).
+struct CommentAnchor {
+  std::string track;  // "" = no track; a track id or "master"
+  // "" = no clip. When set, start/end are CLIP-RELATIVE beats, so the comment moves
+  // with the clip; the clip's current track is authoritative (`track` is kept in sync).
+  std::string clip;
+  std::string slot;   // plugin slot (instrument or FX) the remark is about; "" = none
+  std::string param;  // optional plugin parameter (name or index as text) within `slot`
+  std::optional<double> start;  // beats (project-absolute unless `clip` is set); absent = whole scope
+  std::optional<double> end;    // beats, > start; absent while start is present = point comment
+  std::optional<int> pitchLow;  // optional note range (piano-roll region, drum voice), 0..127, inclusive
+  std::optional<int> pitchHigh;
+  bool operator==(const CommentAnchor&) const = default;
+};
+
+struct CommentMessage {
+  std::string author;
+  std::string authorKind;  // "human" | "agent"
+  std::string at;          // ISO-8601 UTC, e.g. 2026-12-20T18:04:05Z
+  std::string text;
+  json extra = json::object();
+  bool operator==(const CommentMessage&) const = default;
+};
+
+namespace commentStatus {
+inline constexpr const char* open = "open";
+inline constexpr const char* done = "done";
+inline constexpr const char* wontdo = "wontdo";
+}  // namespace commentStatus
+
+struct Comment {
+  std::string id;  // "n<number>"
+  CommentAnchor anchor;
+  std::string text;                  // the request / remark
+  std::string author;                // who created it
+  std::string authorKind = "agent";  // "human" | "agent"
+  std::string createdAt;             // ISO-8601 UTC
+  std::string updatedAt;
+  std::string status = commentStatus::open;  // "open" | "done" | "wontdo"
+  std::string assignee = "agent";            // who should act: "agent" | "human" | "any"
+  std::vector<std::string> tags;             // free, lower-case: "todo", "question", "mix", ...
+  std::vector<CommentMessage> replies;
+  std::string resolution;  // set when resolved: what was done (or why not)
+  std::string resolvedBy;  // author name that resolved it
+  std::string label;       // cached human-readable location, e.g. "Bateria (t3) · bars 5-6"
+  json extra = json::object();
+
+  bool isOpen() const { return status == commentStatus::open; }
+  bool operator==(const Comment&) const = default;
+};
+
 struct LoopRegion {
   double start = 0;
   double end = 16;
@@ -206,6 +265,8 @@ struct Project {
   std::vector<Track> tracks;
   long long nextId = 1;  // single counter shared by all id prefixes
   json extra = json::object();
+  // Anchored comments, in creation order. Not part of the undo history (Session).
+  std::vector<Comment> comments;
 
   bool operator==(const Project&) const = default;
 
@@ -238,11 +299,17 @@ struct Project {
   ConstSlotRef requireSlot(std::string_view id) const;
   Marker& requireMarker(std::string_view id);
   const Marker& requireMarker(std::string_view id) const;
+  Comment& requireComment(std::string_view id);
+  const Comment& requireComment(std::string_view id) const;
+
+  Comment* findComment(std::string_view id);
+  const Comment* findComment(std::string_view id) const;
 
   // --- queries -------------------------------------------------------------
   std::vector<std::string> trackIds() const;
   std::vector<std::string> clipIds() const;
   std::vector<std::string> slotIds() const;
+  std::vector<std::string> commentIds() const;
 
   // Visits every plugin slot: track instruments, track FX, then master FX.
   template <typename Fn>

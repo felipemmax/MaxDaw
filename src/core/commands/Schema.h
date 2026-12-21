@@ -81,11 +81,13 @@ std::vector<std::string> propertyNames(const json& objectSchema);
 
 // Param names no command may declare at the top level of its schema, because a
 // front-end gives them a meaning of its own: the CLI consumes --json, --pretty,
-// --text, --instance, --timeout, --help and --no-autostart anywhere on the line, and
-// `gesture` is the undo-coalescing key CommandRegistry::run strips from every call.
-// CommandRegistry::add refuses a spec that uses one.
-inline constexpr std::array<std::string_view, 9> kReservedParamNames = {
-    "json", "pretty", "text", "instance", "timeout", "help", "autostart", "noAutostart", "gesture"};
+// --text, --instance, --timeout, --help, --no-autostart and --as (caller kind)
+// anywhere on the line, and `gesture` is the undo-coalescing key
+// CommandRegistry::run strips from every call. CommandRegistry::add refuses a spec
+// that uses one. (The CLI also consumes --author, the caller's name; it is not
+// reserved because comment.* declare `author`, which that identity already fills.)
+inline constexpr std::array<std::string_view, 10> kReservedParamNames = {
+    "json", "pretty", "text", "instance", "timeout", "help", "autostart", "noAutostart", "gesture", "as"};
 bool isReservedParamName(std::string_view name);
 
 // Client side of format "path": returns `params` with every relative path value

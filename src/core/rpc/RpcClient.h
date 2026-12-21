@@ -19,6 +19,10 @@ class RpcClient {
   // Connects to 127.0.0.1:<port> and authenticates. Throws CommandError
   // E_CONNECTION when nothing answers, E_UNAUTHORIZED when the token is refused.
   void connect(int port, const std::string& token, int timeoutMs = 3000);
+  // Who this client is, sent with "auth" on the next connect: comments it writes and
+  // undo steps it makes are attributed to `name`. Empty name = send nothing (the host
+  // then uses {agent, "agent"}). `kind` is "agent" or "human".
+  void setIdentity(std::string name, std::string kind = "agent");
   bool isConnected() const;
   void close();
 

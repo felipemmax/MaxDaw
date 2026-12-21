@@ -8,6 +8,7 @@
 #include "ui/Theme.h"
 #include "ui/arrange/ClipActions.h"
 #include "ui/arrange/TimelineGrid.h"
+#include "ui/comments/CommentModel.h"
 #include "ui/util/UiText.h"
 
 namespace maxdaw::ui {
@@ -145,6 +146,15 @@ void ClipCanvas::paint(juce::Graphics& g) {
       paintClip(g, project, preview, colour, clipRect(start, length, row), true, 0.85f);
     }
   }
+
+  paintTimeSelection(g, project, state, getLocalBounds(), true);
+
+  // Comments: bands under the flags, flags on top of everything else.
+  marks_ = laneCommentMarks(project, state, {getWidth(), getHeight()});
+  for (const auto& mark : marks_)
+    if (mark.band.intersects(clipArea) || mark.flag.intersects(clipArea)) paintCommentBand(g, mark);
+  for (const auto& mark : marks_)
+    if (mark.flag.intersects(clipArea)) paintCommentFlag(g, mark, mark.id == hoveredComment_);
 
   if (drag_ == Drag::Band) {
     g.setColour(theme::accent.withAlpha(0.15f));
@@ -319,18 +329,65 @@ void ClipCanvas::paintWaveform(juce::Graphics& g, const Project& project, const 
 // --- mouse ---------------------------------------------------------------------------
 
 void ClipCanvas::mouseMove(const juce::MouseEvent& e) {
+  if (const CommentMark* mark = commentMarkAt(marks_, e.position)) {
+    setHoveredComment(mark->id);
+    setMouseCursor(juce::MouseCursor::PointingHandCursor);
+    return;
+  }
+  setHoveredComment({});
   const Hit hit = hitAt(e.getPosition());
   setMouseCursor(hit.part == Part::LeftEdge || hit.part == Part::RightEdge ? juce::MouseCursor::LeftRightResizeCursor
                                                                              : juce::MouseCursor::NormalCursor);
+}
+
+void ClipCanvas::mouseExit(const juce::MouseEvent&) { setHoveredComment({}); }
+
+void ClipCanvas::setHoveredComment(const std::string& id) {
+  if (id == hoveredComment_) return;
+  for (const auto& mark : marks_)
+    if (mark.id == hoveredComment_ || mark.id == id) repaint(mark.flag.expanded(3.0f).getSmallestIntegerContainer());
+  hoveredComment_ = id;
+}
+
+juce::String ClipCanvas::getTooltip() {
+  if (hoveredComment_.empty()) return {};
+  const Comment* comment = shell_.project().findComment(hoveredComment_);
+  return comment != nullptr ? commentTooltip(shell_.project(), *comment) : juce::String();
+}
+
+void ClipCanvas::openCommentAt(const std::string& commentId) {
+  if (!actions::revealComment(shell_, commentId)) return;
+  // Revealing may have scrolled: point the popover at the flag where it is now.
+  marks_ = laneCommentMarks(shell_.project(), shell_.state, {getWidth(), getHeight()});
+  juce::Rectangle<int> area;
+  for (const auto& mark : marks_)
+    if (mark.id == commentId) area = mark.flag.getSmallestIntegerContainer();
+  if (shell_.openComment) shell_.openComment(commentId, this, area);
+}
+
+bool ClipCanvas::keyPressed(const juce::KeyPress& key) {
+  if (key == juce::KeyPress::escapeKey && !shell_.state.timeSelection().empty()) {
+    shell_.state.clearTimeSelection();
+    return true;
+  }
+  return false;
 }
 
 void ClipCanvas::mouseDown(const juce::MouseEvent& e) {
   grabKeyboardFocus();
   const Project& project = shell_.project();
   UiState& state = shell_.state;
-  const Hit hit = hitAt(e.getPosition());
   drag_ = Drag::None;
   collapseSelectionOnUp_ = false;
+
+  // A comment flag sits on top of everything: a click opens its thread.
+  if (const CommentMark* mark = commentMarkAt(marks_, e.position)) {
+    const std::string id = mark->id;
+    openCommentAt(id);
+    return;
+  }
+
+  const Hit hit = hitAt(e.getPosition());
 
   if (hit.trackIndex >= 0 && !e.mods.isShiftDown())
     state.selectTrack(project.tracks[static_cast<std::size_t>(hit.trackIndex)].id);
@@ -443,15 +500,33 @@ void ClipCanvas::updateBand(const juce::MouseEvent& e) {
     for (const auto& clip : project.tracks[i].clips)
       if (clipRect(clip.start, clip.length, static_cast<int>(i)).intersects(band_)) selected.insert(clip.id);
   state.setSelectedClips(std::move(selected));
+
+  // The same drag is the time selection: the beats it spans (snapped) on the tracks it
+  // crosses. Below the last track it covers no track: the whole project.
+  const double from = snapped(bandAnchor_.x, e.mods);
+  const double to = snapped(state.xToBeat(e.x), e.mods);
+  TimeSelection selection;
+  selection.start = std::min(from, to);
+  selection.end = std::max(from, to);
+  const int trackCount = static_cast<int>(project.tracks.size());
+  const int anchorRow = static_cast<int>(std::floor(bandAnchor_.y / state.trackHeight()));
+  const int firstRow = std::max(0, std::min(anchorRow, rowAt(e.y)));
+  const int lastRow = std::min(trackCount - 1, std::max(anchorRow, rowAt(e.y)));
+  for (int row = firstRow; row <= lastRow; ++row) selection.tracks.push_back(project.tracks[static_cast<std::size_t>(row)].id);
+  state.setTimeSelection(std::move(selection));
   repaint();
 }
 
 void ClipCanvas::mouseUp(const juce::MouseEvent& e) {
   const Drag finished = drag_;
   if (finished == Drag::PendingBand) {
-    // A plain click on an empty lane moves the edit cursor there.
+    // A plain click on an empty lane moves the edit cursor there and drops the time
+    // selection.
     drag_ = Drag::None;
-    if (!e.mods.isPopupMenu()) actions::seek(shell_, snapped(shell_.state.xToBeat(e.x), e.mods));
+    if (!e.mods.isPopupMenu()) {
+      shell_.state.clearTimeSelection();
+      actions::seek(shell_, snapped(shell_.state.xToBeat(e.x), e.mods));
+    }
     return;
   }
   if (finished == Drag::PendingClip) {
@@ -556,6 +631,18 @@ void ClipCanvas::showClipMenu(const Hit& hit) {
     menu.addItem("Open in piano roll", [s, clipId] { s->state.openClipInPianoRoll(clipId); });
   menu.addItem("Rename...", [s, clipId] { actions::renameClip(*s, clipId); });
   menu.addSeparator();
+  const CommentDraft draft = draftForClip(shell_, clipId);
+  menu.addItem(draft.anchor.start ? "Comment on the selected part of this clip..." : "Comment on clip...",
+               [s, draft] { actions::newComment(*s, draft); });
+  std::vector<const Comment*> onClip;
+  for (const auto& comment : shell_.project().comments)
+    if (comment.isOpen() && comment.anchor.clip == clipId) onClip.push_back(&comment);
+  if (!onClip.empty()) {
+    juce::PopupMenu comments;
+    actions::addCommentItems(shell_, comments, onClip, this);
+    menu.addSubMenu("Comments on this clip (" + juce::String(static_cast<int>(onClip.size())) + ")", comments);
+  }
+  menu.addSeparator();
   menu.addItem("Split at cursor (S)", [s] { actions::splitAtCursor(*s); });
   menu.addItem("Duplicate (Ctrl+D)", [s] {
     s->state.setFocus(UiState::Focus::Clips);
@@ -575,10 +662,24 @@ void ClipCanvas::showLaneMenu(int row, double beat) {
   Shell* s = &shell_;
   const Project& project = shell_.project();
   juce::PopupMenu menu;
+  const TimeSelection& selection = shell_.state.timeSelection();
+  if (!selection.empty()) {
+    const CommentDraft draft = draftFromSelection(shell_);
+    menu.addItem("Add comment on selection (" + rangeLabel(project, selection.start, selection.end) + ")...  Ctrl+Alt+M",
+                 [s, draft] { actions::newComment(*s, draft); });
+  }
   if (row >= 0 && row < static_cast<int>(project.tracks.size())) {
     const std::string trackId = project.tracks[static_cast<std::size_t>(row)].id;
+    CommentDraft here;
+    here.anchor.track = trackId;
+    here.anchor.start = beat;
+    menu.addItem("Add comment on this track at " + rangeLabel(project, beat, std::nullopt) + "...",
+                 [s, here] { actions::newComment(*s, here); });
+    menu.addSeparator();
     menu.addItem("Add MIDI clip here", [s, trackId, beat] { actions::addMidiClipAt(*s, trackId, beat); });
     menu.addItem("Paste at cursor (Ctrl+V)", !shell_.clipboard.empty(), false, [s] { actions::paste(*s); });
+    menu.addSeparator();
+  } else if (!selection.empty()) {
     menu.addSeparator();
   }
   menu.addItem("Set cursor here", [s, beat] { actions::seek(*s, beat); });

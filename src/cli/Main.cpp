@@ -20,6 +20,7 @@
 #include "core/commands/ArgParser.h"
 #include "core/commands/CommandError.h"
 #include "core/commands/Schema.h"
+#include "core/util/AppPaths.h"
 #include "core/util/Files.h"
 
 #if defined(_WIN32)
@@ -57,6 +58,9 @@ Options (anywhere on the line):
   --pretty            indent the JSON result
   --text              print the result's "text" member raw (e.g. project.overview)
   --timeout <sec>     give up waiting for the result after this long (default: no limit)
+  --author <name>     who you are: author of your comments, "by" of your undo steps
+                      (default: $MAXDAW_AUTHOR or "cli")
+  --as agent|human    what you are (default: $MAXDAW_AUTHOR_KIND or agent)
   --no-autostart      fail (exit 3) instead of starting a host
   --version           print the client version
 
@@ -77,6 +81,11 @@ struct GlobalOptions {
 // ---------------------------------------------------------------------------
 // Output
 // ---------------------------------------------------------------------------
+
+// The identity this CLI call carries to the host.
+void identify(RpcClient& client, const GlobalOptions& options) {
+  client.setIdentity(options.host.clientName.empty() ? "cli" : options.host.clientName, options.host.clientKind);
+}
 
 void writeStdout(const std::string& text) {
   std::fwrite(text.data(), 1, text.size(), stdout);
@@ -120,6 +129,7 @@ std::vector<std::string> extractGlobalOptions(const std::vector<std::string>& ar
                                               bool& wantsVersion, bool& wantsHelp) {
   std::vector<std::string> rest;
   std::string instance;
+  std::string kind;
   for (std::size_t i = 0; i < args.size(); ++i) {
     const std::string& arg = args[i];
     const auto valueOf = [&](const std::string& flag, std::string& out) {
@@ -143,6 +153,12 @@ std::vector<std::string> extractGlobalOptions(const std::vector<std::string>& ar
       } catch (const std::exception&) {
         usageError("--timeout needs a number of seconds, got '" + value + "'");
       }
+    } else if (valueOf("--author", value)) {
+      options.host.clientName = juce::String::fromUTF8(value.c_str()).trim().toStdString();
+      if (options.host.clientName.empty()) usageError("--author needs a name");
+    } else if (valueOf("--as", value)) {
+      if (value != "agent" && value != "human") usageError("--as is 'agent' or 'human', got '" + value + "'");
+      kind = value;
     } else if (arg == "--pretty") {
       options.pretty = true;
     } else if (arg == "--text") {
@@ -160,6 +176,12 @@ std::vector<std::string> extractGlobalOptions(const std::vector<std::string>& ar
   options.host.instance = resolveInstanceName(instance);
   if (!isValidInstanceName(options.host.instance))
     usageError("Invalid instance name '" + options.host.instance + "'", "Use 1-64 characters from A-Z a-z 0-9 _ - .");
+  if (options.host.clientName.empty())
+    options.host.clientName = juce::String::fromUTF8(environmentVariable("MAXDAW_AUTHOR").c_str()).trim().toStdString();
+  if (kind.empty()) kind = environmentVariable("MAXDAW_AUTHOR_KIND");
+  if (!kind.empty() && kind != "agent" && kind != "human")
+    usageError("MAXDAW_AUTHOR_KIND is 'agent' or 'human', got '" + kind + "'");
+  options.host.clientKind = kind.empty() ? "agent" : kind;
   return rest;
 }
 
@@ -220,6 +242,7 @@ int runCommand(const std::string& command, std::vector<std::string> args, const 
   }
 
   RpcClient client;
+  identify(client, options);
   connectToHost(client, options.host);
   SchemaCache schemas(client);
   json params = json::object();
@@ -253,6 +276,7 @@ int runBatch(const std::vector<std::string>& args, const GlobalOptions& options)
   if (input.rfind("\xEF\xBB\xBF", 0) == 0) input.erase(0, 3);  // UTF-8 BOM
 
   RpcClient client;
+  identify(client, options);
   connectToHost(client, options.host);
   SchemaCache schemas(client);
 
@@ -321,6 +345,7 @@ int runHost(const std::vector<std::string>& args, GlobalOptions options) {
   }
   const std::string& instance = options.host.instance;
   RpcClient client;
+  identify(client, options);
 
   if (action == "start") {
     if (const auto running = connectToRunningHost(client, instance)) {

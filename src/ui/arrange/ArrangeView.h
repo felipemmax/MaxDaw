@@ -3,6 +3,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include "ui/arrange/ClipCanvas.h"
+#include "ui/arrange/CommentStrip.h"
 #include "ui/arrange/TimelineRuler.h"
 #include "ui/arrange/TrackHeaderList.h"
 #include "ui/util/Shell.h"
@@ -30,9 +31,15 @@ class ArrangeView final : public juce::Component,
   void zoomHorizontally(double factor);
   void zoomVertically(int deltaPixels);
   void zoomToFit();
+  // Scrolls so `beat` (when >= 0) and track row `trackIndex` (when >= 0) are in view.
+  void reveal(double beat, int trackIndex);
+  // Where the comment's flag is drawn right now (lanes or the comments strip), in
+  // this component's coordinates; empty when it is not on screen.
+  juce::Rectangle<int> commentArea(const std::string& commentId) const;
 
  private:
   class Playhead;
+  void updateCommentSummary();
 
   void projectChanged(const ChangeSet& changes, const Project& before) override;
   void viewChanged() override;
@@ -49,7 +56,10 @@ class ArrangeView final : public juce::Component,
   juce::Label snapCaption_;
   juce::ComboBox snap_;
   FlatButton addTrack_{"+ Track"};
+  FlatButton comments_;
+  FlatButton addComment_{"+ Comment"};
   TimelineRuler ruler_;
+  CommentStrip commentStrip_;
   TrackHeaderList headers_;
   ClipCanvas canvas_;
   juce::ScrollBar horizontal_{false};

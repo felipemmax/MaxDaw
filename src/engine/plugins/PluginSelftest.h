@@ -29,7 +29,7 @@ struct Options {
   bool editor = true;          // open the editor, take a screenshot, close it
   int editorWaitMs = 2500;     // time the editor gets to paint before the screenshot
   double noteSec = 1.0;        // how long the test notes are held
-  double audioWaitSec = 10.0;  // how long a silent plugin gets to finish loading its sound
+  double audioWaitSec = 20.0;  // how long a silent plugin gets to finish loading its sound
   std::filesystem::path dir;   // where screenshots go
 };
 

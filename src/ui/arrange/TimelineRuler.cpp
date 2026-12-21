@@ -2,6 +2,7 @@
 
 #include "ui/Theme.h"
 #include "ui/arrange/TimelineGrid.h"
+#include "ui/comments/CommentModel.h"
 #include "ui/util/UiText.h"
 
 namespace maxdaw::ui {
@@ -46,6 +47,19 @@ void TimelineRuler::paint(juce::Graphics& g) {
     g.setColour(colour.brighter(0.4f));
     g.fillRect(juce::Rectangle<float>(x0, 0.0f, 2.0f, static_cast<float>(kLoopLaneHeight)));
     g.fillRect(juce::Rectangle<float>(x1 - 2.0f, 0.0f, 2.0f, static_cast<float>(kLoopLaneHeight)));
+  }
+
+  // The time selection, under the bar numbers.
+  if (const TimeSelection& selection = state.timeSelection(); !selection.empty()) {
+    const auto x0 = static_cast<float>(state.beatToX(selection.start));
+    const auto x1 = static_cast<float>(state.beatToX(selection.end));
+    const juce::Rectangle<float> area(x0, static_cast<float>(kLoopLaneHeight), x1 - x0,
+                                      static_cast<float>(getHeight() - kLoopLaneHeight));
+    g.setColour(theme::timeSelection.withAlpha(0.22f));
+    g.fillRect(area);
+    g.setColour(theme::timeSelection.withAlpha(0.85f));
+    g.fillRect(area.withWidth(1.0f));
+    g.fillRect(area.withLeft(x1 - 1.0f));
   }
 
   // Bars and beats.
@@ -141,6 +155,9 @@ void TimelineRuler::mouseDown(const juce::MouseEvent& e) {
   } else if (e.y < kLoopLaneHeight) {
     drag_ = Drag::LoopNew;
     dragAnchor_ = snapped(e);
+  } else if (e.mods.isShiftDown()) {
+    drag_ = Drag::TimeSelect;
+    dragAnchor_ = snapped(e);
   } else {
     drag_ = Drag::Seek;
     actions::seek(shell_, snapped(e));
@@ -151,6 +168,14 @@ void TimelineRuler::mouseDrag(const juce::MouseEvent& e) {
   if (drag_ == Drag::None) return;
   if (drag_ == Drag::Seek) {
     actions::seek(shell_, snapped(e));
+    return;
+  }
+  if (drag_ == Drag::TimeSelect) {
+    const double beat = snapped(e);
+    TimeSelection selection;
+    selection.start = std::min(beat, dragAnchor_);
+    selection.end = std::max(beat, dragAnchor_);
+    shell_.state.setTimeSelection(std::move(selection));
     return;
   }
   const double beat = snapped(e);
@@ -183,6 +208,23 @@ void TimelineRuler::showMenu(const juce::MouseEvent& e) {
     const std::string id = marker->id;
     menu.addItem("Remove marker '" + toJuce(marker->name) + "'", [s, id] { s->runner.run("marker.remove", json{{"marker", id}}); });
   }
+  menu.addSeparator();
+  const TimeSelection& selection = shell_.state.timeSelection();
+  if (!selection.empty()) {
+    CommentDraft onSelection;
+    onSelection.anchor.start = selection.start;
+    onSelection.anchor.end = selection.end;
+    menu.addItem("Add project comment on " + rangeLabel(project, selection.start, selection.end) + "...",
+                 [s, onSelection] { actions::newComment(*s, onSelection); });
+    menu.addItem("Loop the time selection", [s] {
+      const TimeSelection& current = s->state.timeSelection();
+      if (!current.empty()) s->runner.run("loop.set", json{{"start", current.start}, {"end", current.end}, {"enabled", true}});
+    });
+  }
+  CommentDraft here;
+  here.anchor.start = beat;
+  menu.addItem("Add project comment here (" + rangeLabel(project, beat, std::nullopt) + ")...",
+               [s, here] { actions::newComment(*s, here); });
   menu.addSeparator();
   menu.addItem(project.loop.enabled ? "Disable loop" : "Enable loop",
                [s] { s->runner.run("loop.set", json{{"enabled", !s->project().loop.enabled}}); });

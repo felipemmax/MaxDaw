@@ -25,8 +25,10 @@ void registerPluginSelftestCommands(CommandRegistry& registry, Engine& engine) {
   spec.summary = "Load real plugins and check layout, parameters, state, audio and editor";
   spec.details =
       "For every selected plugin: instantiate it (time reported), lay it out as stereo, count parameters and programs, "
-      "save and restore its state, render notes (instruments) or a sine (effects) offline and measure the output, open "
-      "its editor, take a screenshot, close it and unload it. Each plugin runs in its own child process by default, so "
+      "render notes with CC1/CC11 (instruments) or a sine (effects) offline and measure the output (a silent plugin is "
+      "kept running and tried again once a second for audioWaitSec), save and restore its state, open its editor while "
+      "it is being processed, take a screenshot (again while it is one flat colour, up to 10 s), close it and unload "
+      "it. Each plugin runs in its own child process by default, so "
       "one that crashes or hangs (e.g. on an activation dialog nobody answers) is reported with the step it reached; "
       "inProcess=true runs them inside this host instead. A sample player with nothing loaded is legitimately silent. "
       "Default selection: every scanned third-party plugin (run plugin.scan first). Give the CLI a long --timeout.";
@@ -37,7 +39,7 @@ void registerPluginSelftestCommands(CommandRegistry& registry, Engine& engine) {
       schema::boolean("editor", "Open the editor and take a screenshot").def(true),
       schema::integer("editorWaitMs", "Time the editor gets to paint before the screenshot").min(0).max(60000).def(2500),
       schema::num("noteSec", "How long the test notes are held").min(0.1).max(30).def(1.0),
-      schema::num("audioWaitSec", "How long a silent plugin gets to finish loading its sound").min(0).max(120).def(10),
+      schema::num("audioWaitSec", "How long a silent plugin gets to finish loading its sound").min(0).max(120).def(20),
       schema::boolean("inProcess", "Test inside this host instead of one child process per plugin").def(false),
       schema::integer("pluginTimeoutSec", "Child process mode: seconds one plugin may take in total").min(10).max(3600).def(180),
       schema::path("dir", "Directory for the screenshots (default: <temp>/maxdaw-selftest)"),

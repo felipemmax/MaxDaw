@@ -26,15 +26,25 @@ class TrackHeader final : public juce::Component {
   std::function<void(TrackHeader&, const juce::MouseEvent&)> onReorderEnd;
 
   void paint(juce::Graphics&) override;
+  void paintOverChildren(juce::Graphics&) override;
   void resized() override;
   void mouseDown(const juce::MouseEvent&) override;
   void mouseDrag(const juce::MouseEvent&) override;
   void mouseUp(const juce::MouseEvent&) override;
 
  private:
+  // Open comments shown as a badge: how many, and in which colour.
+  struct Badge {
+    int count = 0;
+    juce::Colour colour;
+    bool operator==(const Badge&) const = default;
+  };
+
   const Track* track() const { return shell_.project().findTrack(trackId_); }
   void setFlag(const char* key, bool value);
   void showContextMenu();
+  void addCommentItems(juce::PopupMenu& menu);
+  void showTrackComments();
 
   Shell& shell_;
   std::string trackId_;
@@ -53,6 +63,9 @@ class TrackHeader final : public juce::Component {
   LevelMeter meter_;
   std::string gesture_;
   bool dragging_ = false;
+  // On the track (any anchor), on its instrument, on its effects.
+  Badge trackBadge_, instrumentBadge_, fxBadge_;
+  juce::Rectangle<int> trackBadgeArea_;  // empty when the track has no open comment
 };
 
 }  // namespace maxdaw::ui

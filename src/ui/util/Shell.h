@@ -8,11 +8,13 @@
 #include "ui/util/EngineMonitor.h"
 #include "ui/util/PeakCache.h"
 #include "ui/util/PluginCatalog.h"
+#include "ui/util/UiSettings.h"
 #include "ui/util/UiState.h"
 
 namespace maxdaw::ui {
 
 struct ClipClipboard;
+struct CommentDraft;
 
 // What every component of the shell is handed: the host's context plus the shell's
 // own shared helpers. Owned by the main component; outlives all its children.
@@ -24,10 +26,18 @@ struct Shell {
   PluginCatalog& catalog;
   PeakCache& peaks;
   ClipClipboard& clipboard;
+  UiSettings& settings;
 
   // Dialogs are opened by the main component, wherever the request comes from.
   std::function<void(const std::string& slotId)> saveInstrumentAs;
   std::function<void(const std::string& trackId)> browsePlugins;
+  // The new-comment dialog, and a comment's thread in a popover next to `area`
+  // (in `target`'s coordinates; target may be null).
+  std::function<void(const CommentDraft& draft)> newComment;
+  std::function<void(const std::string& commentId, juce::Component* target, juce::Rectangle<int> area)> openComment;
+  // Scrolls the arrange view so `beat` (when >= 0) and track row `trackIndex` (when
+  // >= 0) are visible.
+  std::function<void(double beat, int trackIndex)> revealInArrange;
 
   Session& session() const { return context.session; }
   const Project& project() const { return context.session.project(); }

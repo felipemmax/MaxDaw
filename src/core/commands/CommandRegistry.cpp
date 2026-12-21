@@ -129,6 +129,11 @@ json CommandRegistry::run(CommandContext& context, std::string_view name, const 
     // Only the outermost call owns the undo step, so only it may name a gesture.
     std::optional<Session::MergeScope> gesture;
     if (!gestureKey.empty() && !context.session().inTransaction()) gesture.emplace(context.session(), gestureKey);
+    // ... and the author of that step. Worker commands run off the session's thread,
+    // where the session must not be touched.
+    std::optional<Session::ActorScope> actor;
+    if (entry.spec.thread == CommandThread::Main && !context.session().inTransaction())
+      actor.emplace(context.session(), context.caller().name);
 
     if (!entry.spec.mutates) return entry.fn(context, normalised);
 

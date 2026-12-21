@@ -4,6 +4,7 @@
 
 #include "core/commands/CoreCommands.h"
 #include "core/commands/Schema.h"
+#include "core/model/Comments.h"
 #include "core/model/ProjectJson.h"
 #include "core/model/TempoMap.h"
 #include "core/model/Validation.h"
@@ -82,6 +83,35 @@ std::string clipHeadline(const Project& project, const Track& track, const Clip&
     out += ", audio " + clip.file;
   }
   return out;
+}
+
+// Open comments about this clip: anchored to it, or to its track / the project with
+// a time that overlaps it. The agent reading a clip sees what is asked of it.
+std::vector<const Comment*> commentsOnClip(const Project& project, const Track& track, const Clip& clip) {
+  std::vector<const Comment*> out;
+  for (const Comment* comment : comments::sorted(project)) {
+    if (!comment->isOpen() || comments::isOrphaned(project, *comment)) continue;
+    const CommentAnchor& anchor = comment->anchor;
+    bool concerns = anchor.clip == clip.id;
+    if (anchor.clip.empty() && (anchor.track.empty() || anchor.track == track.id))
+      concerns = comments::extent(project, *comment) && comments::overlaps(project, *comment, clip.start, clip.end());
+    if (concerns) out.push_back(comment);
+  }
+  return out;
+}
+
+json clipCommentsJson(const Project& project, const Track& track, const Clip& clip) {
+  json rows = json::array();
+  for (const Comment* comment : commentsOnClip(project, track, clip)) {
+    json row = {{"id", comment->id}, {"where", comments::localLabel(project, *comment)}};
+    if (const auto range = comments::extent(project, *comment)) {
+      row["beats"] = range->second > range->first ? json::array({range->first, range->second}) : json::array({range->first});
+    }
+    row["assignee"] = comment->assignee;
+    row["text"] = comments::truncate(comment->text, 100);
+    rows.push_back(std::move(row));
+  }
+  return rows;
 }
 
 // --- clip.add / remove / list / get / show ---------------------------------------
@@ -170,19 +200,21 @@ json clipGet(CommandContext& context, const json& params) {
   const Clip& clip = *ref.clip;
   const std::string format = params.at("format").get<std::string>();
 
+  const json remarks = clipCommentsJson(project, *ref.track, clip);
+  json result;
   if (format == "json" || clip.type == ClipType::Audio) {
-    json result = json(clipToJson(clip, true));
+    result = json(clipToJson(clip, true));
     result["track"] = ref.track->id;
-    return result;
+  } else if (format == "pianoroll") {
+    result = json{{"id", clip.id}, {"text", pianoRollText(project, *ref.track, clip, params)}};
+  } else {
+    result = {{"id", clip.id},       {"track", ref.track->id}, {"name", clip.name},
+              {"start", clip.start}, {"length", clip.length},  {"noteCount", clip.notes.size()},
+              {"notes", notation::print(clip.notes, printOptions(project, *ref.track, clip, params))}};
+    if (!clip.cc.empty()) result["cc"] = clip.cc.size();
+    if (!clip.bend.empty()) result["bend"] = clip.bend.size();
   }
-  if (format == "pianoroll")
-    return json{{"id", clip.id}, {"text", pianoRollText(project, *ref.track, clip, params)}};
-
-  json result = {{"id", clip.id},       {"track", ref.track->id}, {"name", clip.name},
-                 {"start", clip.start}, {"length", clip.length},  {"noteCount", clip.notes.size()},
-                 {"notes", notation::print(clip.notes, printOptions(project, *ref.track, clip, params))}};
-  if (!clip.cc.empty()) result["cc"] = clip.cc.size();
-  if (!clip.bend.empty()) result["bend"] = clip.bend.size();
+  if (!remarks.empty()) result["comments"] = remarks;
   return result;
 }
 
@@ -198,6 +230,10 @@ json clipShow(CommandContext& context, const json& params) {
     } else {
       text += pianoRollText(project, *ref.track, clip, params);
     }
+  }
+  for (const Comment* comment : commentsOnClip(project, *ref.track, clip)) {
+    if (!text.empty() && text.back() != '\n') text += '\n';
+    text += comments::outlineLine(project, *comment, true) + "\n";
   }
   return json{{"text", text}};
 }
@@ -283,7 +319,21 @@ json clipSplit(CommandContext& context, const json& params) {
   const double seconds = beatsToSeconds(project, at) - beatsToSeconds(project, clip.start);
   Clip right = clipops::split(clip, at - clip.start, seconds);
   right.id = project.allocId(idPrefix::clip);
-  const json result = {{"ids", json::array({clip.id, right.id})}, {"at", at}, {"track", ref.track->id}};
+  json result = {{"ids", json::array({clip.id, right.id})}, {"at", at}, {"track", ref.track->id}};
+
+  // Comments from the cut on go with the right part (rebased to its start); a range
+  // that starts before the cut stays on the left one.
+  const double cut = at - clip.start;
+  json moved = json::array();
+  for (auto& comment : project.comments) {
+    CommentAnchor& anchor = comment.anchor;
+    if (anchor.clip != clip.id || !anchor.start || *anchor.start < cut - kEps) continue;
+    anchor.clip = right.id;
+    *anchor.start -= cut;
+    if (anchor.end) *anchor.end -= cut;
+    moved.push_back(comment.id);
+  }
+  if (!moved.empty()) result["movedComments"] = moved;
   // Insert right after the left part; `clip` is not used past this point.
   auto& clips = ref.track->clips;
   clips.insert(clips.begin() + (ref.clip - clips.data()) + 1, std::move(right));
@@ -611,7 +661,9 @@ void registerClipCommands(CommandRegistry& registry) {
         "notation: {id, track, name, start, length, noteCount, notes} where 'notes' is text that clip.write "
         "accepts back unchanged (voices on separate lines, each starting with @beat). json: the stored clip, "
         "notes as [start, dur, pitch, vel] with clip-relative beats; the position of a note in that array is "
-        "its index for note.* commands. pianoroll: {text}.";
+        "its index for note.* commands. pianoroll: {text}. Open comments about the clip (anchored to it, or "
+        "to its track or the project at a time inside it) come as 'comments': [{id, where, beats, assignee, "
+        "text}]; comment.get <id> has the full request.";
     std::vector<schema::Param> params = {
         clipParam(), schema::str("format", "Output format").oneOf({"notation", "json", "pianoroll"}).def("notation"),
         drumsParam()};
@@ -627,7 +679,8 @@ void registerClipCommands(CommandRegistry& registry) {
     spec.details =
         "Returns {text}: one headline (id, name, track, position, bars, counts) followed by the piano roll "
         "(one row per pitch used, highest first; one column per grid step; '|' at bar lines; O = note start, "
-        "- = sustain) or by the notation. Use --text on the CLI to print it plainly.";
+        "- = sustain) or by the notation, then one '! <id> ...' line per open comment about the clip. Use --text "
+        "on the CLI to print it plainly.";
     std::vector<schema::Param> params = {
         clipParam(), schema::str("format", "What to draw").oneOf({"pianoroll", "notation"}).def("pianoroll"), drumsParam()};
     for (auto& param : rollParams()) params.push_back(param);
@@ -680,7 +733,8 @@ void registerClipCommands(CommandRegistry& registry) {
     spec.details =
         "Returns ids [left, right]; the left part keeps the original id. A note sounding across the cut is cut "
         "in two, and the right part starts with the controller and pitch-bend values in force at the cut. An "
-        "audio clip's right part continues in the file where the left one stops.";
+        "audio clip's right part continues in the file where the left one stops. Comments on the clip from the "
+        "cut on move to the right part (listed in movedComments).";
     spec.params = schema::object({clipParam(), schema::num("at", "Project beat of the cut, strictly inside the clip").required().min(0)});
     spec.mutates = true;
     spec.examples = {"maxdaw clip.split --clip c3 --at 8"};

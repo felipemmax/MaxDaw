@@ -250,9 +250,10 @@ TEST_CASE("project.undo / redo / history", "[commands][project]") {
   f.run("track.add", {{"name", "B"}});
   f.run("track.set", {{"id", "t1"}, {"mute", true}});
 
+  const auto step = [](const char* label) { return json{{"label", label}, {"by", "agent"}}; };
   CHECK(f.run("project.history") ==
-        json{{"undo", {"track.set", "track.add", "track.add"}}, {"redo", json::array()}, {"dirty", true}});
-  CHECK(f.run("project.history", {{"limit", 1}})["undo"] == json::array({"track.set"}));
+        json{{"undo", {step("track.set"), step("track.add"), step("track.add")}}, {"redo", json::array()}, {"dirty", true}});
+  CHECK(f.run("project.history", {{"limit", 1}})["undo"] == json::array({step("track.set")}));
 
   CHECK(f.run("project.undo") == json{{"undone", {"track.set"}}, {"canUndo", true}, {"canRedo", true}});
   CHECK_FALSE(f.project().tracks[0].mute);
@@ -263,7 +264,7 @@ TEST_CASE("project.undo / redo / history", "[commands][project]") {
 
   CHECK(f.run("project.redo", {{"steps", 2}})["redone"] == json::array({"track.add", "track.add"}));
   CHECK(f.project().tracks.size() == 2);
-  CHECK(f.run("project.history")["redo"] == json::array({"track.set"}));
+  CHECK(f.run("project.history")["redo"] == json::array({step("track.set")}));
   CHECK(f.run("project.redo")["canRedo"] == false);
   CHECK(f.project().tracks[0].mute);
   CHECK(expectError([&] { f.run("project.undo", {{"steps", 0}}); }).code == errc::invalid);

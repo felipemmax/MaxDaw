@@ -1,6 +1,7 @@
 #include "ui/mixer/StripRows.h"
 
 #include "ui/Theme.h"
+#include "ui/comments/CommentModel.h"
 
 namespace maxdaw::ui {
 
@@ -34,13 +35,28 @@ void StripRows::paint(juce::Graphics& g) {
       g.fillRect(area.reduced(1, 0));
     }
     if (overflow) {
+      auto textArea = area.reduced(4, 0);
+      // The hidden rows' comment marks are not lost: one mark stands for them.
+      for (int hidden = slot; hidden < count; ++hidden) {
+        const Row& row = rows_[static_cast<std::size_t>(hidden)];
+        if (row.comments == 0) continue;
+        paintBubbleGlyph(g, textArea.removeFromRight(12).toFloat().withSizeKeepingCentre(10.0f, 9.0f), row.commentColour);
+        break;
+      }
       g.setColour(theme::textDim);
-      g.drawText("+" + juce::String(count - capacity + 1) + " more...", area.reduced(4, 0), juce::Justification::centredLeft, true);
+      g.drawText("+" + juce::String(count - capacity + 1) + " more...", textArea, juce::Justification::centredLeft, true);
       continue;
     }
     const Row& row = rows_[static_cast<std::size_t>(slot)];
+    auto textArea = area.reduced(4, 0);
+    if (row.comments > 0) {
+      // A speech-bubble mark: someone left a remark about this plugin.
+      const auto mark = textArea.removeFromRight(12).toFloat().withSizeKeepingCentre(10.0f, 9.0f);
+      paintBubbleGlyph(g, mark, row.commentColour);
+      textArea.removeFromRight(2);
+    }
     g.setColour(row.action ? theme::accent : (row.dimmed ? theme::textDim : theme::text));
-    g.drawText(row.text, area.reduced(4, 0), juce::Justification::centredLeft, true);
+    g.drawText(row.text, textArea, juce::Justification::centredLeft, true);
   }
 }
 

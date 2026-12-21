@@ -1,5 +1,6 @@
 #include "ui/util/UiState.h"
 
+#include <algorithm>
 #include <cmath>
 
 #include "core/model/TempoMap.h"
@@ -115,11 +116,31 @@ void UiState::prune(const Project& project) {
       ++it;
     }
   }
+  auto& timeTracks = timeSelection_.tracks;
+  const auto removed = std::remove_if(timeTracks.begin(), timeTracks.end(),
+                                      [&](const std::string& id) { return project.findTrack(id) == nullptr; });
+  if (removed != timeTracks.end()) {
+    timeTracks.erase(removed, timeTracks.end());
+    changed = true;
+  }
   if (changed) selectionDidChange();
   if (!openClip_.empty() && !project.findClip(openClip_)) {
     openClip_.clear();
     listeners_.call([](Listener& l) { l.lowerPaneChanged(); });
   }
+}
+
+void UiState::setTimeSelection(TimeSelection selection) {
+  if (selection.empty()) selection = {};
+  if (selection == timeSelection_) return;
+  timeSelection_ = std::move(selection);
+  selectionDidChange();
+}
+
+void UiState::setShowResolvedComments(bool show) {
+  if (show == showResolvedComments_) return;
+  showResolvedComments_ = show;
+  viewDidChange();
 }
 
 void UiState::setPixelsPerBeat(double value, double anchorBeat, double anchorX) {

@@ -46,6 +46,7 @@ class Checker {
     range("master", "volumeDb", project_.master.volumeDb, limits::minVolumeDb, limits::maxVolumeDb);
     for (const auto& track : project_.tracks) checkTrack(track);
     checkRouting();
+    for (const auto& comment : project_.comments) checkComment(comment);
     return std::move(problems_);
   }
 
@@ -209,6 +210,37 @@ class Checker {
       }
     }
     for (const auto& clip : track.clips) checkClip(clip, track.id);
+  }
+
+  // Anchor targets are deliberately not checked: a comment whose track, clip or slot
+  // was deleted stays (orphaned) so nobody's request silently disappears.
+  void checkComment(const Comment& comment) {
+    checkId(comment.id, idPrefix::comment, "comment");
+    const std::string where = "comment " + comment.id;
+    const auto& anchor = comment.anchor;
+    // Clip-relative positions may sit before the clip start (after a left trim).
+    if (anchor.start && finite(where, "start", *anchor.start) && anchor.clip.empty() && *anchor.start < 0)
+      add(where + ": start must be >= 0");
+    if (anchor.end) {
+      if (!anchor.start)
+        add(where + ": end needs a start");
+      else if (finite(where, "end", *anchor.end) && !(*anchor.end > *anchor.start))
+        add(where + ": end must be after start");
+    }
+    if (anchor.pitchLow && (*anchor.pitchLow < 0 || *anchor.pitchLow > 127))
+      add(where + ": pitchLow must be 0..127");
+    if (anchor.pitchHigh && (*anchor.pitchHigh < 0 || *anchor.pitchHigh > 127))
+      add(where + ": pitchHigh must be 0..127");
+    if (anchor.pitchLow && anchor.pitchHigh && *anchor.pitchHigh < *anchor.pitchLow)
+      add(where + ": pitchHigh is below pitchLow");
+    if (!anchor.param.empty() && anchor.slot.empty()) add(where + ": param needs a slot");
+    if (comment.status != commentStatus::open && comment.status != commentStatus::done &&
+        comment.status != commentStatus::wontdo)
+      add(where + ": status '" + comment.status + "' must be open, done or wontdo");
+    if (comment.assignee != "agent" && comment.assignee != "human" && comment.assignee != "any")
+      add(where + ": assignee '" + comment.assignee + "' must be agent, human or any");
+    if (comment.authorKind != "agent" && comment.authorKind != "human")
+      add(where + ": authorKind '" + comment.authorKind + "' must be agent or human");
   }
 
   void checkRouting() {

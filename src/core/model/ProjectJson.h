@@ -26,6 +26,10 @@ Project parseProject(std::string_view text);
 ordered_json trackToJson(const Track&, bool withEvents = true);
 ordered_json clipToJson(const Clip&, bool withEvents = true);
 ordered_json slotToJson(const PluginSlot&);
+// A comment exactly as stored in project.json (no computed fields).
+ordered_json commentToJson(const Comment&);
+ordered_json commentAnchorToJson(const CommentAnchor&);  // only the fields that are set
+ordered_json commentMessageToJson(const CommentMessage&);
 
 const char* clipTypeName(ClipType);
 

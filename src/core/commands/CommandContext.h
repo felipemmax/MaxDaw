@@ -1,5 +1,8 @@
 #pragma once
 
+#include <string>
+#include <utility>
+
 #include "core/commands/CommandError.h"
 #include "core/commands/Services.h"
 #include "core/session/Session.h"
@@ -8,8 +11,20 @@ namespace maxdaw {
 
 class CommandRegistry;
 
-// What a handler can reach: the session, the registry it was called through, and
-// the engine when the process has one. Cheap to construct; holds references only.
+// Who issued a command. The GUI's context is the human at the keyboard; every RPC
+// connection (CLI, MCP) carries the identity its client sent with "auth". Comments
+// record it as their author, undo steps as "by", and comment.wait uses it to wake
+// only on other people's changes.
+struct CallerInfo {
+  std::string kind = "agent";  // "human" | "agent"
+  std::string name = "agent";  // display name: "Felipe", "claude-code", "cli"
+  bool isHuman() const { return kind == "human"; }
+  bool operator==(const CallerInfo&) const = default;
+};
+
+// What a handler can reach: the session, the registry it was called through, the
+// engine when the process has one, and the caller. Cheap to construct and to copy;
+// holds references only (plus the caller).
 class CommandContext {
  public:
   CommandContext(Session& session, const CommandRegistry& registry, EngineServices* engine = nullptr)
@@ -34,10 +49,16 @@ class CommandContext {
     return *engine_;
   }
 
+  // Default {agent, "agent"}. The host sets {human, <the UI's "Your name">} on the
+  // GUI's context; RPC calls run on a copy carrying the connection's identity.
+  const CallerInfo& caller() const { return caller_; }
+  void setCaller(CallerInfo caller) { caller_ = std::move(caller); }
+
  private:
   Session& session_;
   const CommandRegistry& registry_;
   EngineServices* engine_;
+  CallerInfo caller_;
 };
 
 }  // namespace maxdaw

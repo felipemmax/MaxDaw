@@ -20,6 +20,8 @@ struct UiCommandHooks {
 
 // Adds:
 //   ui.screenshot {file, target?, clip?, width?, height?}   PNG of the window or one of its panes
+//   ui.showComment {id, thread?}                            jump to a comment, open its thread
+//   ui.timeSelection {bars?|start,end, tracks?, compose?, clear?}   highlight a range in the window
 //   master.set {volumeDb}                                   only if no other module registered it
 void registerUiCommands(CommandRegistry& registry, UiCommandHooks hooks);
 

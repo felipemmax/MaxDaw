@@ -15,6 +15,8 @@ class StripRows final : public juce::Component {
     juce::String text;
     bool dimmed = false;   // bypassed slot, or an action row such as "+ FX"
     bool action = false;   // "+ FX" / "+ Send"
+    int comments = 0;      // open comments about this row's plugin slot
+    juce::Colour commentColour;
   };
 
   static constexpr int kRowHeight = 16;

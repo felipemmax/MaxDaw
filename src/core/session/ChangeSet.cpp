@@ -50,6 +50,7 @@ ChangeSet diffProjects(const Project& before, const Project& after) {
       before.extra != after.extra)
     changes.settings = true;
   if (before.loop != after.loop || before.markers != after.markers) changes.transport = true;
+  if (before.comments != after.comments) changes.comments = true;
   if (before.master.fx != after.master.fx) changes.structure = true;
 
   if (before.trackIds() != after.trackIds()) changes.structure = true;

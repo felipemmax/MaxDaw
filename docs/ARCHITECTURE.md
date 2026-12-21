@@ -54,7 +54,10 @@ Consequently **paths sent to the host must be absolute** (see `schema::path` in 
 ### RPC
 
 Newline-delimited JSON-RPC 2.0 over TCP on `127.0.0.1:<port>` (ephemeral port).
-First message from the client must be `{"jsonrpc":"2.0","id":0,"method":"auth","params":{"token":"..."}}`.
+First message from the client must be `{"jsonrpc":"2.0","id":0,"method":"auth","params":{"token":"..."}}`,
+optionally with `"client": {"name": "claude-code", "kind": "agent"}` (kind `agent` or `human`):
+the caller identity every command on that connection runs with (`CommandContext::caller`,
+section 11). Without it the connection is `{agent, "agent"}`.
 Then `method` = command name, `params` = object. Errors use
 `{"code": <int>, "message": "...", "data": {"code": "E_NOT_FOUND", "hint": "..."}}`.
 A special method `batch` takes `{"commands":[{"cmd","params"}...], "atomic":true}` and
@@ -130,7 +133,7 @@ itself only uses the base modules' headers.
 
 * **Main (message) thread**: owns the `Session`. Every command runs here unless its
   spec says `thread = Worker`. The RPC server reads on its own threads and marshals.
-* **Worker commands** (`render`, `plugin.scan`, `analyze`): over RPC they run on the
+* **Worker commands** (`render`, `plugin.scan`, `analyze`, `comment.wait`): over RPC they run on the
   connection's thread so the UI stays live. Rules, enforced where possible:
   * they read the model only through `Session::snapshotOnMainThread()` (a consistent copy);
   * they can never be `mutates` (`CommandRegistry::add` throws). To change the project, a
@@ -194,8 +197,9 @@ Schema rules every command follows (`core/commands/Schema.h`):
   absolute against *their* working directory before sending (`schema::absolutizePaths`);
   the host rejects a relative one with `E_INVALID`.
 * **Reserved param names**: `json`, `pretty`, `text`, `instance`, `timeout`, `help`,
-  `autostart`, `noAutostart` (the CLI consumes those flags anywhere on the line) and
-  `gesture` (next point). `schema::kReservedParamNames` is the list.
+  `autostart`, `noAutostart`, `as` (the CLI consumes those flags anywhere on the line) and
+  `gesture` (next point). `schema::kReservedParamNames` is the list. (This is why the
+  comment commands take their text as `message`.)
 * **`gesture`**: every command accepts the extra string param `gesture`. Consecutive
   outermost calls with the same key share ONE undo step: a fader, clip or note drag that
   issues `track.set` per mouse move passes one fresh key for the whole drag and is undone
@@ -224,14 +228,19 @@ class Session {
 ```
 
 `ChangeSet` says what changed coarsely (`reset`, `structure`, `tracks{ids}`, `clips{ids}`,
-`slots{ids}`, `tempo`, `settings`, `transport`, `transportOnly()`) so the engine can
-recompile and the UI can repaint only what is needed. `slots` lists plugin slots that were
+`slots{ids}`, `tempo`, `settings`, `transport`, `comments`, `transportOnly()`, `audible()`)
+so the engine can recompile and the UI can repaint only what is needed. `comments` is set
+when `Project::comments` changed; `audible()` is true when anything that affects the sound
+changed (everything except transport and comments), so the engine can skip a recompile
+for a comment-only change. `slots` lists plugin slots that were
 added, removed, moved to another owner or changed, which is what `PluginHost` needs to
 create and destroy instances; listeners also get the project as it was (`before`). It is
 computed by diffing the project before and after a transaction; commands never fill it
 in. A transaction that leaves the project invalid (`validateProject`) is rolled back.
 Inside a `mutates` command the handler edits through `CommandContext::edit()`. Undo is
-snapshot-based (copy of `Project` per step, capped).
+snapshot-based (copy of `Project` per step, capped); each step records who made it
+(`Session::ActorScope`, opened by `CommandRegistry::run` with the caller's name;
+`project.history` shows it as `by`). Comments are outside undo: see section 11.
 
 Session guarantees:
 
@@ -242,7 +251,8 @@ Session guarantees:
   undo, redo or reload restores the model but keeps the highest counter seen, so a stale
   id gets `E_NOT_FOUND` instead of silently naming a different object.
 * **`dirty` means "differs from disk".** It is tied to the history position: undoing back
-  to the saved state clears it, and `project.reload` leaves the project clean.
+  to the saved state clears it, and `project.reload` leaves the project clean. Comments
+  count too: the project is dirty while its comments differ from the saved ones.
 
 Engine services are reached through an abstract interface declared in **core**
 (`core/commands/Services.h`) and implemented in **engine**, so core never includes
@@ -309,12 +319,22 @@ numbers on one line, so each note is one diffable line.
       "file": "audio/vox.wav", "offsetSec": 0, "gainDb": 0, "fadeIn": 0, "fadeOut": 0
     }]
   }],
+  "comments": [{                            // written only when there are any (section 11)
+    "id": "n9",
+    "anchor": {"track": "t1", "clip": "c1", "start": 4, "end": 8, "pitchLow": 36, "pitchHigh": 38},
+    "label": "Piano (t1) · clip Verse (c1) · bar 2 · notes C2-D2",
+    "text": "fill mais agressivo", "author": "Felipe", "authorKind": "human",
+    "assignee": "agent", "status": "open", "tags": ["arrangement"],
+    "createdAt": "2026-12-20T18:04:05Z", "updatedAt": "2026-12-20T18:04:05Z",
+    "replies": [{"author": "claude-code", "authorKind": "agent", "at": "...", "text": "..."}],
+    "resolution": "...", "resolvedBy": "claude-code"   // when status is done / wontdo
+  }],
   "nextId": 12                              // single counter shared by all id prefixes
 }
 ```
 
 Rules: ids are `<prefix><n>` with prefixes `t` track, `c` clip, `p` plugin slot,
-`s` send, `a` automation lane, `m` marker; ids are never reused (the counter never goes
+`s` send, `a` automation lane, `m` marker, `n` comment (note); ids are never reused (the counter never goes
 back, not even on undo or a failed command, so gaps are normal). Any track can hold
 MIDI and audio clips and can act as a bus (`output` routing must be acyclic). Unknown
 JSON keys are preserved on load/save round-trips where practical and never fatal.
@@ -384,8 +404,13 @@ the CLI's working directory. stdout is the JSON result only (compact; `--pretty`
 indent; `--text` for commands that have a human rendering). Errors go to stderr as
 `{"error":{"code","message","hint"}}` with exit code 1 (2 = usage, 3 = host unreachable).
 The client's own flags (`--json --pretty --text --instance --timeout --help
---no-autostart`) are taken wherever they appear, which is why no command may declare a
-param with one of those names.
+--no-autostart --as`, and `--author`) are taken wherever they appear, which is why no
+command may declare a param with one of those names (`author` is the exception: the
+comment commands declare it as an override, which `--author` already fills).
+
+`--author <name>` / `MAXDAW_AUTHOR` and `--as agent|human` / `MAXDAW_AUTHOR_KIND` set the
+identity the CLI sends with `auth` (default `cli`, an agent): it signs comments and undo
+steps, and `comment.wait` ignores the caller's own changes.
 
 A human and an agent share one host: the agent's commands auto-start it headless, and
 `maxdaw host start --gui` (or `host.showWindow`) opens the window on that same host.
@@ -400,7 +425,8 @@ To keep an agent's context small the server exposes a handful of tools by defaul
 |---|---|
 | `maxdaw_help` | search/list commands; full schema + examples for one command |
 | `maxdaw_run` | run one command or a batch (atomic, one undo step) |
-| `maxdaw_overview` | compact text outline of the project (tracks, clips, instruments, tempo) |
+| `maxdaw_overview` | compact text outline of the project (tracks, clips, instruments, tempo, open comments) |
+| `maxdaw_comments` | the comment queue: `action` list (default: open, for agents) / get / add / reply / resolve / wait |
 | `maxdaw_write_notes` | write notation into a clip (create/replace/merge) |
 | `maxdaw_render` | render + measurements; optional spectrogram image |
 
@@ -415,12 +441,23 @@ is contacted, and started if needed, on the first tool call, not when the server
 the server reconnects when the host was restarted in between. Relative paths in arguments
 are resolved against the MCP server's working directory.
 
+`maxdaw_comments` forwards `{action, ...}` to `comment.<action>` with the other arguments as
+its params (`text` is accepted for `message`, a numeric `at` is turned into text; `list`
+defaults to `status: open, assignee: agent`; `wait` to `timeoutSec: 45`, under the usual
+client tool-call timeout). The MCP server identifies itself to the host with the client's
+`clientInfo.name` from `initialize` (`MAXDAW_AUTHOR` / `MAXDAW_AUTHOR_KIND` override it).
+The `initialize` instructions tell the agent to start a session by reading its open
+comments, to call `get` before acting, to resolve with one sentence, and to ask the human
+with a `question` comment instead of guessing a subjective decision.
+
 ### GUI
 
 JUCE components in `src/ui`: transport bar, track headers, arrange timeline, piano
 roll, mixer, plugin browser, device settings. The UI listens to `Session` changes and
 repaints; every edit gesture calls a command through the registry (so it is undoable,
-logged and reproducible). The UI holds no project state of its own.
+logged and reproducible). The UI holds no project state of its own. The GUI's
+`CommandContext` carries the caller `{human, <"Your name">}`, so comments made in the
+window are the human's.
 
 ## 10. Testing
 
@@ -433,3 +470,69 @@ logged and reproducible). The UI holds no project state of its own.
 `docs/COMMANDS.md` is generated from the registry of the built host
 (`maxdaw help --markdown --text`, wrapped by `scripts/gen-docs.ps1`); the e2e test
 "docs/COMMANDS.md is up to date" fails when it is stale.
+
+## 11. Comments
+
+Comments are how the human and agents tell each other what to do *at an exact place*:
+"fill mais agressivo" on the drum track in bars 5-6, "voicing embolado" on two notes of a
+clip, "too much reverb" on a plugin parameter. They live in `Project::comments` and are
+saved in `project.json`. Workflow and examples: `docs/COLLABORATION.md`.
+
+**Anchor** (`CommentAnchor`, every part optional): `track` (a track id or `master`),
+`clip`, `slot` (instrument or effect) with an optional `param`, a time `start`/`end`
+(beats; `start` alone is a point) and `pitchLow`/`pitchHigh`. Nothing = the whole
+project. With a `clip`, `start`/`end` are *clip-relative*, so the comment moves with
+the clip; the clip's (or slot's) current track is authoritative and `track` is kept in
+sync. Commands always take and show positions in project terms: beats (`start`/`end`),
+`bars: "5-6"` (start of bar 5 to the end of bar 6), `bar: 5` or `at: "5.3"` (bar 5, beat
+3; `"5.2.50"` = beat 2.5), all 1-based along the time-signature map
+(`core/model/Comments.h`); with a `clip` they must lie inside it (`E_INVALID` otherwise,
+checked only when a position is set or the comment moves onto or off a clip, never on a
+text/assignee/tag edit). Outputs give `beats` and a human `label`
+("Bateria (t3) · bars 5-6"; a whole bar is "bar 6", a point always has its beat: "bar 6.1").
+
+**Semantics.**
+
+* Anchor ids must exist when a comment is added or re-anchored. A target deleted later
+  leaves the comment *orphaned*: computed, flagged `"orphaned": true`, never deleted, and
+  it keeps its last label. Undoing the deletion un-orphans it.
+* Anchors follow edits: `clip.set` (start, track) moves clip comments; `clip.split` moves
+  the comments that start at or after the cut to the right part, rebased (a range that
+  starts before the cut stays left); `clip.duplicate` does not copy comments.
+* **Not undo steps.** A comment-only change creates no undo step and does not clear
+  redo. Undo/redo restore everything else and keep the *current* comments, except that
+  anchor moves made by the undone edit (a split, a clip moved to another track) are
+  moved back (`Session::Step::anchors`); a comment re-placed since on the clip the edit
+  moved it to goes back to the original clip at the same project time. Comment changes
+  mark the project dirty and are broadcast with `ChangeSet::comments` (and no audible
+  change).
+* Inside a batch a comment command joins the transaction: an atomic batch that fails
+  takes the comment change back too.
+* Every change is signed with the caller (`CommandContext::caller()`: the GUI is the
+  human, an RPC connection is whoever its `auth` named) and published to
+  `Session::commentFeed()`, a revision counter plus a bounded event log that
+  `comment.wait` long-polls on an RPC thread. It wakes only for changes made by someone
+  else (a caller under a shared default name, `cli`/`mcp`, is woken for all changes and
+  told so in a `hint`), returns promptly, and is released by `CommentFeed::shutdown()`
+  when the host quits.
+
+**Commands** (`core/commands/CommentCommands.cpp`; the text param is `message`, since
+`text` is a reserved CLI flag):
+
+| Command | Params | Result |
+|---|---|---|
+| `comment.add` | `message`, anchor (`track clip slot param start end bars bar at pitchLow pitchHigh`), `assignee` (default: the other party), `tags`, `author`/`authorKind` overrides | `{id, label, assignee, beats?}` |
+| `comment.list` | `status` (open\|done\|wontdo\|all), `assignee`, `track`, `clip`, time (`start/end`, `bars`, `bar`, `at`), `tag`, `author`, `orphaned`, `limit` | `{comments: [{id, where, beats, track, clip, slot, assignee, status, author, authorKind, text, replies, tags, orphaned}], more?}` |
+| `comment.get` | `id`, `context` (default true) | the comment + `beats`, `orphaned`, `context` {tempo, key, window, track (instrument, fx), slot (+ params when the engine runs), midi [{clip, at, notes (notation), indices, held [{index, note, start, length, velocity}] = notes still sounding from before the window}], audio, markers} |
+| `comment.reply` | `id`, `message` | `{id, replies}` |
+| `comment.resolve` | `id`, `resolution` (required), `status` done\|wontdo | `{id, status}`; `E_STATE` when not open |
+| `comment.reopen` | `id`, `message?` | the old resolution becomes a reply |
+| `comment.set` | `id`, `message`, `assignee`, `tags`, anchor fields, `clear` [range pitch clip slot param track] | `{id, changed, label}` |
+| `comment.remove` | `id` | `{removed}` |
+| `comment.wait` (Worker) | `since?`, `assignee?`, `timeoutSec` (60, max 600) | no `since`: `{cursor, changes: [], open: [rows]}`; else `{cursor, changes: [{id, action, by, byKind, text? (reply / resolution / reopen note)}], comments: [rows], timedOut?, shutdown?, reset?}`; `hint` under a shared default name |
+
+`project.overview` lists open comments as `! n12 bars 5-6 → agent: fill mais agressivo
+(human:Felipe, 1 reply)` under their track (project-wide and master ones under the
+header, orphaned ones at the end) after a `comments: 3 open (2 for agent, 1 for human)`
+line; `clip.get`/`clip.show` add the open comments at a time inside the clip;
+`project.info` counts them.

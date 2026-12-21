@@ -2,6 +2,7 @@
 
 #include "ui/Theme.h"
 #include "ui/arrange/FxChainPanel.h"
+#include "ui/comments/CommentModel.h"
 #include "ui/util/UiText.h"
 
 namespace maxdaw::ui {
@@ -145,13 +146,27 @@ void MixerStrip::refresh() {
   }
 
   std::vector<StripRows::Row> fxRows;
+  const auto slotRow = [&](const PluginSlot& slot, const juce::String& text) {
+    const auto comments = openCommentsOnSlot(project, slot.id);
+    return StripRows::Row{text, slot.bypass, false, static_cast<int>(comments.size()), badgeColour(comments)};
+  };
   if (!isMaster()) {
     if (const Track* t = track(); t != nullptr && t->instrument)
-      fxRows.push_back({juce::String::fromUTF8("\xe2\x99\xaa ") + slotDisplayName(*t->instrument), t->instrument->bypass, false});
+      fxRows.push_back(slotRow(*t->instrument, juce::String::fromUTF8("\xe2\x99\xaa ") + slotDisplayName(*t->instrument)));
   }
-  for (const auto& slot : *chain) fxRows.push_back({slotDisplayName(slot), slot.bypass, false});
+  for (const auto& slot : *chain) fxRows.push_back(slotRow(slot, slotDisplayName(slot)));
   fxRows.push_back({"+ FX", true, true});
   fx_.setRows(std::move(fxRows));
+
+  std::vector<const Comment*> comments;
+  if (isMaster()) {
+    for (const auto& comment : project.comments)
+      if (comment.isOpen() && placeOf(project, comment).master) comments.push_back(&comment);
+  } else {
+    comments = openCommentsOnTrack(project, id_);
+  }
+  commentCount_ = static_cast<int>(comments.size());
+  commentColour_ = badgeColour(comments);
 
   if (!fader_.isMouseButtonDown()) fader_.setValue(dbToFader(volumeDb), juce::dontSendNotification);
   volumeText_.setText(formatDb(volumeDb), juce::dontSendNotification);
@@ -166,7 +181,16 @@ void MixerStrip::paint(juce::Graphics& g) {
   g.fillRect(nameBar);
   g.setColour(colour_.getPerceivedBrightness() > 0.55f ? juce::Colour(0xff14161a) : juce::Colours::white);
   g.setFont(theme::font(11.5f, true));
-  g.drawText(name_, nameBar.reduced(4, 0), juce::Justification::centred, true);
+  auto nameArea = nameBar.reduced(4, 0);
+  if (commentCount_ > 0) {
+    const int width = commentCount_ > 1 ? 26 : 18;
+    const auto badge = nameArea.removeFromRight(width).toFloat().withSizeKeepingCentre(static_cast<float>(width), 13.0f);
+    g.setColour(juce::Colour(0xff1b1d21).withAlpha(0.6f));
+    g.fillRoundedRectangle(badge.expanded(1.0f), 7.5f);
+    paintCommentBadge(g, badge, commentCount_, commentColour_);
+    g.setColour(colour_.getPerceivedBrightness() > 0.55f ? juce::Colour(0xff14161a) : juce::Colours::white);
+  }
+  g.drawText(name_, nameArea, juce::Justification::centred, true);
   g.setColour(theme::background);
   g.fillRect(getWidth() - 1, 0, 1, getHeight());
 }
@@ -250,6 +274,17 @@ void MixerStrip::fxRowClicked(int index, const juce::MouseEvent& e) {
   juce::Component::SafePointer<StripRows> target(&fx_);
   juce::PopupMenu menu;
   menu.addItem("Open editor", [s, slotId] { actions::openEditor(*s, slotId); });
+  CommentDraft draft;
+  draft.anchor.track = owner;
+  draft.anchor.slot = slotId;
+  menu.addItem(isInstrument ? "Comment on this instrument..." : "Comment on this effect...",
+               [s, draft] { actions::newComment(*s, draft); });
+  if (const auto open = openCommentsOnSlot(project, slotId); !open.empty()) {
+    juce::PopupMenu list;
+    actions::addCommentItems(shell_, list, open, &fx_);
+    menu.addSubMenu("Open comments (" + juce::String(static_cast<int>(open.size())) + ")", list);
+  }
+  menu.addSeparator();
   if (isInstrument) {
     menu.addItem("Choose instrument...", [s, owner, target] {
       if (target != nullptr) actions::showInstrumentMenu(*s, owner, target.getComponent());

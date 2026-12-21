@@ -2,6 +2,7 @@
 
 #include "ui/Theme.h"
 #include "ui/arrange/FxChainPanel.h"
+#include "ui/comments/CommentModel.h"
 #include "ui/util/UiText.h"
 
 namespace maxdaw::ui {
@@ -111,6 +112,25 @@ void TrackHeader::refresh() {
   if (!pan_.isMouseButtonDown()) pan_.setValue(t->pan, juce::dontSendNotification);
   volumeText_.setText(formatDb(t->volumeDb), juce::dontSendNotification);
   pan_.setTooltip("Pan: " + formatPan(t->pan));
+
+  const auto onTrack = openCommentsOnTrack(project, trackId_);
+  const auto onInstrument = t->instrument ? openCommentsOnSlot(project, t->instrument->id) : std::vector<const Comment*>{};
+  std::vector<const Comment*> onFx;
+  for (const auto& slot : t->fx)
+    for (const Comment* comment : openCommentsOnSlot(project, slot.id)) onFx.push_back(comment);
+  const auto badge = [](const std::vector<const Comment*>& comments) {
+    return Badge{static_cast<int>(comments.size()), badgeColour(comments)};
+  };
+  const bool hadTrackBadge = trackBadge_.count > 0;
+  trackBadge_ = badge(onTrack);
+  instrumentBadge_ = badge(onInstrument);
+  fxBadge_ = badge(onFx);
+  instrument_.setTooltip(instrumentBadge_.count > 0 ? "Instrument: click to open its editor\n" +
+                                                          juce::String(instrumentBadge_.count) + " open comment(s) about it"
+                                                    : juce::String("Instrument: click to open its editor"));
+  fx_.setTooltip(fxBadge_.count > 0 ? "FX chain\n" + juce::String(fxBadge_.count) + " open comment(s) about its effects"
+                                    : juce::String("FX chain"));
+  if (hadTrackBadge != (trackBadge_.count > 0)) resized();
   repaint();
 }
 
@@ -148,6 +168,11 @@ void TrackHeader::resized() {
     chip->setBounds(top.removeFromRight(22).reduced(0, 1));
     top.removeFromRight(3);
   }
+  trackBadgeArea_ = {};
+  if (trackBadge_.count > 0) {
+    trackBadgeArea_ = top.removeFromRight(trackBadge_.count > 9 ? 36 : 30).withSizeKeepingCentre(trackBadge_.count > 9 ? 34 : 28, 15);
+    top.removeFromRight(3);
+  }
   name_.setBounds(top);
 
   const bool showSecond = rows >= 2;
@@ -178,8 +203,67 @@ void TrackHeader::resized() {
   }
 }
 
+void TrackHeader::paintOverChildren(juce::Graphics& g) {
+  if (trackBadge_.count > 0 && !trackBadgeArea_.isEmpty())
+    paintCommentBadge(g, trackBadgeArea_.toFloat(), trackBadge_.count, trackBadge_.colour);
+  // Slot badges sit on the top-right corner of their buttons.
+  const auto corner = [&](const juce::Component& button, const Badge& badge) {
+    if (badge.count == 0 || !button.isVisible()) return;
+    const auto bounds = button.getBounds().toFloat();
+    const float width = badge.count > 1 ? 22.0f : 15.0f;
+    paintCommentBadge(g, juce::Rectangle<float>(bounds.getRight() - width + 3.0f, bounds.getY() - 4.0f, width, 12.0f), badge.count,
+                      badge.colour);
+  };
+  corner(instrument_, instrumentBadge_);
+  corner(fx_, fxBadge_);
+}
+
+void TrackHeader::showTrackComments() {
+  juce::PopupMenu menu;
+  menu.addSectionHeader("Open comments on this track");
+  actions::addCommentItems(shell_, menu, openCommentsOnTrack(shell_.project(), trackId_), this);
+  menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this));
+}
+
+void TrackHeader::addCommentItems(juce::PopupMenu& menu) {
+  Shell* s = &shell_;
+  const Track* t = track();
+  if (t == nullptr) return;
+  CommentDraft onTrack;
+  onTrack.anchor.track = trackId_;
+  menu.addItem("Comment on track...", [s, onTrack] { actions::newComment(*s, onTrack); });
+  if (t->instrument) {
+    CommentDraft onInstrument;
+    onInstrument.anchor.track = trackId_;
+    onInstrument.anchor.slot = t->instrument->id;
+    menu.addItem("Comment on instrument (" + slotDisplayName(*t->instrument) + ")...",
+                 [s, onInstrument] { actions::newComment(*s, onInstrument); });
+  }
+  if (!t->fx.empty()) {
+    juce::PopupMenu effects;
+    for (const auto& slot : t->fx) {
+      CommentDraft onEffect;
+      onEffect.anchor.track = trackId_;
+      onEffect.anchor.slot = slot.id;
+      effects.addItem(slotDisplayName(slot), [s, onEffect] { actions::newComment(*s, onEffect); });
+    }
+    menu.addSubMenu("Comment on effect", effects);
+  }
+  const auto open = openCommentsOnTrack(shell_.project(), trackId_);
+  if (!open.empty()) {
+    juce::PopupMenu list;
+    actions::addCommentItems(shell_, list, open, this);
+    menu.addSubMenu("Open comments (" + juce::String(static_cast<int>(open.size())) + ")", list);
+  }
+}
+
 void TrackHeader::mouseDown(const juce::MouseEvent& e) {
   dragging_ = false;
+  if (!trackBadgeArea_.isEmpty() && e.eventComponent == this && trackBadgeArea_.contains(e.getPosition())) {
+    shell_.state.selectTrack(trackId_);
+    showTrackComments();
+    return;
+  }
   if (e.mods.isCommandDown())
     shell_.state.toggleTrack(trackId_);
   else if (!shell_.state.isTrackSelected(trackId_) || !e.mods.isPopupMenu())
@@ -218,6 +302,8 @@ void TrackHeader::showContextMenu() {
   menu.addItem("FX chain...", [self, s, id] {
     if (self != nullptr) FxChainPanel::show(*s, id, &self->fx_);
   });
+  menu.addSeparator();
+  addCommentItems(menu);
   menu.addSeparator();
   menu.addItem("Duplicate track", [s, id] { s->runner.run("track.duplicate", json{{"id", id}}); });
   menu.addItem("Remove track", [s, id] { s->runner.run("track.remove", json{{"id", id}}); });

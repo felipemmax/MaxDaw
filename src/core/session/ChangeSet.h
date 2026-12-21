@@ -22,14 +22,23 @@ struct ChangeSet {
   // (plugin, bypass, state, preset) changed. A pure reorder inside one FX chain is
   // `structure` only. Always comes with `structure`.
   std::vector<std::string> slots;
+  // Project::comments changed (added, edited, replied, resolved, removed, or an
+  // anchor/label that followed an edit). Comments never affect the sound.
+  bool comments = false;
 
   // True when only loop/markers changed: nothing audible needs recompiling.
   bool transportOnly() const {
     return transport && !reset && !structure && !tempo && !settings && tracks.empty() && clips.empty() && slots.empty();
   }
+  // True when something other than the transport (loop, markers) and the comments
+  // changed, i.e. when a playback graph may need recompiling. Engine listeners use
+  // this rather than `!transportOnly()`, which is also true for a comments-only change.
+  bool audible() const {
+    return reset || structure || tempo || settings || !tracks.empty() || !clips.empty() || !slots.empty();
+  }
   bool empty() const {
     return !reset && !structure && !tempo && !settings && !transport && tracks.empty() && clips.empty() &&
-           slots.empty();
+           slots.empty() && !comments;
   }
 };
 

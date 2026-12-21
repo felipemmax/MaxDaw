@@ -4,6 +4,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
@@ -11,6 +12,8 @@
 #include "ui/StatusBar.h"
 #include "ui/arrange/ArrangeView.h"
 #include "ui/arrange/ClipActions.h"
+#include "ui/comments/CommentModel.h"
+#include "ui/comments/CommentPopover.h"
 #include "ui/dialogs/ToolWindow.h"
 #include "ui/transport/TransportBar.h"
 #include "ui/util/LookAndFeel.h"
@@ -39,9 +42,19 @@ class MainComponent final : public juce::Component,
   std::function<void()> onTitleChanged;
 
   // For ui.screenshot: the component that shows `target` ("window", "arrange",
-  // "mixer", "pianoroll"), switching the lower pane to it when needed. `clipId`
-  // (pianoroll only) opens that clip first. nullptr when the target cannot be shown.
+  // "mixer", "pianoroll", "comments", "dialog"), switching the lower pane to it when
+  // needed. `clipId` (pianoroll only) opens that clip first. "dialog" is the most
+  // recently opened dialog window's content. nullptr when the target cannot be shown.
   juce::Component* screenshotTarget(const std::string& target, const std::string& clipId);
+
+  // For ui.showComment: reveals the comment (cursor, scroll, selection) and opens its
+  // thread unless `openThread` is false. False when there is no such comment.
+  bool showComment(const std::string& commentId, bool openThread);
+  // For ui.timeSelection: the highlighted range "Add comment on selection" uses.
+  void setTimeSelection(double start, double end, std::vector<std::string> tracks);
+  void clearTimeSelection();
+  // Opens the New comment dialog for the current selection (Ctrl+Alt+M).
+  void composeComment();
 
   void paint(juce::Graphics&) override;
   void resized() override;
@@ -63,7 +76,15 @@ class MainComponent final : public juce::Component,
   void lowerPaneChanged() override;
 
   void announceAgentChange(const ChangeSet& changes);
+  void announceCommentActivity(const Project& before);
   bool focusIsInPianoRoll() const;
+
+  // Comments: the New comment dialog, and a thread in a call-out box.
+  void openCommentDialog(const CommentDraft& draft);
+  void openCommentPopover(const std::string& commentId, juce::Component* target, juce::Rectangle<int> area);
+  void closeCommentPopover();
+  void askUserName();
+  void applyCallerName();
 
   // File menu. Each one that would drop unsaved changes asks first.
   void confirmDiscard(const juce::String& action, std::function<void()> proceed);
@@ -103,6 +124,12 @@ class MainComponent final : public juce::Component,
   int lowerHeight_ = 340;
   bool userSizedLower_ = false;
   std::map<juce::String, std::unique_ptr<ToolWindow>> tools_;
+  juce::String lastTool_;  // key of the most recently opened dialog
+  // The open comment thread, if any. Owned here (not by JUCE's modal manager) so it
+  // never outlives the shell it reads from.
+  std::unique_ptr<CommentPopover> popoverContent_;
+  std::unique_ptr<juce::CallOutBox> popoverBox_;
+  int popoverGeneration_ = 0;
   std::unique_ptr<juce::FileChooser> chooser_;
   std::size_t lastUndoDepth_ = 0;
 };

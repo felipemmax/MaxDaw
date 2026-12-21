@@ -25,10 +25,19 @@ inline const juce::Colour mute{0xff5b8def};
 inline const juce::Colour meterLow{0xff46a758};
 inline const juce::Colour meterMid{0xffe9b949};
 inline const juce::Colour meterHigh{0xffe5484d};
+// Comments: an open request for the agent, an open one for the human, one for either,
+// and a resolved one (done / won't do).
+inline const juce::Colour commentAgent{0xfff29a38};
+inline const juce::Colour commentHuman{0xffa98bf5};
+inline const juce::Colour commentAny{0xff4fbfae};
+inline const juce::Colour commentDone{0xff7d838c};
+// The arrange view's time selection (a range of beats, optionally on some tracks).
+inline const juce::Colour timeSelection{0xffc8dcf2};
 
 inline constexpr int trackHeaderWidth = 260;
 inline constexpr int trackHeight = 72;
 inline constexpr int rulerHeight = 28;
+inline constexpr int commentStripHeight = 16;  // project-level comments, under the arrange ruler
 inline constexpr int transportHeight = 44;
 inline constexpr int pianoKeyWidth = 64;
 

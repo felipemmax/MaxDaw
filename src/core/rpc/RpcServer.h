@@ -46,7 +46,20 @@ class RpcServer {
 // else is handed to `dispatch`, which must run the job on the session's thread and
 // return when it is done. A null `dispatch` runs everything inline (single-threaded
 // tests). "batch" is an ordinary registry command, so it needs no special casing.
+//
+// Each call runs on a copy of `context` whose caller is the identity the connection
+// sent with "auth": {"token", "client": {"name": "claude-code", "kind": "agent"}}.
+// A client that sends none is {agent, "agent"}. `context`'s own caller (the GUI's
+// human) is never used for RPC calls.
 RpcServer::Handler makeCommandHandler(const CommandRegistry& registry, CommandContext& context,
                                       Session::MainThreadDispatcher dispatch);
+
+// The identity the client of the connection served by the calling thread sent with
+// "auth"; {agent, "agent"} when it sent none or the thread serves no connection.
+CallerInfo currentRpcCaller();
+
+// Reads {"name", "kind"} as sent with "auth" (invalid or missing parts fall back to
+// the defaults; names are trimmed and cut to 64 bytes).
+CallerInfo callerFromJson(const json& client);
 
 }  // namespace maxdaw

@@ -17,6 +17,11 @@ struct HostOptions {
   bool gui = false;            // when starting: show the window
   std::string projectDir;      // when starting: open this project
   int startTimeoutMs = 30000;  // how long to wait for a started host to come up
+  // Who we are to the host (sent with "auth"): comments and undo steps are
+  // attributed to this name. Empty = not given explicitly (--author / MAXDAW_AUTHOR);
+  // each front-end then picks its own default ("cli", or the MCP client's name).
+  std::string clientName;
+  std::string clientKind = "agent";  // "agent" | "human" (--as / MAXDAW_AUTHOR_KIND)
 };
 
 // The host this instance's discovery file describes, if its process is alive. The

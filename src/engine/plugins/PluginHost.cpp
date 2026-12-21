@@ -311,7 +311,22 @@ std::unique_ptr<juce::AudioProcessor> instantiatePlugin(juce::AudioPluginFormatM
   return adapter;
 }
 
+void PluginHost::flush(Instance& instance) {
+  auto* plugin = dynamic_cast<juce::AudioPluginInstance*>(instance.inner);
+  if (plugin == nullptr || plugin->getPluginDescription().pluginFormatName != "VST3") return;
+  juce::AudioBuffer<float> empty(std::max({2, plugin->getTotalNumInputChannels(), plugin->getTotalNumOutputChannels()}), 0);
+  juce::MidiBuffer midi;
+  // The graph holds the same lock while it runs the plugin (PluginInstances.h).
+  const juce::ScopedLock lock(instance.processor->getCallbackLock());
+  plugin->processBlock(empty, midi);  // does nothing unless the plugin is prepared
+}
+
+void PluginHost::flushParameters(std::string_view slotId) const {
+  if (Instance* instance = find(slotId); instance != nullptr && instance->inner != nullptr) flush(*instance);
+}
+
 std::vector<std::uint8_t> PluginHost::readState(Instance& instance) {
+  flush(instance);
   juce::MemoryBlock block;
   instance.inner->getStateInformation(block);
   const auto* data = static_cast<const std::uint8_t*>(block.getData());

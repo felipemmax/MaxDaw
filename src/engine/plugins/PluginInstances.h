@@ -19,6 +19,10 @@
 //   graph/render   decides sample rate, block size and realtime/offline mode, and is
 //                  the ONLY caller of prepareToPlay / releaseResources /
 //                  setNonRealtime / processBlock / reset on the processors.
+//                  One exception: before reading a VST3 plugin's state (and after
+//                  plugin.setParam / plugin.setProgram) the plugin module makes a
+//                  0-sample processBlock call, the VST3 parameter flush, holding the
+//                  processor's callback lock like every other caller does.
 //
 // Threading: every method is message-thread only. The returned processors are then
 // used by whichever thread is currently processing (audio callback or render

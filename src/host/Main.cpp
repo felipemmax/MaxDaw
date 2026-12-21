@@ -93,12 +93,15 @@ class HostApplication final : public juce::JUCEApplication {
 
   void shutdown() override {
     // Order matters: release RPC threads waiting for the message thread, then join
-    // them, and only then tear down what their handlers use.
+    // them, and only then tear down what their handlers use. comment.wait long-polls
+    // on RPC threads: wake those too, or joining them would wait out their timeout.
+    if (session_) session_->commentFeed().shutdown();
     dispatcher_.shutdown();
     if (server_) server_->stop();
     if (ownsInstanceFile_) removeInstanceFile(options_.instance, instancesDirectory());
     window_.reset();
     server_.reset();
+    windowContext_.reset();
     context_.reset();
     registry_.reset();
     engine_.reset();
@@ -134,6 +137,11 @@ class HostApplication final : public juce::JUCEApplication {
     engine_->registerCommands(*registry_);
     registerHostCommands();
     context_ = std::make_unique<CommandContext>(*session_, *registry_, engine_.get());
+    // The window's own context: its caller is the human at the keyboard (the window
+    // replaces the name with the one set in Options > Your name). RPC calls copy
+    // context_ instead, so the two never share a caller.
+    windowContext_ = std::make_unique<CommandContext>(*session_, *registry_, engine_.get());
+    windowContext_->setCaller(CallerInfo{"human", "human"});
     registerWindowCommands();
 
     if (!options_.projectDir.empty()) session_->load(files::fromUtf8(options_.projectDir));
@@ -162,7 +170,7 @@ class HostApplication final : public juce::JUCEApplication {
   // not this.
   // ---------------------------------------------------------------------------
   UiContext uiContext() {
-    UiContext ui{*session_, *registry_, *context_, *engine_, [this] { windowCloseRequested(); }};
+    UiContext ui{*session_, *registry_, *windowContext_, *engine_, [this] { windowCloseRequested(); }};
     ui.remoteCommandRunning = [this] { return remoteDepth_ > 0; };
     ui.closeEndsHost = !options_.headless;
     return ui;
@@ -308,6 +316,7 @@ class HostApplication final : public juce::JUCEApplication {
   std::unique_ptr<Engine> engine_;
   std::unique_ptr<CommandRegistry> registry_;
   std::unique_ptr<CommandContext> context_;
+  std::unique_ptr<CommandContext> windowContext_;  // message thread only
   std::unique_ptr<RpcServer> server_;
   std::unique_ptr<juce::DocumentWindow> window_;
   std::chrono::steady_clock::time_point startedAt_ = std::chrono::steady_clock::now();

@@ -141,6 +141,32 @@ Marker& Project::requireMarker(std::string_view id) {
   return const_cast<Marker&>(std::as_const(*this).requireMarker(id));
 }
 
+const Comment* Project::findComment(std::string_view id) const {
+  for (const auto& comment : comments)
+    if (comment.id == id) return &comment;
+  return nullptr;
+}
+
+Comment* Project::findComment(std::string_view id) {
+  return const_cast<Comment*>(std::as_const(*this).findComment(id));
+}
+
+const Comment& Project::requireComment(std::string_view id) const {
+  if (const Comment* comment = findComment(id)) return *comment;
+  throwNotFound("comment", id, commentIds(), "comment.list --status all");
+}
+
+Comment& Project::requireComment(std::string_view id) {
+  return const_cast<Comment&>(std::as_const(*this).requireComment(id));
+}
+
+std::vector<std::string> Project::commentIds() const {
+  std::vector<std::string> ids;
+  ids.reserve(comments.size());
+  for (const auto& comment : comments) ids.push_back(comment.id);
+  return ids;
+}
+
 std::vector<std::string> Project::trackIds() const {
   std::vector<std::string> ids;
   ids.reserve(tracks.size());

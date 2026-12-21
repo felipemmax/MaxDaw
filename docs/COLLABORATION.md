@@ -1,0 +1,219 @@
+# Working together: comments between the human and agents
+
+MaxDaw is built for a human and one or more AI agents making music in the same project.
+The human listens and decides; agents write, arrange and mix through commands. A
+**comment** is how either side says what should happen *at an exact place*:
+
+* "fill mais agressivo" on the drum track, bars 5-6
+* "voicing embolado aqui" on the C4-E4 notes of one clip at bar 12, beat 1
+* "too much reverb" on the `Mix` parameter of an effect
+* "Piano ou Rhodes?" asked by an agent on the keys track before it picks a sound
+
+Each comment has an **anchor** (where), an **assignee** (who should act: `agent`,
+`human` or `any`), a **status** (`open`, `done`, `wontdo`), an author, tags and a
+thread of replies. Comments are saved with the project, are *not* part of undo, and
+follow the music they point at: a comment on a clip moves with the clip, a split clip
+takes its comments along, and a comment whose track or clip was deleted is kept and
+flagged `orphaned` instead of vanishing.
+
+The reference for the data model and every command is `docs/ARCHITECTURE.md`, section 11
+("Comments"), and `docs/COMMANDS.md`.
+
+## The human, in the window
+
+* Set your name once: **Options > Your name**. Agents see it on every comment and reply.
+* Select what you mean (a time range, a clip or a track) and press **Ctrl+Alt+M**, or
+  right-click: *Add comment on selection*, *Add comment on this track at ...*, *Comment on
+  clip...*, *Comment on track / instrument / effect...*, *Add project comment ...*. Write
+  the request in a sentence or two and save (Ctrl+Enter). **For:** says who should act:
+  *Agent* (preselected), *Human* (a note or question for a person) or *Anyone*.
+* The window does not anchor comments to notes yet (the piano roll has no comment
+  action). For a note range, comment on the clip and the bars and name the notes in the
+  text, or ask the agent to narrow it: `comment.set --id n7 --pitchLow 60 --pitchHigh 64`
+  (agents can anchor to notes with `pitchLow`/`pitchHigh` directly).
+* The **Comments panel** lists the open requests; *Go there* jumps to the spot. Replies,
+  *Assign to*, *Reopen* and *Resolve* are in each comment's popover and context menu.
+* When an agent resolves a request it says in one sentence what it changed; listen, and
+  reopen with a reply if it is not right yet.
+
+Tips for requests agents act on well: say *what* and *how much* ("mais agressivo:
+semicolcheias nos tons, prato no 7.1"), anchor as narrowly as you can (the clip and the
+bars, a note range for a voicing, the plugin parameter for a sound), one request per
+comment.
+
+## The agent's queue, step by step
+
+Every caller has an identity. The CLI sends `--author <name>` (or `MAXDAW_AUTHOR`,
+default `cli`) and `--as agent|human` (or `MAXDAW_AUTHOR_KIND`, default `agent`); the MCP
+server sends the MCP client's name (e.g. `claude-code`) unless `MAXDAW_AUTHOR` is set.
+Your comments and replies, your resolutions and your undo steps (`project.history` →
+`by`) carry that name, and `comment.wait` does not wake you for your own changes.
+
+**Give every agent a name of its own** (`MAXDAW_AUTHOR=bass-agent`, ...). Two callers
+that both kept the default `cli` (two agents, or an agent and a human typing in a
+terminal) cannot be told apart: under a default name (`cli`, or `mcp` for a client
+without a name) `comment.wait` wakes you for *every* change, yours included (`by` says
+whose it is), and its result carries a `hint` saying so.
+
+### 1. Read what is asked of you
+
+```
+maxdaw project.overview --text
+```
+
+The overview has a `comments:` line and one `!` line per open comment where it applies:
+
+```
+"Canção" | 120 bpm | 4/4 | 48000 Hz | length 24 beats = 6 bars = 12 s | modified
+comments: 2 open (1 for agent, 1 for human)
+  ! n9 project → human: Piano ou Rhodes? (agent:claude-code, #question)
+t1 "Bateria" [p2 builtin:drums] vol 0 pan 0 -> master
+  ! n7 bars 5-6 → agent: fill mais agressivo (human:Felipe, 1 reply)
+  c3 midi "Groove" @0 len 16 (bars 1-4) 16 notes pitch 36..36
+  c4 midi "Fill" @16 len 8 (bars 5-6) 16 notes pitch 38..38
+```
+
+The queue itself, sorted by position:
+
+```
+maxdaw comment.list --assignee agent
+```
+
+```json
+{"comments":[{"assignee":"agent","author":"Felipe","authorKind":"human","beats":[16.0,24.0],"id":"n7",
+  "replies":1,"status":"open","text":"fill mais agressivo","track":"t1","where":"Bateria (t1) · bars 5-6"}]}
+```
+
+In `where` (and in the overview), `bar 6` is all of bar 6 and `bar 6.1` a point on its
+first beat; `bars 5.3-7.1` is a range that does not start or end on a bar line.
+
+### 2. Get the comment and the music at that spot
+
+```
+maxdaw comment.get --id n7
+```
+
+Besides the text and the whole thread you get `context`: tempo and time signature, the
+track with its instrument and effects, markers, and for each MIDI clip in the anchored
+stretch the notes that start there, in notation, with the clip id, the clip beat where
+the window starts (`at`) and the clip's note `indices`. Notes that started earlier and
+are still sounding in the window (a held chord, a pad, a tie over the bar line) are
+listed apart in `held` (`{index, note, start, length, velocity}`, clip beats), so a
+comment on the second bar of a two-bar chord shows the chord. A point comment's window
+is its bar; a pitch range limits the notes shown. With the engine running, a comment on
+a plugin slot also shows its parameters. For the comment above:
+
+```json
+"context": {"tempo": {"bpm": 120.0, "timeSig": "4/4"}, "window": [16.0, 24.0],
+  "track": {"id": "t1", "name": "Bateria", "instrument": {"slot": "p2", "plugin": "builtin:drums", "...": "..."}},
+  "midi": [{"clip": "c4", "name": "Fill", "start": 16.0, "at": 0.0, "to": 8.0, "noteCount": 16,
+            "notes": "snare:e*8 | snare*8", "indices": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]}]}
+```
+
+### 3. Do the work
+
+Rewrite the passage in place: remove the notes listed in `indices`, then merge new
+notation at `at`:
+
+```
+maxdaw note.remove --clip c4 --indices "[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]"
+maxdaw clip.write --clip c4 --mode merge --at 0 --notes "snare:e*4 tomh:s*4 tomm*4 | toml:s*8 snare*4 crash:q"
+```
+
+Or use any other command (`note.*`, `clip.*`, `plugin.setParam`, `track.set`, ...). Edits
+are undoable as usual; the human can undo your change with Ctrl+Z without touching the
+comment.
+
+### 4. Resolve with one sentence
+
+```
+maxdaw comment.resolve --id n7 --resolution "Fill nos compassos 5-6 reescrito com tons em semicolcheias e prato no 6.4"
+```
+
+Say what you changed and where, in the human's language when the request was in it.
+If you decide not to do it, say why: `--status wontdo --resolution "..."`. Resolving an
+already closed comment fails with `E_STATE`; the human can reopen it (the old resolution
+stays in the thread as a reply).
+
+### 5. Ask instead of guessing
+
+For subjective decisions (which sound, how busy a part should be, which voicing) ask,
+anchored where it applies, and wait for the answer:
+
+```
+maxdaw comment.add --track t4 --assignee human --tags question --message "Piano ou Rhodes nesta parte?"
+```
+
+Use replies to discuss one request (`comment.reply --id n7 --message "Até o 7.1?"`).
+Tags are free lower-case words; the conventions are `question` (needs a human answer),
+`todo`, `idea`, and the area: `arrangement`, `sound`, `mix`, `timing`.
+
+### 6. Wait for the human
+
+`comment.wait` is a long poll: it returns as soon as someone *else* adds, replies to,
+resolves, reopens or removes a comment, or after `timeoutSec` (default 60, at most 600).
+It does not block the window.
+
+```
+maxdaw comment.wait                         # {"cursor":12,"changes":[],"open":[...your open comments...]}
+maxdaw comment.wait --since 12 --timeoutSec 300 --assignee agent
+```
+
+```json
+{"cursor":14,"changes":[{"id":"n9","action":"replied","by":"Felipe","byKind":"human","text":"Rhodes"}],
+ "comments":[{"id":"n9","where":"project","assignee":"human", "...": "..."}]}
+```
+
+A change that says something carries it in `text`: the reply, the resolution, or the
+note given when reopening (cut at 160 characters).
+
+A loop for an agent that works through the human's requests as they come:
+
+1. `comment.wait` (no cursor): remember `cursor`, work through `open`.
+2. For each open comment: `comment.get`, do the work, `comment.resolve`.
+3. `comment.wait --since <cursor> --timeoutSec 300`; on `changes`, read what was said
+   (`text`), `comment.get` the comments you will act on and go to 2; on `timedOut`, wait
+   again with the returned `cursor`.
+4. `shutdown: true` means the host is quitting; `reset: true` means the cursor came from
+   an earlier host run: start again at 1.
+
+## The same through MCP
+
+`maxdaw mcp` exposes one tool for all of this, `maxdaw_comments`, whose `action` selects
+`comment.<action>` (the other arguments are that command's params):
+
+```json
+{"name": "maxdaw_comments", "arguments": {}}
+{"name": "maxdaw_comments", "arguments": {"action": "get", "id": "n7"}}
+{"name": "maxdaw_comments", "arguments": {"action": "resolve", "id": "n7",
+  "resolution": "Fill nos compassos 5-6 reescrito com tons em semicolcheias"}}
+{"name": "maxdaw_comments", "arguments": {"action": "add", "track": "t4", "assignee": "human",
+  "tags": ["question"], "message": "Piano ou Rhodes nesta parte?"}}
+{"name": "maxdaw_comments", "arguments": {"action": "wait", "since": 12}}
+```
+
+`list` (the default) returns the open comments assigned to agents; pass `assignee: "any"`
+or `status: "all"` for more. `wait` defaults to 45 seconds so it stays under the client's
+tool-call timeout; call it again with the returned `cursor`. `set`, `reopen` and `remove`
+run through `maxdaw_run` (`{"command": "comment.reopen", "params": {...}}`). The server's
+`initialize` instructions tell the agent this workflow: read the open comments first,
+`get` before acting, resolve in one sentence, ask with a `question` comment instead of
+guessing.
+
+## Positions
+
+Every command takes positions in project terms, whatever the anchor:
+
+| Param | Meaning |
+|---|---|
+| `bars: "5-6"` | from the start of bar 5 to the end of bar 6 (`"5"` = all of bar 5) |
+| `bar: 5` | all of bar 5 |
+| `at: "5.3"` | bar 5, beat 3 (a point); `"5.2.50"` = halfway through beat 2 |
+| `start`, `end` | beats from the project start (`end` exclusive; `start` alone = a point) |
+
+Bars are numbered from 1 and follow the project's time signatures. They are *project*
+bars even with `clip`: a clip that starts at bar 5 is `--clip c3 --bars 5`, and a place
+outside the clip is refused (`E_INVALID`, the hint names the clip's bars). Comments on a
+clip are stored relative to the clip, so they move with it; outputs show `beats`
+(project) and a readable `label` such as `Bateria (t1) · clip Fill (c3) · bar 5.3 · notes
+C2-D2`.

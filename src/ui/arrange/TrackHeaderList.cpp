@@ -24,6 +24,11 @@ void TrackHeaderList::projectChanged(const ChangeSet& changes, const Project&) {
     rebuild();
     return;
   }
+  // Comment badges: a comment changed, or a clip that comments hang on was removed.
+  if (changes.comments || (!changes.clips.empty() && !shell_.project().comments.empty())) {
+    for (auto& header : headers_) header->refresh();
+    return;
+  }
   for (const auto& id : changes.tracks)
     for (auto& header : headers_)
       if (header->trackId() == id) header->refresh();

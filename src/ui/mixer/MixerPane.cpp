@@ -31,6 +31,12 @@ void MixerPane::projectChanged(const ChangeSet& changes, const Project&) {
     return;
   }
   if (changes.settings) master_.refresh();
+  // Comment marks: a comment changed, or a clip that comments hang on was removed.
+  if (changes.comments || (!changes.clips.empty() && !shell_.project().comments.empty())) {
+    for (auto& strip : strips_) strip->refresh();
+    master_.refresh();
+    return;
+  }
   if (changes.tracks.empty()) return;
   // A rename also changes the output menus and send labels of the other strips.
   for (auto& strip : strips_) strip->refresh();

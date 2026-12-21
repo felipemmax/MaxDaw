@@ -5,12 +5,14 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "core/model/Project.h"
 #include "core/session/ChangeSet.h"
+#include "core/session/CommentFeed.h"
 
 namespace maxdaw {
 
@@ -115,6 +117,41 @@ class Session {
   // The project being edited. Only valid inside transact (throws E_INTERNAL otherwise).
   Project& edit();
 
+  // Who is editing. CommandRegistry::run opens one per outermost command with the
+  // caller's name; the undo step it creates records it (project.history "by").
+  class ActorScope {
+   public:
+    ActorScope(Session& session, std::string name) : session_(session), previous_(std::move(session.actor_)) {
+      session_.actor_ = std::move(name);
+    }
+    ~ActorScope() { session_.actor_ = std::move(previous_); }
+    ActorScope(const ActorScope&) = delete;
+    ActorScope& operator=(const ActorScope&) = delete;
+
+   private:
+    Session& session_;
+    std::string previous_;
+  };
+  const std::string& actor() const { return actor_; }
+
+  // --- comments ----------------------------------------------------------------
+  // Project::comments are saved with the project and make it dirty, but they are NOT
+  // part of the undo history: comment edits create no undo step, and undo/redo keep
+  // the comments as they are now (only an anchor that the undone edit itself moved,
+  // e.g. by a clip.split, is moved back). Every transaction ends with
+  // comments::sync, so anchors follow clips to other tracks and labels stay current.
+  //
+  // editComments runs `fn`, which may change only Project::comments (and allocate
+  // ids), then notifies listeners with ChangeSet::comments. Inside a transaction (a
+  // batch) it joins it: an atomic batch that fails takes the comment change back too.
+  void editComments(const std::function<void(Project&)>& fn);
+  // Publishes to commentFeed() now, or when the enclosing transaction commits (it is
+  // dropped if that transaction rolls back).
+  void publishCommentEvent(CommentEvent event);
+  // Thread-safe; comment.wait blocks on it from RPC threads.
+  CommentFeed& commentFeed() { return commentFeed_; }
+  const CommentFeed& commentFeed() const { return commentFeed_; }
+
   // --- undo ------------------------------------------------------------------
   // Snapshot-based: one copy of the Project per step, oldest dropped past the limit.
   // undo/redo return false when there is nothing to do and throw E_STATE when
@@ -125,6 +162,12 @@ class Session {
   bool canRedo() const { return !redoStack_.empty(); }
   std::vector<std::string> undoLabels() const;  // most recent first
   std::vector<std::string> redoLabels() const;  // next to redo first
+  struct HistoryEntry {
+    std::string label;
+    std::string by;  // caller name that made the step; "" when unknown
+  };
+  std::vector<HistoryEntry> undoHistory() const;  // most recent first
+  std::vector<HistoryEntry> redoHistory() const;  // next to redo first
   std::size_t undoLimit() const { return undoLimit_; }
   void setUndoLimit(std::size_t limit);
 
@@ -149,7 +192,7 @@ class Session {
 
   // True when the project differs from what was last saved or loaded. Tied to the
   // history position, so undoing back to the saved state clears it.
-  bool isDirty() const { return revision_ != savedRevision_; }
+  bool isDirty() const { return revision_ != savedRevision_ || project_.comments != savedComments_; }
   bool hasDirectory() const { return !directory_.empty(); }
   const std::filesystem::path& directory() const { return directory_; }
   // Absolute path of a project-relative file ("audio/vox.wav"). Absolute input is
@@ -173,12 +216,22 @@ class Session {
   std::shared_ptr<const Project> snapshotOnMainThread() const;
 
  private:
+  // Applying a step moves a comment whose anchor is `from` to `to`: the anchor
+  // changes an edit made (clip.split moving a comment to the right part) are undone
+  // with it, while everything else about comments stays as it is now.
+  struct AnchorChange {
+    std::string id;
+    CommentAnchor from;
+    CommentAnchor to;
+  };
   // `state` is the project to return to, `revision` identifies that state.
   struct Step {
     std::string label;
     std::shared_ptr<const Project> state;
     std::uint64_t revision = 0;
     std::string mergeKey;
+    std::string by;
+    std::vector<AnchorChange> anchors;
   };
 
   void requireNoTransaction(const char* operation) const;
@@ -187,6 +240,10 @@ class Session {
   bool applyHistoryStep(std::vector<Step>& from, std::vector<Step>& to);
   void restore(const Project& state);
   void trimUndoStack();
+  void publishPending(std::vector<CommentEvent> events);
+  bool onlyCommentsDiffer(const Project& before);
+  static std::vector<AnchorChange> anchorChanges(const Project& before, const Project& after,
+                                                 const std::set<std::string>& skip);
 
   Project project_;
   int depth_ = 0;
@@ -204,6 +261,11 @@ class Session {
   std::vector<Listener*> listeners_;
   PluginStateStore* stateStore_ = nullptr;
   MainThreadDispatcher dispatcher_;
+  std::string actor_;                       // see ActorScope
+  std::vector<Comment> savedComments_;      // comments as last saved or loaded
+  std::vector<CommentEvent> pendingCommentEvents_;  // published when the transaction commits
+  std::set<std::string> explicitAnchorEdits_;       // comments whose anchor a comment command set in it
+  CommentFeed commentFeed_;
 };
 
 }  // namespace maxdaw

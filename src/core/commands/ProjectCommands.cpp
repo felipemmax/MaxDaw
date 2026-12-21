@@ -1,8 +1,10 @@
 #include <algorithm>
 #include <cmath>
+#include <map>
 
 #include "core/commands/CoreCommands.h"
 #include "core/commands/Schema.h"
+#include "core/model/Comments.h"
 #include "core/model/ProjectJson.h"
 #include "core/model/TempoMap.h"
 #include "core/model/Validation.h"
@@ -115,9 +117,54 @@ std::string buildOverview(const Session& session) {
     out += "\n";
   }
 
+  // Open comments: the work queue between the human and agents, where it applies.
+  const std::vector<const Comment*> sortedComments = comments::sorted(project);
+  std::vector<const Comment*> orphans;
+  if (!project.comments.empty()) {
+    std::map<std::string, int> openFor;
+    int open = 0;
+    for (const auto& comment : project.comments) {
+      if (!comment.isOpen()) continue;
+      ++open;
+      ++openFor[comment.assignee];
+    }
+    out += "comments: " + std::to_string(open) + " open";
+    if (open > 0) {
+      std::vector<std::string> parts;
+      for (const char* who : {comments::kAgent, comments::kHuman, comments::kAny})
+        if (openFor[who] > 0) parts.push_back(std::to_string(openFor[who]) + " for " + who);
+      out += " (" + text::join(parts, ", ") + ")";
+    }
+    const std::size_t closed = project.comments.size() - static_cast<std::size_t>(open);
+    if (closed > 0) out += ", " + std::to_string(closed) + " resolved";
+    out += "\n";
+    for (const Comment* comment : sortedComments) {
+      if (!comment->isOpen()) continue;
+      if (comments::isOrphaned(project, *comment)) {
+        orphans.push_back(comment);
+      } else if (comment->anchor.track.empty() || comment->anchor.track == kMasterId) {
+        out += "  " + comments::outlineLine(project, *comment, false) + "\n";
+      }
+    }
+  }
+  const auto trackComments = [&](const Track& track) {
+    std::string lines;
+    for (const Comment* comment : sortedComments)
+      if (comment->isOpen() && comment->anchor.track == track.id && !comments::isOrphaned(project, *comment))
+        lines += "  " + comments::outlineLine(project, *comment, true) + "\n";
+    return lines;
+  };
+  const auto orphanLines = [&] {
+    std::string lines;
+    if (orphans.empty()) return lines;
+    lines += "orphaned comments (their track, clip or plugin was deleted):\n";
+    for (const Comment* comment : orphans) lines += "  " + comments::outlineLine(project, *comment, false) + "\n";
+    return lines;
+  };
+
   if (project.tracks.empty()) {
     out += "(no tracks; add one with track.add)\n";
-    return out;
+    return out + orphanLines();
   }
 
   for (const auto& track : project.tracks) {
@@ -134,6 +181,7 @@ std::string buildOverview(const Session& session) {
     for (const auto& lane : track.automation)
       out += " | auto " + lane.id + " " + lane.target + " (" + std::to_string(lane.points.size()) + " pts)";
     out += "\n";
+    out += trackComments(track);
 
     std::vector<const Clip*> clips;
     for (const auto& clip : track.clips) clips.push_back(&clip);
@@ -158,7 +206,7 @@ std::string buildOverview(const Session& session) {
       out += "\n";
     }
   }
-  return out;
+  return out + orphanLines();
 }
 
 // --- handlers ----------------------------------------------------------------
@@ -230,6 +278,8 @@ json projectInfo(CommandContext& context, const json&) {
   if (!project.key.empty()) result["key"] = project.key;
   if (project.tempo.size() > 1) result["tempoPoints"] = project.tempo.size();
   if (project.timeSig.size() > 1) result["timeSigPoints"] = project.timeSig.size();
+  const auto open = std::count_if(project.comments.begin(), project.comments.end(), [](const Comment& c) { return c.isOpen(); });
+  if (!project.comments.empty()) result["comments"] = json{{"open", open}, {"total", project.comments.size()}};
   return result;
 }
 
@@ -266,11 +316,18 @@ json stepHistory(CommandContext& context, const json& params, bool isUndo) {
 json projectHistory(CommandContext& context, const json& params) {
   const Session& session = context.session();
   const auto limit = static_cast<std::size_t>(params.at("limit").get<int>());
-  const auto head = [&](std::vector<std::string> labels) {
-    if (labels.size() > limit) labels.resize(limit);
-    return labels;
+  // {"label", "by"}: who made each step matters when a human and agents share a project.
+  const auto head = [&](const std::vector<Session::HistoryEntry>& entries) {
+    json out = json::array();
+    for (const auto& entry : entries) {
+      if (out.size() >= limit) break;
+      json step = {{"label", entry.label}};
+      if (!entry.by.empty()) step["by"] = entry.by;
+      out.push_back(std::move(step));
+    }
+    return out;
   };
-  return json{{"undo", head(session.undoLabels())}, {"redo", head(session.redoLabels())}, {"dirty", session.isDirty()}};
+  return json{{"undo", head(session.undoHistory())}, {"redo", head(session.redoHistory())}, {"dirty", session.isDirty()}};
 }
 
 }  // namespace
@@ -333,7 +390,10 @@ void registerProjectCommands(CommandRegistry& registry) {
     spec.details =
         "Returns {\"text\": ...}; the CLI prints it raw with --text. First line: project facts. Then one "
         "line per track (id, name, [instrument], vol, pan, flags, routing, fx) and one indented line "
-        "per clip (id, type, name, @startBeat len beats, bar range, note count and pitch range).";
+        "per clip (id, type, name, @startBeat len beats, bar range, note count and pitch range). Open "
+        "comments appear as '! <id> <where> → <assignee>: <text> (<kind>:<author>, replies)' lines: a "
+        "'comments:' summary and project-wide ones under the header, the others under their track, orphaned "
+        "ones (target deleted) at the end.";
     spec.params = schema::none();
     spec.examples = {"maxdaw project.overview --text"};
     registry.add(std::move(spec), projectOverview);
@@ -369,7 +429,10 @@ void registerProjectCommands(CommandRegistry& registry) {
   {
     CommandSpec spec;
     spec.name = "project.history";
-    spec.summary = "Labels of the undo and redo steps, most recent first";
+    spec.summary = "Undo and redo steps (label, who made it), most recent first";
+    spec.details =
+        "Returns {undo: [{label, by}], redo: [...], dirty}. 'by' is the caller that made the step: the human's "
+        "name for window edits, the client name for CLI/MCP agents. Comment edits are not undo steps.";
     spec.params = schema::object({schema::integer("limit", "Maximum labels per list").def(20).min(1).max(1000)});
     spec.examples = {"maxdaw project.history"};
     registry.add(std::move(spec), projectHistory);

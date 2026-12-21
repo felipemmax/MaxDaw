@@ -30,6 +30,9 @@ bool sendLine(juce::StreamingSocket& socket, std::string line) {
   return rpc::sendAll(socket, line);
 }
 
+// Identity of the client served by this connection thread (set by "auth").
+thread_local CallerInfo connectionCaller;
+
 // Constant-time comparison so the token cannot be guessed byte by byte.
 bool tokensEqual(const std::string& a, const std::string& b) {
   if (a.size() != b.size()) return false;
@@ -160,6 +163,7 @@ struct RpcServer::Impl {
                          "The first message must be 'auth' with the token from the instance discovery file.")));
       }
       authenticated = true;
+      connectionCaller = callerFromJson(params.value("client", json::object()));
       return isNotification ? std::string() : rpc::encode(rpc::makeResult(id, json{{"ok", true}, {"version", kVersion}}));
     }
     if (method == rpc::kAuthMethod)
@@ -231,15 +235,17 @@ std::string RpcServer::generateToken() {
 RpcServer::Handler makeCommandHandler(const CommandRegistry& registry, CommandContext& context,
                                       Session::MainThreadDispatcher dispatch) {
   return [&registry, &context, dispatch = std::move(dispatch)](const std::string& method, const json& params) -> json {
+    CommandContext callContext(context);
+    callContext.setCaller(connectionCaller);
     const CommandSpec* spec = registry.find(method);
     const bool inlineCall = !dispatch || (spec != nullptr && spec->thread == CommandThread::Worker);
-    if (inlineCall) return registry.run(context, method, params);
+    if (inlineCall) return registry.run(callContext, method, params);
 
     json result;
     std::exception_ptr failure;
     dispatch([&] {
       try {
-        result = registry.run(context, method, params);
+        result = registry.run(callContext, method, params);
       } catch (...) {
         failure = std::current_exception();
       }
@@ -247,6 +253,22 @@ RpcServer::Handler makeCommandHandler(const CommandRegistry& registry, CommandCo
     if (failure) std::rethrow_exception(failure);
     return result;
   };
+}
+
+CallerInfo currentRpcCaller() { return connectionCaller; }
+
+CallerInfo callerFromJson(const json& client) {
+  CallerInfo caller;
+  if (!client.is_object()) return caller;
+  if (const auto kind = client.find("kind"); kind != client.end() && kind->is_string()) {
+    const std::string value = kind->get<std::string>();
+    if (value == "human" || value == "agent") caller.kind = value;
+  }
+  if (const auto name = client.find("name"); name != client.end() && name->is_string()) {
+    std::string value = juce::String::fromUTF8(name->get<std::string>().c_str()).trim().substring(0, 64).toStdString();
+    if (!value.empty()) caller.name = std::move(value);
+  }
+  return caller;
 }
 
 }  // namespace maxdaw

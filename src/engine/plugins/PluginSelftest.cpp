@@ -25,6 +25,7 @@ namespace {
 
 constexpr float kAudible = 1.0e-4f;  // -80 dBFS
 constexpr double kTailSec = 0.5;
+constexpr int kBlankRetries = 10;
 
 using Clock = std::chrono::steady_clock;
 
@@ -65,8 +66,9 @@ std::string layoutText(juce::AudioProcessor& processor) {
 }
 
 // One pass of test audio through the processor on this thread, as a render would:
-// instruments get C4, E4 and C1 (a GM kick) held for `noteSec`, effects a 440 Hz
-// sine. Returns the output peak; `seconds` is the wall-clock time it took.
+// instruments get CC1/CC11 and C4, E4 and C1 (a GM kick) held for `noteSec`,
+// effects a 440 Hz sine. Returns the output peak; `seconds` is the wall-clock time
+// it took.
 float playOnce(juce::AudioProcessor& processor, bool instrument, double noteSec, double& seconds) {
   const int channels = juce::jmax(2, processor.getTotalNumInputChannels(), processor.getTotalNumOutputChannels());
   juce::AudioBuffer<float> buffer(channels, kBlockSize);
@@ -80,8 +82,13 @@ float playOnce(juce::AudioProcessor& processor, bool instrument, double noteSec,
     buffer.clear();
     midi.clear();
     if (instrument) {
-      if (block == 0)
+      if (block == 0) {
+        // Orchestral libraries (BBC Symphony Orchestra) take the loudness of their
+        // sustained notes from the mod wheel and expression, which start at 0.
+        midi.addEvent(juce::MidiMessage::controllerEvent(1, 1, 100), 0);
+        midi.addEvent(juce::MidiMessage::controllerEvent(1, 11, 127), 0);
         for (const int note : {60, 64, 36}) midi.addEvent(juce::MidiMessage::noteOn(1, note, static_cast<juce::uint8>(100)), 0);
+      }
       if (block == noteBlocks)
         for (const int note : {60, 64, 36}) midi.addEvent(juce::MidiMessage::noteOff(1, note), 0);
     } else if (block < noteBlocks) {
@@ -114,9 +121,8 @@ void prepare(juce::AudioProcessor& processor, bool offline, bool wasPrepared) {
 }
 
 // Keeps calling processBlock with silence at about real-time pace on its own thread,
-// as the audio device does in a project, for as long as it lives. Some plugins'
-// editors depend on that (Guitar Rig 7 crashes when its editor opens on a plugin
-// nobody is processing).
+// as the audio device does in a project, for as long as it lives: the editor is
+// tested the way it is used, next to a running audio thread.
 class Playback {
  public:
   explicit Playback(juce::AudioProcessor& processor) : processor_(processor), thread_([this] { run(); }) {}
@@ -169,6 +175,9 @@ json checkAudio(juce::AudioProcessor& processor, bool instrument, const Options&
     peak = std::max(peak, pass);
     audible = pass >= kAudible;
     if (audible || std::chrono::duration<double>(Clock::now() - started).count() >= options.audioWaitSec) break;
+    // Kept running meanwhile: some (BBC Symphony Orchestra) only load their samples
+    // while they are being processed.
+    const Playback playback(processor);
     juce::Thread::sleep(1000);
   }
   json audio = {{"peakDb", toDb(peak)}, {"silent", !audible}, {"speed", speed}};
@@ -224,7 +233,7 @@ Options optionsFromJson(const json& j) {
   options.editor = j.value("editor", true);
   options.editorWaitMs = j.value("editorWaitMs", 2500);
   options.noteSec = j.value("noteSec", 1.0);
-  options.audioWaitSec = j.value("audioWaitSec", 10.0);
+  options.audioWaitSec = j.value("audioWaitSec", 20.0);
   options.dir = files::fromUtf8(j.value("dir", std::string()));
   return options;
 }
@@ -267,19 +276,6 @@ json testPlugin(const PluginInfo& info, const Options& options, const Instantiat
       row["midiIn"] = plugin->acceptsMidi();
     });
 
-    begin("state");
-    onMessageThread([&] {
-      const auto started = Clock::now();
-      juce::MemoryBlock first, second;
-      plugin->getStateInformation(first);
-      plugin->setStateInformation(first.getData(), static_cast<int>(first.getSize()));
-      plugin->getStateInformation(second);
-      row["state"] = {{"bytes", first.getSize()},
-                      {"restored", first.getSize() > 0 && second.getSize() > 0},
-                      {"identical", first == second},
-                      {"ms", elapsedMs(started)}};
-    });
-
     begin("prepare");
     onMessageThread([&] {
       // Offline, as a render runs it: sample players then wait for their disk streaming.
@@ -288,6 +284,25 @@ json testPlugin(const PluginInfo& info, const Options& options, const Instantiat
     });
     begin("audio");
     row["audio"] = checkAudio(*processor, info.instrument, options);
+
+    // After the audio check: a sample player that is still loading its default sound
+    // has a nearly empty state, and restoring that one cancels the sound
+    // (BBC Symphony Orchestra stays silent).
+    begin("state");
+    onMessageThread([&] {
+      const auto started = Clock::now();
+      juce::MemoryBlock first, second;
+      plugin->getStateInformation(first);
+      {
+        const juce::ScopedLock lock(processor->getCallbackLock());
+        plugin->setStateInformation(first.getData(), static_cast<int>(first.getSize()));
+      }
+      plugin->getStateInformation(second);
+      row["state"] = {{"bytes", first.getSize()},
+                      {"restored", first.getSize() > 0 && second.getSize() > 0},
+                      {"identical", first == second},
+                      {"ms", elapsedMs(started)}};
+    });
 
     if (options.editor) {
       // As in a project: realtime, with the audio device processing the plugin while
@@ -307,19 +322,30 @@ json testPlugin(const PluginInfo& info, const Options& options, const Instantiat
       });
       juce::Thread::sleep(options.editorWaitMs);
       begin("screenshot");
-      onMessageThread([&] {
-        const juce::String name = fromUtf8(info.id).replaceCharacters(":#/\\ ", "_____");
-        const juce::File png = juce::File(fromUtf8(files::toUtf8(options.dir))).getChildFile(name + ".png");
-        try {
-          const auto [width, height] = captureWindowToPng(*window, png);
-          editor["width"] = width;
-          editor["height"] = height;
-          editor["screenshot"] = files::toUtf8(files::fromUtf8(utf8(png.getFullPathName())));
-          if (isBlank(png)) editor["blank"] = true;
-        } catch (const CommandError& e) {
-          editor["screenshotError"] = e.what();
-        }
-      });
+      // Editors that draw with the GPU or load their artwork late can still be one flat
+      // colour: those get up to kBlankRetries more seconds.
+      const juce::String name = fromUtf8(info.id).replaceCharacters(":#/\\ ", "_____");
+      const juce::File png = juce::File(fromUtf8(files::toUtf8(options.dir))).getChildFile(name + ".png");
+      bool blank = false;
+      for (int retry = 0;; ++retry) {
+        onMessageThread([&] {
+          try {
+            const auto [width, height] = captureWindowToPng(*window, png);
+            editor["width"] = width;
+            editor["height"] = height;
+            editor["screenshot"] = files::toUtf8(files::fromUtf8(utf8(png.getFullPathName())));
+            editor.erase("screenshotError");
+            blank = isBlank(png);
+          } catch (const CommandError& e) {
+            editor["screenshotError"] = e.what();
+            blank = false;
+          }
+        });
+        if (!blank || retry == kBlankRetries) break;
+        juce::Thread::sleep(1000);
+        editor["screenshotRetries"] = retry + 1;
+      }
+      if (blank) editor["blank"] = true;
       begin("closeEditor");
       onMessageThread([&] { window.reset(); });
       editor["closed"] = true;

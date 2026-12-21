@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
+#include <optional>
 #include <set>
 
 #include "core/Version.h"
@@ -251,6 +253,67 @@ Track readTrack(const json& value, const std::string& path, std::size_t index) {
   return track;
 }
 
+std::optional<int> optionalInt(ObjectReader& reader, const char* key) {
+  const long long missing = std::numeric_limits<long long>::min();
+  const long long value = reader.integer(key, missing);
+  if (value == missing) return std::nullopt;
+  return static_cast<int>(std::clamp<long long>(value, -1000000, 1000000));
+}
+
+std::optional<double> optionalNumber(ObjectReader& reader, const char* key) {
+  const double value = reader.number(key, std::numeric_limits<double>::quiet_NaN());
+  if (std::isnan(value)) return std::nullopt;
+  return value;
+}
+
+std::vector<std::string> readStrings(const json* array, const std::string& path) {
+  return readArray<std::string>(array, path, [](const json& element, const std::string& elementPath) {
+    if (!element.is_string()) typeError(elementPath, "string", element);
+    return element.get<std::string>();
+  });
+}
+
+Comment readComment(const json& value, const std::string& path) {
+  ObjectReader reader(value, path);
+  Comment comment;
+  comment.id = reader.string("id");
+  if (const json* anchor = reader.object("anchor")) {
+    ObjectReader anchorReader(*anchor, reader.child("anchor"));
+    comment.anchor.track = anchorReader.string("track");
+    comment.anchor.clip = anchorReader.string("clip");
+    comment.anchor.slot = anchorReader.string("slot");
+    comment.anchor.param = anchorReader.string("param");
+    comment.anchor.start = optionalNumber(anchorReader, "start");
+    comment.anchor.end = optionalNumber(anchorReader, "end");
+    comment.anchor.pitchLow = optionalInt(anchorReader, "pitchLow");
+    comment.anchor.pitchHigh = optionalInt(anchorReader, "pitchHigh");
+  }
+  comment.text = reader.string("text");
+  comment.author = reader.string("author");
+  comment.authorKind = reader.string("authorKind", "agent");
+  comment.createdAt = reader.string("createdAt");
+  comment.updatedAt = reader.string("updatedAt", comment.createdAt);
+  comment.status = reader.string("status", commentStatus::open);
+  comment.assignee = reader.string("assignee", "agent");
+  comment.tags = readStrings(reader.array("tags"), reader.child("tags"));
+  comment.replies = readArray<CommentMessage>(
+      reader.array("replies"), reader.child("replies"), [](const json& element, const std::string& elementPath) {
+        ObjectReader replyReader(element, elementPath);
+        CommentMessage reply;
+        reply.author = replyReader.string("author");
+        reply.authorKind = replyReader.string("authorKind", "agent");
+        reply.at = replyReader.string("at");
+        reply.text = replyReader.string("text");
+        reply.extra = replyReader.extra();
+        return reply;
+      });
+  comment.resolution = reader.string("resolution");
+  comment.resolvedBy = reader.string("resolvedBy");
+  comment.label = reader.string("label");
+  comment.extra = reader.extra();
+  return comment;
+}
+
 // Appends keys the model does not know after the known ones.
 void appendExtra(ordered_json& target, const json& extra) {
   if (!extra.is_object()) return;
@@ -273,6 +336,7 @@ long long highestIdNumber(const Project& project) {
   long long highest = 0;
   const auto see = [&](const std::string& id) { highest = std::max(highest, numericSuffix(id)); };
   for (const auto& marker : project.markers) see(marker.id);
+  for (const auto& comment : project.comments) see(comment.id);
   project.forEachSlot([&](const PluginSlot& slot) { see(slot.id); });
   for (const auto& track : project.tracks) {
     see(track.id);
@@ -295,6 +359,53 @@ ordered_json slotToJson(const PluginSlot& slot) {
   if (!slot.state.empty()) j["state"] = slot.state;
   if (!slot.preset.empty()) j["preset"] = slot.preset;
   appendExtra(j, slot.extra);
+  return j;
+}
+
+ordered_json commentAnchorToJson(const CommentAnchor& anchor) {
+  ordered_json j = ordered_json::object();
+  if (!anchor.track.empty()) j["track"] = anchor.track;
+  if (!anchor.clip.empty()) j["clip"] = anchor.clip;
+  if (!anchor.slot.empty()) j["slot"] = anchor.slot;
+  if (!anchor.param.empty()) j["param"] = anchor.param;
+  if (anchor.start) j["start"] = *anchor.start;
+  if (anchor.end) j["end"] = *anchor.end;
+  if (anchor.pitchLow) j["pitchLow"] = *anchor.pitchLow;
+  if (anchor.pitchHigh) j["pitchHigh"] = *anchor.pitchHigh;
+  return j;
+}
+
+ordered_json commentMessageToJson(const CommentMessage& message) {
+  ordered_json j;
+  j["author"] = message.author;
+  j["authorKind"] = message.authorKind;
+  j["at"] = message.at;
+  j["text"] = message.text;
+  appendExtra(j, message.extra);
+  return j;
+}
+
+ordered_json commentToJson(const Comment& comment) {
+  ordered_json j;
+  j["id"] = comment.id;
+  j["anchor"] = commentAnchorToJson(comment.anchor);
+  j["label"] = comment.label;
+  j["text"] = comment.text;
+  j["author"] = comment.author;
+  j["authorKind"] = comment.authorKind;
+  j["assignee"] = comment.assignee;
+  j["status"] = comment.status;
+  if (!comment.tags.empty()) j["tags"] = comment.tags;
+  j["createdAt"] = comment.createdAt;
+  j["updatedAt"] = comment.updatedAt;
+  if (!comment.replies.empty()) {
+    ordered_json replies = ordered_json::array();
+    for (const auto& reply : comment.replies) replies.push_back(commentMessageToJson(reply));
+    j["replies"] = std::move(replies);
+  }
+  if (!comment.resolution.empty()) j["resolution"] = comment.resolution;
+  if (!comment.resolvedBy.empty()) j["resolvedBy"] = comment.resolvedBy;
+  appendExtra(j, comment.extra);
   return j;
 }
 
@@ -440,6 +551,12 @@ ordered_json projectToJson(const Project& project) {
   for (const auto& track : project.tracks) tracks.push_back(trackToJson(track, true));
   j["tracks"] = std::move(tracks);
 
+  if (!project.comments.empty()) {
+    ordered_json comments = ordered_json::array();
+    for (const auto& comment : project.comments) comments.push_back(commentToJson(comment));
+    j["comments"] = std::move(comments);
+  }
+
   j["nextId"] = project.nextId;
   appendExtra(j, project.extra);
   return j;
@@ -509,6 +626,7 @@ Project projectFromJson(const json& value) {
     for (std::size_t i = 0; i < tracks->size(); ++i)
       project.tracks.push_back(readTrack((*tracks)[i], indexPath("tracks", i), i));
   }
+  project.comments = readArray<Comment>(reader.array("comments"), "comments", readComment);
   project.nextId = std::max<long long>({1, reader.integer("nextId", 1), highestIdNumber(project) + 1});
   project.extra = reader.extra();
   return project;

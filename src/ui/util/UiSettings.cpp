@@ -2,6 +2,8 @@
 
 #include <algorithm>
 
+#include <juce_core/juce_core.h>
+
 #include "core/Json.h"
 #include "core/util/AppPaths.h"
 #include "core/util/Files.h"
@@ -13,12 +15,23 @@ constexpr std::size_t kMaxRecent = 10;
 std::filesystem::path settingsFile() { return appDataDirectory() / "ui.json"; }
 }  // namespace
 
-UiSettings::UiSettings() {
+std::string UiSettings::defaultUserName() {
+  juce::String name = juce::SystemStats::getFullUserName().trim();
+  if (name.isEmpty()) name = juce::SystemStats::getLogonName().trim();
+  if (name.isEmpty()) name = "human";
+  return name.toStdString();
+}
+
+UiSettings::UiSettings() : userName_(defaultUserName()) {
   try {
     const json stored = json::parse(files::readText(settingsFile()));
     if (const auto it = stored.find("recentProjects"); it != stored.end() && it->is_array())
       for (const auto& entry : *it)
         if (entry.is_string() && recent_.size() < kMaxRecent) recent_.push_back(entry.get<std::string>());
+    if (const auto it = stored.find("userName"); it != stored.end() && it->is_string() && !it->get<std::string>().empty()) {
+      userName_ = it->get<std::string>();
+      userNameSet_ = true;
+    }
   } catch (const std::exception&) {
     // No settings yet, or an unreadable file: start with defaults.
   }
@@ -38,12 +51,21 @@ void UiSettings::clearRecentProjects() {
   save();
 }
 
+void UiSettings::setUserName(const std::string& name) {
+  const std::string trimmed = juce::String::fromUTF8(name.c_str()).trim().toStdString();
+  userNameSet_ = !trimmed.empty();
+  userName_ = userNameSet_ ? trimmed : defaultUserName();
+  save();
+}
+
 void UiSettings::save() const {
   try {
     files::createDirectories(appDataDirectory());
-    files::writeTextAtomic(settingsFile(), json{{"recentProjects", recent_}}.dump(2) + "\n");
+    json stored = {{"recentProjects", recent_}};
+    if (userNameSet_) stored["userName"] = userName_;
+    files::writeTextAtomic(settingsFile(), stored.dump(2) + "\n");
   } catch (const std::exception&) {
-    // Losing the recent list is not worth interrupting the user for.
+    // Losing these conveniences is not worth interrupting the user for.
   }
 }
 

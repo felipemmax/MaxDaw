@@ -2,7 +2,8 @@
 
 How to build, test, use and extend MaxDaw. Written for coding agents; humans are welcome.
 `docs/ARCHITECTURE.md` is the contract (read it before changing a public interface);
-`docs/COMMANDS.md` is the generated command reference.
+`docs/COMMANDS.md` is the generated command reference; `docs/COLLABORATION.md` is how an
+agent works through the human's comments (`comment.*`, MCP `maxdaw_comments`).
 
 ## What this is
 
@@ -43,7 +44,12 @@ maxdaw host stop --save          # or --discard
   Exit code: 0 ok, 1 command failed, 2 usage, 3 host unreachable.
 * `maxdaw batch` runs many commands as one atomic undo step (stdin or `--file`).
 * MCP: register `maxdaw mcp` as a stdio server. Tools: `maxdaw_help`, `maxdaw_run`,
-  `maxdaw_overview`, `maxdaw_write_notes`, `maxdaw_render`.
+  `maxdaw_overview`, `maxdaw_comments`, `maxdaw_write_notes`, `maxdaw_render`.
+* Identity: your comments, replies and undo steps are signed with `--author <name>` /
+  `MAXDAW_AUTHOR` (`--as human|agent` / `MAXDAW_AUTHOR_KIND`); the MCP server uses the
+  client's name. When several agents work on one project, give each its own
+  `MAXDAW_AUTHOR`: under the shared default (`cli`) `comment.wait` cannot tell your own
+  changes from the others' (it then wakes you for both and says so in a `hint`).
 * Never leave a `maxdaw-host` you started running after a test session: `maxdaw host stop`.
   Use `--instance <name>` and `MAXDAW_DATA_DIR=<dir>` to stay away from the user's host.
 * Data lives in `%USERPROFILE%\.maxdaw` (`MAXDAW_DATA_DIR` overrides). Host and client must
@@ -69,7 +75,7 @@ Rules the registry enforces at startup (a broken spec throws, so the tests catch
 * A param that names a file or directory uses `schema::path`. Clients resolve relative
   paths against their own working directory; the host rejects relative ones.
 * Reserved param names (taken by the front-ends): `json pretty text instance timeout help
-  autostart noAutostart gesture`.
+  autostart noAutostart gesture as`.
 * A command cannot be both `Worker` and `mutates`. A long-running command does its slow
   part on the worker thread, reading `session.snapshotOnMainThread()`, then applies the
   result with a separate Main command through `session.callOnMainThread(...)`.

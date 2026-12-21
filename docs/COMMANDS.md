@@ -203,7 +203,7 @@ maxdaw clip.duplicate --clip c3 --start 32 --track t2
 
 Read a clip as notation (default), raw JSON events or an ASCII piano roll.
 
-notation: {id, track, name, start, length, noteCount, notes} where 'notes' is text that clip.write accepts back unchanged (voices on separate lines, each starting with @beat). json: the stored clip, notes as [start, dur, pitch, vel] with clip-relative beats; the position of a note in that array is its index for note.* commands. pianoroll: {text}.
+notation: {id, track, name, start, length, noteCount, notes} where 'notes' is text that clip.write accepts back unchanged (voices on separate lines, each starting with @beat). json: the stored clip, notes as [start, dur, pitch, vel] with clip-relative beats; the position of a note in that array is its index for note.* commands. pianoroll: {text}. Open comments about the clip (anchored to it, or to its track or the project at a time inside it) come as 'comments': [{id, where, beats, assignee, text}]; comment.get <id> has the full request.
 
 | Param | Type | Default | Description |
 |---|---|---|---|
@@ -311,7 +311,7 @@ maxdaw clip.set --clip c3 --track t2 --name Chorus
 
 Human/agent-readable picture of a clip: ASCII piano roll or notation text.
 
-Returns {text}: one headline (id, name, track, position, bars, counts) followed by the piano roll (one row per pitch used, highest first; one column per grid step; '|' at bar lines; O = note start, - = sustain) or by the notation. Use --text on the CLI to print it plainly.
+Returns {text}: one headline (id, name, track, position, bars, counts) followed by the piano roll (one row per pitch used, highest first; one column per grid step; '|' at bar lines; O = note start, - = sustain) or by the notation, then one '! <id> ...' line per open comment about the clip. Use --text on the CLI to print it plainly.
 
 | Param | Type | Default | Description |
 |---|---|---|---|
@@ -332,7 +332,7 @@ maxdaw clip.show --clip c3 --from 0 --to 8 --step 0.5 --text
 
 Cut a clip in two at a project beat. *(undoable)*
 
-Returns ids [left, right]; the left part keeps the original id. A note sounding across the cut is cut in two, and the right part starts with the controller and pitch-bend values in force at the cut. An audio clip's right part continues in the file where the left one stops.
+Returns ids [left, right]; the left part keeps the original id. A note sounding across the cut is cut in two, and the right part starts with the controller and pitch-bend values in force at the cut. An audio clip's right part continues in the file where the left one stops. Comments on the clip from the cut on move to the right part (listed in movedComments).
 
 | Param | Type | Default | Description |
 |---|---|---|---|
@@ -439,6 +439,201 @@ Examples: 'C4:q!mf E4 G4 [C4 E4 G4]:h | r:q kick:e hh hh snare' ; '(kick:e hh sn
 maxdaw clip.write --track t1 --start 0 --notes "C4:q!mf E4 G4 [C4 E4 G4]:h | r:q G3:e A3 B3:h"
 maxdaw clip.write --clip c3 --mode append --notes "(kick:e hh snare hh)*2"
 maxdaw clip.write --clip c3 --mode merge --at 8 --notes "C2:w | G2"
+```
+
+## comment
+
+### comment.add
+
+Leave a comment at an exact place: track, clip, plugin, bars, notes.
+
+The collaboration channel between the human and agents. Anchor it as precisely as you can: track (or 'master'), clip (it then moves with the clip), slot (+ param) for a plugin, a time (start/end beats, bars "5-6", bar 5 or at "5.3") and pitchLow/pitchHigh for notes or a drum voice. Positions are project beats/bars even when a clip is given, and must then lie inside the clip (a clip at bar 5 is --bars 5, not --bars 1). No anchor = about the whole project. The assignee defaults to the other party: a human's comment is for an agent and vice versa. Comments are not undo steps; they are saved with the project. Result: {id, label, assignee, beats?}.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `message` | string | required | The request or remark (stored as the comment's text) |
+| `assignee` | agent \| human \| any |  | Who should act (default: agent when a human writes, human when an agent does) |
+| `at` | string |  | A point as bar.beat: "5.3" = bar 5 beat 3; "5.2.50" = beat 2.5 |
+| `author` | string |  | Override the author name (default: the caller) |
+| `authorKind` | human \| agent |  | Override the author kind |
+| `bar` | integer |  | One whole bar (1-based); min 1 |
+| `bars` | any |  | Bars instead of beats: "5" or "5-6" (start of bar 5 to end of bar 6) |
+| `clip` | string |  | Clip id: the comment moves with the clip |
+| `end` | number |  | Project beat where it ends (exclusive); omit for a point |
+| `param` | any |  | Plugin parameter name or index within the slot |
+| `pitchHigh` | integer |  | Highest MIDI note concerned; min 0; max 127 |
+| `pitchLow` | integer |  | Lowest MIDI note concerned (C4 = 60), e.g. a drum voice; min 0; max 127 |
+| `slot` | string |  | Plugin slot id (instrument or effect) the remark is about |
+| `start` | number |  | Project beat where it starts (with clip: still a project beat); min 0 |
+| `tags` | array |  | Short lower-case words: todo, question, idea, mix, arrangement, sound, timing |
+| `track` | string |  | Track id, or 'master' |
+
+```
+maxdaw comment.add --track t3 --bars 5-6 --message "fill mais agressivo"
+maxdaw comment.add --clip c4 --at 12.1 --pitchLow 48 --pitchHigh 60 --message "voicing embolado aqui"
+maxdaw comment.add --slot p7 --message "BBC SO strings: too much reverb" --tags '["mix"]'
+maxdaw comment.add --assignee human --tags '["question"]' --message "Kontakt Studio Drummer ok, or a different kit?" --track t3
+```
+
+### comment.get
+
+One comment with its thread and the music at its anchor (call before acting).
+
+Returns the stored comment (anchor positions are clip-relative when it has a clip), 'beats' in project beats, 'orphaned' when its target is gone, and with context (default) what is there: tempo and time signature, the track with its instrument and effects, the plugin slot (and its parameters when the engine runs), markers, audio clips, and for each MIDI clip in the window the notes that start there in notation, with the window start 'at' (clip beat) and the clip note 'indices'; notes that started earlier and still sound in the window (held chords, ties) are listed in 'held' [{index, note, start, length, velocity}] (clip beats), not in 'notes'. To rewrite the passage: note.remove --clip <clip> --indices <indices>, then clip.write --clip <clip> --mode merge --at <at> --notes <new notation> (the notation shown reads back to the same notes). A point comment's window is its bar; pitchLow/pitchHigh limit the notes shown.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `id` | string | required | Comment id, e.g. n12 |
+| `context` | boolean | `true` | Include the musical context |
+
+```
+maxdaw comment.get --id n12
+maxdaw comment.get --id n12 --no-context
+```
+
+### comment.list
+
+Comments as compact rows sorted by position (default: open ones).
+
+Filters: status (open by default, or done, wontdo, all), assignee (comments for 'any' match every assignee), track, clip, a time range (start/end, bars, bar or at; comments about no particular time always match), tag, author, orphaned (target deleted). Rows: {id, where, beats?, track?, clip?, slot?, assignee, status, author, authorKind, text (cut at 160 chars), replies, tags?, orphaned?}. In 'where', "bar 6" is all of bar 6 and "bar 6.1" a point on its first beat. comment.get gives the whole thread and the musical context.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `assignee` | agent \| human \| any |  | Only comments for this party (and those for 'any') |
+| `at` | string |  | A point as bar.beat: "5.3" = bar 5 beat 3; "5.2.50" = beat 2.5 |
+| `author` | string |  | Only comments written by this name |
+| `bar` | integer |  | One whole bar (1-based); min 1 |
+| `bars` | any |  | Bars instead of beats: "5" or "5-6" (start of bar 5 to end of bar 6) |
+| `clip` | string |  | Only comments on this clip |
+| `end` | number |  | Project beat where it ends (exclusive); omit for a point |
+| `limit` | integer | `100` | Maximum rows; min 1; max 1000 |
+| `orphaned` | boolean |  | true: only comments whose track/clip/slot was deleted; false: none of them |
+| `start` | number |  | Project beat where it starts (with clip: still a project beat); min 0 |
+| `status` | open \| done \| wontdo \| all | `"open"` | Which comments |
+| `tag` | string |  | Only comments with this tag |
+| `track` | string |  | Only comments on this track (or 'master') |
+
+```
+maxdaw comment.list --assignee agent
+maxdaw comment.list --status all --track t3 --bars 5-8
+maxdaw comment.list --tag question --assignee human
+```
+
+### comment.remove
+
+Delete a comment and its thread (prefer comment.resolve).
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `id` | string | required | Comment id, e.g. n12 |
+| `author` | string |  | Override the author name (default: the caller) |
+| `authorKind` | human \| agent |  | Override the author kind |
+
+```
+maxdaw comment.remove --id n12
+```
+
+### comment.reopen
+
+Reopen a resolved comment, optionally saying why.
+
+The previous resolution is kept in the thread as a reply.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `id` | string | required | Comment id, e.g. n12 |
+| `author` | string |  | Override the author name (default: the caller) |
+| `authorKind` | human \| agent |  | Override the author kind |
+| `message` | string |  | Why it needs more work (added as a reply) |
+
+```
+maxdaw comment.reopen --id n12 --message "Still too timid at 6.3"
+```
+
+### comment.reply
+
+Add a reply to a comment's thread.
+
+Replying does not change the status; use comment.resolve when the request is done.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `id` | string | required | Comment id, e.g. n12 |
+| `message` | string | required | The reply |
+| `author` | string |  | Override the author name (default: the caller) |
+| `authorKind` | human \| agent |  | Override the author kind |
+
+```
+maxdaw comment.reply --id n12 --message "Which bar exactly, 6 or 7?"
+```
+
+### comment.resolve
+
+Close a comment: done (or wontdo) with one sentence saying what changed.
+
+resolution is required: say what you changed and where ("Rewrote the fill in bars 5-6 of c4 with 16th toms and a crash on 7.1"), or why not, for wontdo. The human sees it in the window. Fails with E_STATE when the comment is not open.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `id` | string | required | Comment id, e.g. n12 |
+| `resolution` | string | required | What was done (or why not), one sentence |
+| `author` | string |  | Override the author name (default: the caller) |
+| `authorKind` | human \| agent |  | Override the author kind |
+| `status` | done \| wontdo | `"done"` | done or wontdo |
+
+```
+maxdaw comment.resolve --id n12 --resolution "Fill in bars 5-6 now uses 16th toms and ends on a crash"
+maxdaw comment.resolve --id n9 --status wontdo --resolution "Kept the reverb: the human asked for it in n4"
+```
+
+### comment.set
+
+Edit a comment: text, assignee, tags or its anchor.
+
+Only what you pass changes. Anchor fields work as in comment.add (positions in project beats/bars, inside the clip when there is one; attaching to a clip keeps the comment's time, which must then be inside that clip); 'clear' removes parts of the anchor: "range", "pitch", "clip", "slot", "param", "track".
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `id` | string | required | Comment id, e.g. n12 |
+| `assignee` | agent \| human \| any |  | Who should act |
+| `at` | string |  | A point as bar.beat: "5.3" = bar 5 beat 3; "5.2.50" = beat 2.5 |
+| `author` | string |  | Override the author name (default: the caller) |
+| `authorKind` | human \| agent |  | Override the author kind |
+| `bar` | integer |  | One whole bar (1-based); min 1 |
+| `bars` | any |  | Bars instead of beats: "5" or "5-6" (start of bar 5 to end of bar 6) |
+| `clear` | array |  | Anchor parts to remove: range, pitch, clip, slot, param, track |
+| `clip` | string |  | Clip id: the comment moves with the clip |
+| `end` | number |  | Project beat where it ends (exclusive); omit for a point |
+| `message` | string |  | New text |
+| `param` | any |  | Plugin parameter name or index within the slot |
+| `pitchHigh` | integer |  | Highest MIDI note concerned; min 0; max 127 |
+| `pitchLow` | integer |  | Lowest MIDI note concerned (C4 = 60), e.g. a drum voice; min 0; max 127 |
+| `slot` | string |  | Plugin slot id (instrument or effect) the remark is about |
+| `start` | number |  | Project beat where it starts (with clip: still a project beat); min 0 |
+| `tags` | array |  | Short lower-case words: todo, question, idea, mix, arrangement, sound, timing |
+| `track` | string |  | Track id, or 'master' |
+
+```
+maxdaw comment.set --id n12 --assignee human
+maxdaw comment.set --id n12 --bars 7-8
+maxdaw comment.set --id n12 --clear '["range"]'
+```
+
+### comment.wait
+
+Wait until someone else adds, replies to or resolves a comment. *(long-running, not allowed in batch)*
+
+Long poll. Without 'since': returns at once {cursor, changes: [], open: [rows of open comments for you]}. With since=<cursor>: returns as soon as a comment was added/updated/replied/resolved/reopened/removed by someone OTHER than you after that cursor: {cursor, changes: [{id, action, by, byKind, text?}], comments: [rows]} ('text' is the reply, the resolution or the reopen note); or {cursor, changes: [], timedOut: true} after timeoutSec. Pass the returned cursor to the next call. 'assignee' limits it to comments for that party. 'reset': true means the cursor was from an earlier host: re-read the open comments. "You" is your name (MAXDAW_AUTHOR / --author / the MCP client's name); under a default name (cli, mcp) your own changes wake you too and the result has a 'hint'. Runs off the main thread; does not block the window.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `assignee` | agent \| human \| any |  | Only changes to comments for this party (default: any) |
+| `since` | integer |  | Cursor from the previous comment.wait (omit for the current state); min 0 |
+| `timeoutSec` | number | `60` | Give up after this many seconds; min 0; max 600 |
+
+```
+maxdaw comment.wait
+maxdaw comment.wait --since 42 --timeoutSec 300 --assignee agent
 ```
 
 ## device
@@ -1241,7 +1436,9 @@ maxdaw plugin.slots
 
 ### project.history
 
-Labels of the undo and redo steps, most recent first.
+Undo and redo steps (label, who made it), most recent first.
+
+Returns {undo: [{label, by}], redo: [...], dirty}. 'by' is the caller that made the step: the human's name for window edits, the client name for CLI/MCP agents. Comment edits are not undo steps.
 
 | Param | Type | Default | Description |
 |---|---|---|---|
@@ -1298,7 +1495,7 @@ maxdaw project.open --dir C:/Music/Demo
 
 Compact text outline of the whole project: tracks, instruments, clips.
 
-Returns {"text": ...}; the CLI prints it raw with --text. First line: project facts. Then one line per track (id, name, [instrument], vol, pan, flags, routing, fx) and one indented line per clip (id, type, name, @startBeat len beats, bar range, note count and pitch range).
+Returns {"text": ...}; the CLI prints it raw with --text. First line: project facts. Then one line per track (id, name, [instrument], vol, pan, flags, routing, fx) and one indented line per clip (id, type, name, @startBeat len beats, bar range, note count and pitch range). Open comments appear as '! <id> <where> → <assignee>: <text> (<kind>:<author>, replies)' lines: a 'comments:' summary and project-wide ones under the header, the others under their track, orphaned ones (target deleted) at the end.
 
 ```
 maxdaw project.overview --text
@@ -1393,11 +1590,11 @@ maxdaw render --tracks '["*"]' --format flac --normalize
 
 Load real plugins and check layout, parameters, state, audio and editor. *(long-running, not allowed in batch)*
 
-For every selected plugin: instantiate it (time reported), lay it out as stereo, count parameters and programs, save and restore its state, render notes (instruments) or a sine (effects) offline and measure the output, open its editor, take a screenshot, close it and unload it. Each plugin runs in its own child process by default, so one that crashes or hangs (e.g. on an activation dialog nobody answers) is reported with the step it reached; inProcess=true runs them inside this host instead. A sample player with nothing loaded is legitimately silent. Default selection: every scanned third-party plugin (run plugin.scan first). Give the CLI a long --timeout.
+For every selected plugin: instantiate it (time reported), lay it out as stereo, count parameters and programs, render notes with CC1/CC11 (instruments) or a sine (effects) offline and measure the output (a silent plugin is kept running and tried again once a second for audioWaitSec), save and restore its state, open its editor while it is being processed, take a screenshot (again while it is one flat colour, up to 10 s), close it and unload it. Each plugin runs in its own child process by default, so one that crashes or hangs (e.g. on an activation dialog nobody answers) is reported with the step it reached; inProcess=true runs them inside this host instead. A sample player with nothing loaded is legitimately silent. Default selection: every scanned third-party plugin (run plugin.scan first). Give the CLI a long --timeout.
 
 | Param | Type | Default | Description |
 |---|---|---|---|
-| `audioWaitSec` | number | `10` | How long a silent plugin gets to finish loading its sound; min 0; max 120 |
+| `audioWaitSec` | number | `20` | How long a silent plugin gets to finish loading its sound; min 0; max 120 |
 | `builtin` | boolean | `false` | Include the built-in devices |
 | `dir` | path |  | Directory for the screenshots (default: <temp>/maxdaw-selftest) |
 | `editor` | boolean | `true` | Open the editor and take a screenshot |
@@ -1664,6 +1861,7 @@ maxdaw track.set --id t2 --no-mute --output t5
 Give a track an instrument: a plugin, a library instrument, or none. *(undoable)*
 
 plugin: an instrument id from plugin.list (builtin:synth, "vst3:Kontakt 8"), loaded in its default state. instrument: a name from instrument.list, i.e. a plugin together with a saved sound; this is how a specific sample library or patch is selected. none: remove the instrument. The previous instrument is replaced; undo restores it with its settings.
+Orchestral sample libraries (BBC Symphony Orchestra, most Spitfire and many Kontakt libraries) take the loudness of sustained notes from CC1 (mod wheel) and CC11 (expression), which start at 0: notes without them can be silent. Write them with clip.cc, e.g. --events '[[0,1,100],[0,11,127]]'.
 
 | Param | Type | Default | Description |
 |---|---|---|---|
@@ -1768,20 +1966,57 @@ maxdaw ui.pianoroll.snapshot --clip c1 --file roll.png --width 900 --height 300
 
 Write a PNG of the MaxDaw window (or one pane) so an agent can see it.
 
-Works on a headless host too: the window is then created off screen (default 1600x900; width and height apply only while it is hidden). target=mixer and target=pianoroll switch the lower pane to that view first; 'clip' opens a MIDI clip in the piano roll. Read the PNG to check the result of your edits the way the human sees them.
+Works on a headless host too: the window is then created off screen (default 1600x900; width and height apply only while it is hidden). target=mixer, target=pianoroll and target=comments switch the lower pane to that view first; 'clip' opens a MIDI clip in the piano roll; target=dialog captures the dialog window opened last. Read the PNG to check the result of your edits the way the human sees them.
 
 | Param | Type | Default | Description |
 |---|---|---|---|
 | `file` | path | required | PNG file to write |
 | `clip` | string |  | pianoroll: MIDI clip to open first, e.g. c3 |
 | `height` | integer |  | Window height in pixels (hidden window only); min 600; max 4096 |
-| `target` | window \| arrange \| mixer \| pianoroll | `"window"` | What to capture |
+| `target` | window \| arrange \| mixer \| pianoroll \| comments \| dialog | `"window"` | What to capture |
 | `width` | integer |  | Window width in pixels (hidden window only); min 960; max 4096 |
 
 ```
 maxdaw ui.screenshot --file shot.png
 maxdaw ui.screenshot --file roll.png --target pianoroll --clip c3
 maxdaw ui.screenshot --file mixer.png --target mixer --width 1280 --height 720
+```
+
+### ui.showComment
+
+Point the human at a comment: jump there in the window and open its thread.
+
+Moves the cursor to the comment's start, scrolls the arrange view to it, selects its clip or track and (thread=true) opens the thread next to it, where the human can reply, resolve or reopen. Use it after replying to a human's comment, or to ask them about a place in the song.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `id` | string | required | Comment id, e.g. n12 |
+| `thread` | boolean | `true` | Open the thread popover too |
+
+```
+maxdaw ui.showComment --id n12
+maxdaw ui.showComment --id n12 --thread false
+```
+
+### ui.timeSelection
+
+Highlight a range in the window (the selection a new comment is anchored to).
+
+The same highlight the human makes by dragging over empty lanes. bars="5-6" covers bars 5 to 6; or pass start and end in beats. tracks limits it to some tracks (none = the whole project). compose=true then opens the New comment dialog for it, so the human only has to type. clear=true removes the highlight.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `bars` | string |  | Bar range, e.g. "5-6" or "5" |
+| `clear` | boolean | `false` | Remove the highlight instead |
+| `compose` | boolean | `false` | Open the New comment dialog for the range |
+| `end` | number |  | End in beats; min 0 |
+| `start` | number |  | Start in beats; min 0 |
+| `tracks` | array |  | Track ids the range is on, e.g. ["t3"] |
+
+```
+maxdaw ui.timeSelection --bars 5-6 --tracks '["t3"]'
+maxdaw ui.timeSelection --start 16 --end 24
+maxdaw ui.timeSelection --clear
 ```
 
 ## general

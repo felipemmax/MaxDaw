@@ -655,7 +655,8 @@ TEST_CASE("MCP server speaks JSON-RPC over stdio and drives the host", "[e2e][mc
     CHECK(tool["inputSchema"]["type"] == "object");
     CHECK_FALSE(tool["description"].get<std::string>().empty());
   }
-  CHECK(tools == std::vector<std::string>{"maxdaw_help", "maxdaw_run", "maxdaw_overview", "maxdaw_write_notes", "maxdaw_render"});
+  CHECK(tools == std::vector<std::string>{"maxdaw_help", "maxdaw_run", "maxdaw_overview", "maxdaw_comments", "maxdaw_write_notes",
+                                          "maxdaw_render"});
 
   CHECK_FALSE(isError(3));
   CHECK(json::parse(text(3)) == json{{"name", "Via MCP"}});

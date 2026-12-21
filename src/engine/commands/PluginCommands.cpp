@@ -89,6 +89,7 @@ json pluginSetParam(PluginHost& host, const json& params) {
   const int index = pluginparams::find(processor, ref);
   json result = hasValue ? pluginparams::setValue(processor, index, params.at("value").get<double>())
                          : pluginparams::setText(processor, index, params.at("valueText").get<std::string>());
+  host.flushParameters(slot);
   result["slot"] = slot;
   return result;
 }
@@ -128,6 +129,7 @@ json pluginSetProgram(PluginHost& host, const json& params) {
     throw CommandError(errc::notFound, "Slot " + slot + " has no program " + program.dump(),
                        "It has " + std::to_string(count) + " factory programs; list them with plugin.presets.");
   processor.setCurrentProgram(index);
+  host.flushParameters(slot);  // the program's parameter values now read back
   return json{{"slot", slot}, {"program", index}, {"name", processor.getProgramName(index).toStdString()}};
 }
 

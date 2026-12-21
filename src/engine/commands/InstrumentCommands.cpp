@@ -96,7 +96,10 @@ void registerInstrumentCommands(CommandRegistry& registry, Engine& engine) {
         "plugin: an instrument id from plugin.list (builtin:synth, \"vst3:Kontakt 8\"), loaded in its default state. "
         "instrument: a name from instrument.list, i.e. a plugin together with a saved sound; this is how a specific "
         "sample library or patch is selected. none: remove the instrument. The previous instrument is replaced; undo "
-        "restores it with its settings.";
+        "restores it with its settings.\n"
+        "Orchestral sample libraries (BBC Symphony Orchestra, most Spitfire and many Kontakt libraries) take the "
+        "loudness of sustained notes from CC1 (mod wheel) and CC11 (expression), which start at 0: notes without them "
+        "can be silent. Write them with clip.cc, e.g. --events '[[0,1,100],[0,11,127]]'.";
     spec.params = schema::object({
         schema::str("track", "Track id, e.g. t1").required(),
         schema::str("plugin", "Plugin id (or bare name) of an instrument"),

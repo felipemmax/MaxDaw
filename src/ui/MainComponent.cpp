@@ -3,6 +3,7 @@
 #include "core/Version.h"
 #include "core/util/Files.h"
 #include "ui/Theme.h"
+#include "ui/comments/CommentDialog.h"
 #include "ui/dialogs/CommandLogDialog.h"
 #include "ui/dialogs/DeviceSettingsDialog.h"
 #include "ui/dialogs/PluginBrowserDialog.h"
@@ -58,6 +59,11 @@ enum CommandIds : juce::CommandID {
   cmdPluginBrowser,
   cmdAbout,
   cmdCommandLog,
+  cmdCommentSelection,
+  cmdToggleComments,
+  cmdShowResolved,
+  cmdClearTimeSelection,
+  cmdYourName,
 };
 
 const juce::CommandID kAllCommands[] = {
@@ -66,7 +72,8 @@ const juce::CommandID kAllCommands[] = {
     cmdDelete,      cmdDuplicate,  cmdSelectAll,      cmdSplit,         cmdAddTrack,        cmdRemoveTrack, cmdDuplicateTrack,
     cmdMuteTrack,   cmdToggleMixer, cmdTogglePianoRoll, cmdZoomIn,       cmdZoomOut,         cmdZoomFit,    cmdTracksTaller,
     cmdTracksShorter, cmdPlayStop, cmdRecord,         cmdHome,          cmdLoop,            cmdMetronome,  cmdDeviceSettings,
-    cmdPluginBrowser, cmdAbout,    cmdCommandLog,
+    cmdPluginBrowser, cmdAbout,    cmdCommandLog,     cmdCommentSelection, cmdToggleComments, cmdShowResolved,
+    cmdClearTimeSelection, cmdYourName,
 };
 
 bool isClipEditCommand(juce::CommandID id) {
@@ -88,7 +95,7 @@ MainComponent::MainComponent(const UiContext& context)
       runner_(context),
       monitor_(context, state_),
       catalog_(context, runner_),
-      shell_{context, runner_, state_, monitor_, catalog_, peaks_, clipboard_, {}, {}},
+      shell_{context, runner_, state_, monitor_, catalog_, peaks_, clipboard_, settings_, {}, {}, {}, {}, {}},
       menuBar_(this),
       transport_(shell_),
       arrange_(shell_),
@@ -111,6 +118,13 @@ MainComponent::MainComponent(const UiContext& context)
     if (!trackId.empty()) state_.selectTrack(trackId);
     commandManager_.invokeDirectly(cmdPluginBrowser, true);
   };
+  shell_.newComment = [this](const CommentDraft& draft) { openCommentDialog(draft); };
+  shell_.openComment = [this](const std::string& id, juce::Component* target, juce::Rectangle<int> area) {
+    openCommentPopover(id, target, area);
+  };
+  shell_.revealInArrange = [this](double beat, int trackIndex) { arrange_.reveal(beat, trackIndex); };
+  // Comments and undo steps made from this window carry the human's name.
+  applyCallerName();
 
   commandManager_.registerAllCommandsForTarget(this);
   commandManager_.setFirstCommandTarget(this);
@@ -140,6 +154,7 @@ MainComponent::MainComponent(const UiContext& context)
 }
 
 MainComponent::~MainComponent() {
+  closeCommentPopover();
   tools_.clear();
   context_.session.removeListener(this);
   state_.removeListener(this);
@@ -176,25 +191,34 @@ void MainComponent::resized() {
 
 // --- what changed, and who changed it -------------------------------------------------
 
-void MainComponent::projectChanged(const ChangeSet& changes, const Project&) {
+void MainComponent::projectChanged(const ChangeSet& changes, const Project& before) {
   state_.prune(context_.session.project());
   if (changes.reset && context_.session.hasDirectory()) {
     settings_.addRecentProject(files::toUtf8(context_.session.directory()));
     menuItemsChanged();
   }
-  announceAgentChange(changes);
+  // A change is the agent's when it arrives through the RPC server. Without that
+  // hook from the host, anything the window did not start itself counts.
+  const bool mine = runner_.isRunning() || runner_.hasActiveWorker();
+  const bool remote = context_.remoteCommandRunning ? context_.remoteCommandRunning() : !mine;
+  if (remote && !mine) {
+    if (changes.comments && !changes.reset) announceCommentActivity(before);
+    // A comment-only change has no undo step to name.
+    if (changes.audible() || changes.transport) announceAgentChange(changes);
+  }
   lastUndoDepth_ = context_.session.undoLabels().size();
   commandManager_.commandStatusChanged();
   if (onTitleChanged) onTitleChanged();
 }
 
-void MainComponent::announceAgentChange(const ChangeSet& changes) {
-  // A change is the agent's when it arrives through the RPC server. Without that
-  // hook from the host, anything the window did not start itself counts.
-  const bool mine = runner_.isRunning() || runner_.hasActiveWorker();
-  const bool remote = context_.remoteCommandRunning ? context_.remoteCommandRunning() : !mine;
-  if (!remote || mine) return;
+void MainComponent::announceCommentActivity(const Project& before) {
+  int relevant = 0;
+  const auto lines = describeCommentActivity(before, context_.session.project(), relevant);
+  for (const auto& line : lines) runner_.report(line, false, true);
+  if (relevant > 0) lower_.flagCommentActivity();
+}
 
+void MainComponent::announceAgentChange(const ChangeSet& changes) {
   const Session& session = context_.session;
   const auto labels = session.undoLabels();
   juce::String label;
@@ -242,7 +266,115 @@ juce::Component* MainComponent::screenshotTarget(const std::string& target, cons
       state_.setLowerPane(Pane::PianoRoll);
     return lower_.pianoRoll();
   }
+  if (target == "comments") {
+    state_.setLowerPane(Pane::Comments);
+    return &lower_.comments();
+  }
+  if (target == "dialog") {
+    const auto open = tools_.find(lastTool_);
+    if (open == tools_.end()) return nullptr;
+    return open->second->getContentComponent();
+  }
   return nullptr;
+}
+
+bool MainComponent::showComment(const std::string& commentId, bool openThread) {
+  if (context_.session.project().findComment(commentId) == nullptr) return false;
+  if (!openThread) return actions::revealComment(shell_, commentId);
+  actions::openComment(shell_, commentId, nullptr, {});
+  return true;
+}
+
+void MainComponent::setTimeSelection(double start, double end, std::vector<std::string> tracks) {
+  TimeSelection selection;
+  selection.start = start;
+  selection.end = end;
+  selection.tracks = std::move(tracks);
+  state_.setTimeSelection(std::move(selection));
+  arrange_.reveal(start, -1);
+}
+
+void MainComponent::clearTimeSelection() { state_.clearTimeSelection(); }
+
+void MainComponent::composeComment() { openCommentDialog(draftFromSelection(shell_)); }
+
+// --- comments ---------------------------------------------------------------------------
+
+void MainComponent::applyCallerName() {
+  context_.commands.setCaller(CallerInfo{"human", settings_.userName()});
+}
+
+void MainComponent::askUserName() {
+  auto* window = new juce::AlertWindow(
+      "Your name",
+      "The name your comments and replies are signed with. Agents see it in comment.list and reply to it.\n"
+      "Leave it empty to use the computer's user name (" +
+          toJuce(UiSettings::defaultUserName()) + ").",
+      juce::MessageBoxIconType::NoIcon, this);
+  window->addTextEditor("name", toJuce(settings_.userName()));
+  window->addButton("Save", 1, juce::KeyPress(juce::KeyPress::returnKey));
+  window->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+  juce::Component::SafePointer<MainComponent> self(this);
+  window->enterModalState(true, juce::ModalCallbackFunction::create([self, window](int choice) {
+                            if (self == nullptr || choice != 1) return;
+                            self->settings_.setUserName(toStd(window->getTextEditorContents("name").trim()));
+                            self->applyCallerName();
+                            self->runner_.report("Comments from this window are now signed " +
+                                                 toJuce(self->settings_.userName()));
+                          }),
+                          true);
+}
+
+void MainComponent::openCommentDialog(const CommentDraft& draft) {
+  if (!runner_.has("comment.add")) {
+    runner_.report("Comments are not available in this build (no comment.add command)", true);
+    return;
+  }
+  closeCommentPopover();
+  // A new request replaces a dialog left open for another place.
+  tools_.erase("comment");
+  openTool("comment", "New comment", false, [this, draft] {
+    auto dialog = std::make_unique<CommentDialog>(shell_, draft);
+    dialog->onClose = [this] { closeTool("comment"); };
+    return dialog;
+  });
+}
+
+void MainComponent::closeCommentPopover() {
+  ++popoverGeneration_;
+  if (popoverBox_ != nullptr && popoverBox_->isCurrentlyModal(false)) popoverBox_->exitModalState(0);
+  popoverBox_.reset();
+  popoverContent_.reset();
+}
+
+void MainComponent::openCommentPopover(const std::string& commentId, juce::Component* target, juce::Rectangle<int> area) {
+  if (context_.session.project().findComment(commentId) == nullptr) return;
+  closeCommentPopover();
+  juce::Rectangle<int> where;
+  // Not isShowing(): ui.screenshot also works on a window nobody has shown.
+  if (target != nullptr && target->isVisible() && isParentOf(target))
+    where = getLocalArea(target, area.isEmpty() ? target->getLocalBounds() : area).getIntersection(getLocalBounds());
+  if (where.isEmpty() && arrange_.isVisible())
+    if (const auto flag = arrange_.commentArea(commentId); !flag.isEmpty()) where = getLocalArea(&arrange_, flag);
+  if (where.isEmpty()) {
+    // No place to point at (a comment about a whole track, a plugin or the project):
+    // under the comments strip, in the middle of the arrange view.
+    const auto arrange = arrange_.getBounds();
+    where = {arrange.getCentreX() - 1, arrange.getY() + theme::rulerHeight + theme::commentStripHeight, 2, 2};
+  }
+  popoverContent_ = std::make_unique<CommentPopover>(shell_, commentId);
+  popoverBox_ = std::make_unique<juce::CallOutBox>(*popoverContent_, where, this);
+  popoverBox_->setVisible(true);
+  // Clicking outside, Escape or the box's own buttons end the modal state; the box
+  // is deleted afterwards, never from inside its own event handling.
+  const int generation = ++popoverGeneration_;
+  juce::Component::SafePointer<MainComponent> self(this);
+  popoverBox_->enterModalState(true, juce::ModalCallbackFunction::create([self, generation](int) {
+                                 juce::MessageManager::callAsync([self, generation] {
+                                   if (self != nullptr && self->popoverGeneration_ == generation) self->closeCommentPopover();
+                                 });
+                               }),
+                               false);
 }
 
 // --- commands, menu, keyboard ---------------------------------------------------------
@@ -435,6 +567,32 @@ void MainComponent::getCommandInfo(juce::CommandID id, juce::ApplicationCommandI
       info.setInfo("Command log", "Commands run by the window and changes made by agents", "Help", 0);
       info.addDefaultKeypress(KeyPress::F1Key, none);
       break;
+    case cmdCommentSelection: {
+      const TimeSelection& selection = state_.timeSelection();
+      info.setInfo(selection.empty() ? juce::String("Add comment...")
+                                     : "Add comment on " + rangeLabel(session.project(), selection.start, selection.end) + "...",
+                   "Leave a request or a note at this exact place: the time selection, the selected clip or track",
+                   "Edit", 0);
+      info.addDefaultKeypress('m', ctrl | ModifierKeys::altModifier);
+      info.setActive(runner_.has("comment.add"));
+      break;
+    }
+    case cmdClearTimeSelection:
+      info.setInfo("Clear time selection", "Remove the highlighted range", "Edit", 0);
+      info.setActive(!state_.timeSelection().empty());
+      break;
+    case cmdToggleComments:
+      info.setInfo("Comments", "Show or hide the list of comments", "View", 0);
+      info.addDefaultKeypress('c', ctrl | shift);
+      info.setTicked(state_.lowerPane() == Pane::Comments);
+      break;
+    case cmdShowResolved:
+      info.setInfo("Show resolved comments", "Also draw resolved comments (grey) in the arrange view", "View", 0);
+      info.setTicked(state_.showResolvedComments());
+      break;
+    case cmdYourName:
+      info.setInfo("Your name (" + toJuce(settings_.userName()) + ")...", "The name your comments are signed with", "Options", 0);
+      break;
     default:
       break;
   }
@@ -499,6 +657,13 @@ bool MainComponent::perform(const InvocationInfo& info) {
     case cmdCommandLog:
       openTool("log", "Command log", true, [this] { return std::make_unique<CommandLogDialog>(shell_); });
       break;
+    case cmdCommentSelection: composeComment(); break;
+    case cmdClearTimeSelection: state_.clearTimeSelection(); break;
+    case cmdToggleComments:
+      state_.setLowerPane(state_.lowerPane() == Pane::Comments ? Pane::None : Pane::Comments);
+      break;
+    case cmdShowResolved: state_.setShowResolvedComments(!state_.showResolvedComments()); break;
+    case cmdYourName: askUserName(); break;
     default: return false;
   }
   return true;
@@ -536,15 +701,17 @@ juce::PopupMenu MainComponent::getMenuForIndex(int, const juce::String& name) {
     menu.addSubMenu("Open recent", recent);
     add({0, cmdSave, cmdSaveAs, cmdReload, 0, cmdImportMidi, cmdImportAudio, cmdRender, 0, cmdQuit});
   } else if (name == "Edit") {
-    add({cmdUndo, cmdRedo, 0, cmdCut, cmdCopy, cmdPaste, cmdDelete, cmdDuplicate, 0, cmdSplit, cmdSelectAll});
+    add({cmdUndo, cmdRedo, 0, cmdCut, cmdCopy, cmdPaste, cmdDelete, cmdDuplicate, 0, cmdSplit, cmdSelectAll, 0,
+         cmdCommentSelection, cmdClearTimeSelection});
   } else if (name == "Track") {
     add({cmdAddTrack, cmdDuplicateTrack, cmdRemoveTrack, 0, cmdMuteTrack});
   } else if (name == "View") {
-    add({cmdToggleMixer, cmdTogglePianoRoll, 0, cmdZoomIn, cmdZoomOut, cmdZoomFit, 0, cmdTracksTaller, cmdTracksShorter});
+    add({cmdToggleMixer, cmdTogglePianoRoll, cmdToggleComments, 0, cmdShowResolved, 0, cmdZoomIn, cmdZoomOut, cmdZoomFit, 0,
+         cmdTracksTaller, cmdTracksShorter});
   } else if (name == "Transport") {
     add({cmdPlayStop, cmdRecord, cmdHome, 0, cmdLoop, cmdMetronome});
   } else if (name == "Options") {
-    add({cmdDeviceSettings, cmdPluginBrowser});
+    add({cmdDeviceSettings, cmdPluginBrowser, 0, cmdYourName});
   } else if (name == "Help") {
     add({cmdCommandLog, cmdAbout});
   }
@@ -704,6 +871,7 @@ void MainComponent::openTool(const juce::String& key, const juce::String& title,
   auto window = std::make_unique<ToolWindow>(title, factory(), this, resizable);
   window->onClose = [this, key] { closeTool(key); };
   tools_[key] = std::move(window);
+  lastTool_ = key;
 }
 
 void MainComponent::closeTool(const juce::String& key) {

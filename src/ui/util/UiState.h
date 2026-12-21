@@ -18,7 +18,18 @@ double snapStep(Snap snap);
 // `beat` moved to the nearest grid line (the grid restarts at every bar line).
 double snapBeat(const Project& project, Snap snap, double beat);
 
-enum class Pane { None, Mixer, PianoRoll };
+enum class Pane { None, Mixer, PianoRoll, Comments };
+
+// A range of beats chosen in the arrange view (drag over empty lanes, or Shift+drag in
+// the ruler), optionally limited to some tracks. Comments are anchored to it; other
+// features may use it later.
+struct TimeSelection {
+  double start = 0;
+  double end = 0;
+  std::vector<std::string> tracks;  // top to bottom; empty = no track (the whole project)
+  bool empty() const { return end <= start; }
+  bool operator==(const TimeSelection&) const = default;
+};
 
 // What the window is looking at: selection, zoom, scroll, the open clip. None of it
 // is project state, and every id in it may go stale at any moment because agents
@@ -52,6 +63,16 @@ class UiState {
   // The track new things go to: the first selected one that still exists.
   std::string primaryTrack(const Project& project) const;
   void prune(const Project& project);
+
+  // Time selection. Changing it is a selection change (selectionChanged()).
+  const TimeSelection& timeSelection() const { return timeSelection_; }
+  void setTimeSelection(TimeSelection selection);
+  void clearTimeSelection() { setTimeSelection({}); }
+
+  // Resolved comments (done / won't do) are drawn in the arrange view only when this
+  // is on; the comments panel has its own filter. A view change (viewChanged()).
+  bool showResolvedComments() const { return showResolvedComments_; }
+  void setShowResolvedComments(bool show);
 
   // --- timeline view -------------------------------------------------------------
   static constexpr double kMinPixelsPerBeat = 1.5;
@@ -94,6 +115,8 @@ class UiState {
 
   std::set<std::string> selectedTracks_;
   std::set<std::string> selectedClips_;
+  TimeSelection timeSelection_;
+  bool showResolvedComments_ = false;
   Focus focus_ = Focus::Tracks;
   double pixelsPerBeat_ = 24.0;
   double scrollBeats_ = 0;

@@ -1,6 +1,8 @@
 #include "ui/arrange/FxChainPanel.h"
 
 #include "ui/Theme.h"
+#include "ui/comments/CommentButton.h"
+#include "ui/comments/CommentModel.h"
 #include "ui/util/UiText.h"
 #include "ui/util/Widgets.h"
 
@@ -31,9 +33,14 @@ class FxChainPanel::Row final : public juce::Component {
     down_.onClick = [this, index] { shell_.runner.run("fx.move", json{{"slot", slotId_}, {"index", index + 1}}); };
     remove_.setTooltip("Remove");
     remove_.onClick = [this] { shell_.runner.run("fx.remove", json{{"slot", slotId_}}); };
+    const auto open = openCommentsOnSlot(shell_.project(), slotId_);
+    comment_.setComments(static_cast<int>(open.size()), badgeColour(open));
+    comment_.setTooltip(open.empty() ? juce::String("Comment on this effect...")
+                                     : juce::String(static_cast<int>(open.size())) + " open comment(s) about this effect");
+    comment_.onClick = [this] { commentClicked(); };
     for (juce::Component* child : {static_cast<juce::Component*>(&bypass_), static_cast<juce::Component*>(&name_),
-                                   static_cast<juce::Component*>(&up_), static_cast<juce::Component*>(&down_),
-                                   static_cast<juce::Component*>(&remove_)})
+                                   static_cast<juce::Component*>(&comment_), static_cast<juce::Component*>(&up_),
+                                   static_cast<juce::Component*>(&down_), static_cast<juce::Component*>(&remove_)})
       addAndMakeVisible(child);
   }
 
@@ -43,6 +50,8 @@ class FxChainPanel::Row final : public juce::Component {
     area.removeFromLeft(4);
     remove_.setBounds(area.removeFromRight(24));
     area.removeFromRight(2);
+    comment_.setBounds(area.removeFromRight(30));
+    area.removeFromRight(2);
     down_.setBounds(area.removeFromRight(24));
     area.removeFromRight(2);
     up_.setBounds(area.removeFromRight(24));
@@ -51,10 +60,47 @@ class FxChainPanel::Row final : public juce::Component {
   }
 
  private:
+  void commentClicked() {
+    const auto ref = shell_.project().findSlot(slotId_);
+    if (!ref) return;
+    CommentDraft draft;
+    draft.anchor.track = ref.track != nullptr ? ref.track->id : std::string(kMasterId);
+    draft.anchor.slot = slotId_;
+    const auto open = openCommentsOnSlot(shell_.project(), slotId_);
+    Shell* s = &shell_;
+    // The panel is a call-out box, which closes when another window takes the focus.
+    auto* box = findParentComponentOfClass<juce::CallOutBox>();
+    if (open.empty()) {
+      if (box != nullptr) box->dismiss();
+      actions::newComment(shell_, draft);
+      return;
+    }
+    juce::PopupMenu menu;
+    juce::Component::SafePointer<juce::CallOutBox> safeBox(box);
+    menu.addItem("New comment on this effect...", [s, draft, safeBox] {
+      if (safeBox != nullptr) safeBox->dismiss();
+      actions::newComment(*s, draft);
+    });
+    menu.addSeparator();
+    for (const Comment* comment : open) {
+      const std::string id = comment->id;
+      juce::PopupMenu::Item item;
+      item.text = toJuce(id) + "  " + firstLine(comment->text, 60);
+      item.colour = commentColour(*comment);
+      item.action = [s, id, safeBox] {
+        if (safeBox != nullptr) safeBox->dismiss();
+        actions::openComment(*s, id, nullptr, {});
+      };
+      menu.addItem(item);
+    }
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&comment_));
+  }
+
   Shell& shell_;
   std::string slotId_;
   ToggleChip bypass_;
   FlatButton name_;
+  CommentButton comment_;
   FlatButton up_, down_, remove_;
 };
 
@@ -89,7 +135,8 @@ const std::vector<PluginSlot>* FxChainPanel::chain() const {
 }
 
 void FxChainPanel::projectChanged(const ChangeSet& changes, const Project&) {
-  if (changes.reset || changes.structure || !changes.slots.empty() || !changes.tracks.empty()) triggerAsyncUpdate();
+  if (changes.reset || changes.structure || !changes.slots.empty() || !changes.tracks.empty() || changes.comments)
+    triggerAsyncUpdate();
 }
 
 void FxChainPanel::rebuild() {

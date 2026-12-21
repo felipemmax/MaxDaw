@@ -1,8 +1,10 @@
 #include "cli/mcp/McpServer.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <filesystem>
 #include <iostream>
+#include <iterator>
 #include <map>
 #include <optional>
 
@@ -37,12 +39,39 @@ constexpr const char* kRenderCommand = "render";
 
 constexpr std::uintmax_t kMaxImageBytes = 4u * 1024u * 1024u;
 
+// The MCP client may give up on a tool call after about a minute; a comment wait
+// without an explicit timeout stays below that.
+constexpr double kDefaultMcpWaitSec = 45;
+
 constexpr const char* kInstructions =
     "MaxDaw is a DAW driven by commands. Call maxdaw_overview to see the open project, maxdaw_help to "
     "discover commands (no topic: all names; a group such as 'track'; a command for its params and "
     "examples) and maxdaw_run to execute one command or an atomic batch (one undo step). Ids such as "
-    "t1/c4/p2 are stable and never reused. Errors carry a code and a hint that says how to recover. "
-    "A human may be editing the same project in the MaxDaw window; project.undo reverts the last step.";
+    "t1/c4/p2/n12 are stable and never reused. Errors carry a code and a hint that says how to recover. "
+    "A human may be editing the same project in the MaxDaw window; project.undo reverts the last step.\n\n"
+    "Working with the human: they leave COMMENTS anchored to exact places (a track, a clip, a plugin or "
+    "parameter, bars, a note range) saying what to change there. Start every session by reading the open "
+    "comments assigned to you: maxdaw_comments (no arguments). Before acting on one, call maxdaw_comments "
+    "with action 'get' and its id: it returns the request, its thread and the music at that spot (notes in "
+    "notation with clip ids and note indices, instrument, plugin parameters). Do the work, then resolve it "
+    "with action 'resolve' and a one-sentence resolution saying what you changed and where. When a decision "
+    "is subjective (a sound, a voicing, how busy a part should be) do not guess: ask with action 'add', "
+    "assignee 'human', tags ['question'], anchored where it applies, and wait for the answer with action "
+    "'wait' (pass the cursor it returns to the next wait).";
+
+constexpr const char* kCommentsToolDescription =
+    "Comments anchored to exact places in the project: the work queue between the human and you. "
+    "action 'list' (default): open comments for you (status open, assignee agent; pass assignee 'any' or "
+    "status 'all' for more), compact rows sorted by position. 'get' {id}: one comment with its thread and "
+    "the music there (notes as notation + clip ids + note indices, instrument, plugin params): call it "
+    "before acting. 'add' {message, track?, clip?, slot?, param?, bars? ('5-6'), bar?, at? ('5.3'), start?/end? "
+    "(beats), pitchLow?/pitchHigh?, assignee?, tags?}: leave a note or ask the human (assignee 'human', "
+    "tags ['question']); positions are project bars/beats even with a clip, and must lie inside that clip. "
+    "'reply' {id, message}. 'resolve' {id, resolution, status? done|wontdo}: say in one sentence what you "
+    "changed. 'wait' {since?, timeoutSec?, assignee?}: blocks until someone else adds, replies to or resolves "
+    "a comment (each change carries the reply or resolution as 'text'); without 'since' it returns the cursor "
+    "and your open comments at once. Other params are those of the comment.<action> command (maxdaw_help "
+    "comment.add).";
 
 std::string dump(const json& value) { return value.dump(-1, ' ', false, json::error_handler_t::replace); }
 
@@ -83,8 +112,29 @@ json defaultTools() {
           schema::boolean("atomic", "Batch only: roll everything back when one command fails").def(true),
       })));
   tools.push_back(tool("maxdaw_overview",
-                       "Compact text outline of the open project: tempo, tracks, instruments, clips with ids.",
+                       "Compact text outline of the open project: tempo, tracks, instruments, clips with ids, and "
+                       "the open comments where they apply ('! n12 bars 5-6 → agent: ...'). Read it first, then "
+                       "work through the comments assigned to you with maxdaw_comments.",
                        schema::none()));
+
+  json comments = schema::object({
+      schema::str("action", "What to do").oneOf({"list", "get", "add", "reply", "resolve", "wait"}).def("list"),
+      schema::str("id", "Comment id (get, reply, resolve)"),
+      schema::str("message", "add/reply: what you want to say"),
+      schema::str("resolution", "resolve: one sentence saying what you changed (or why not)"),
+      schema::str("status", "list: open (default), done, wontdo, all; resolve: done (default) or wontdo"),
+      schema::str("assignee", "list/wait: whose comments (agent by default for list; 'any' = all); add: who should act"),
+      schema::str("track", "Track id or 'master'"),
+      schema::str("clip", "Clip id"),
+      schema::str("slot", "Plugin slot id"),
+      schema::any("bars", "Bars: '5' or '5-6'"),
+      schema::str("at", "A point as bar.beat: '5.3'"),
+      schema::array("tags", "add: e.g. ['question']").items(json{{"type", "string"}}),
+      schema::integer("since", "wait: the cursor returned by the previous wait"),
+      schema::num("timeoutSec", "wait: seconds to wait (default 45 here)"),
+  });
+  comments["additionalProperties"] = true;
+  tools.push_back(tool("maxdaw_comments", kCommentsToolDescription, std::move(comments)));
 
   json writeNotes = schema::object(
       {schema::str("notes", "Notes in MaxDaw notation, e.g. 'C4:q!mf E4 G4 [C4 E4 G4]:h | r:q kick:e hh hh snare'")
@@ -108,7 +158,9 @@ json defaultTools() {
 class McpServer {
  public:
   explicit McpServer(HostOptions options)
-      : options_(std::move(options)), allTools_(environmentVariable("MAXDAW_MCP_TOOLS") == "all") {}
+      : options_(std::move(options)), allTools_(environmentVariable("MAXDAW_MCP_TOOLS") == "all") {
+    identify("mcp");
+  }
 
   // Handles one incoming message; nullopt = nothing to send (a notification).
   std::optional<json> handle(const json& message) {
@@ -147,7 +199,18 @@ class McpServer {
     throw ProtocolError{kMethodNotFound, "Method not found: " + method};
   }
 
-  static json initialize(const json& params) {
+  // The name comments and undo steps are attributed to: --author / MAXDAW_AUTHOR when
+  // given, otherwise the MCP client's own name ("claude-code").
+  void identify(const std::string& clientName) {
+    const std::string name = !options_.clientName.empty() ? options_.clientName : clientName;
+    client_.setIdentity(name.empty() ? "mcp" : name, options_.clientKind);
+    // A connection made before initialize keeps the old identity: reconnect.
+    if (client_.isConnected()) client_.close();
+  }
+
+  json initialize(const json& params) {
+    if (const auto info = params.find("clientInfo"); info != params.end() && info->is_object())
+      identify(juce::String::fromUTF8(info->value("name", "").c_str()).trim().substring(0, 64).toStdString());
     std::string version = kProtocolVersions[0];
     const std::string requested = params.value("protocolVersion", "");
     for (const char* known : kProtocolVersions)
@@ -199,6 +262,7 @@ class McpServer {
         return textResult(overview.value("text", dump(overview)));
       }
       if (name == "maxdaw_run") return textResult(dump(runTool(arguments)));
+      if (name == "maxdaw_comments") return textResult(dump(commentsTool(std::move(arguments))));
       if (name == "maxdaw_write_notes") return textResult(dump(forward(kWriteNotesCommand, arguments)));
       if (name == "maxdaw_render") return renderResult(forward(kRenderCommand, arguments));
       if (name.rfind("maxdaw_", 0) != 0 && name.find('.') == std::string::npos) {
@@ -231,6 +295,37 @@ class McpServer {
           entry["params"].is_object())
         entry["params"] = withAbsolutePaths(entry["cmd"].get<std::string>(), entry["params"]);
     return callHost("batch", json{{"commands", std::move(commands)}, {"atomic", arguments.value("atomic", true)}});
+  }
+
+  // maxdaw_comments: {action, ...} -> comment.<action> with the rest as its params.
+  json commentsTool(json arguments) {
+    std::string action = "list";
+    if (const auto it = arguments.find("action"); it != arguments.end()) {
+      if (!it->is_string())
+        throw CommandError(errc::invalid, "maxdaw_comments: 'action' must be a string",
+                           "One of: list, get, add, reply, resolve, wait.");
+      action = it->get<std::string>();
+      arguments.erase(it);
+    }
+    static const char* const actions[] = {"list", "get", "add", "reply", "resolve", "wait"};
+    if (std::find(std::begin(actions), std::end(actions), action) == std::end(actions))
+      throw CommandError(errc::invalid, "maxdaw_comments: unknown action '" + action + "'",
+                         "One of: list, get, add, reply, resolve, wait. Other comment commands (set, reopen, "
+                         "remove) run through maxdaw_run.");
+    // The comment commands call it 'message' ('text' is a CLI flag); take either.
+    if (const auto it = arguments.find("text"); it != arguments.end() && !arguments.contains("message")) {
+      json value = *it;
+      arguments.erase(it);
+      arguments["message"] = std::move(value);
+    }
+    // "at" is bar.beat text; a number such as 5.3 means the same.
+    if (const auto it = arguments.find("at"); it != arguments.end() && it->is_number()) *it = it->dump();
+    if (action == "list") {
+      if (!arguments.contains("status")) arguments["status"] = "open";
+      if (!arguments.contains("assignee")) arguments["assignee"] = "agent";
+    }
+    if (action == "wait" && !arguments.contains("timeoutSec")) arguments["timeoutSec"] = kDefaultMcpWaitSec;
+    return runCommand("comment." + action, arguments);
   }
 
   // maxdaw_write_notes / maxdaw_render: the tool is a fixed name for a command.

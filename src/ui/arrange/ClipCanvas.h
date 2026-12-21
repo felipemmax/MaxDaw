@@ -7,15 +7,18 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
+#include "ui/comments/CommentMarks.h"
 #include "ui/util/Shell.h"
 
 namespace maxdaw::ui {
 
-// The arrange timeline: lanes, grid and clips, painted straight from the session
-// (no component per clip or note). A drag shows a local preview and runs ONE
-// command (or one batch) on mouse-up, so it is a single undo step.
+// The arrange timeline: lanes, grid, clips and comments, painted straight from the
+// session (no component per clip, note or comment). A drag shows a local preview and
+// runs ONE command (or one batch) on mouse-up, so it is a single undo step. Dragging
+// over empty lanes selects the clips it touches and sets the time selection.
 class ClipCanvas final : public juce::Component,
                          public juce::FileDragAndDropTarget,
+                         public juce::TooltipClient,
                          private Session::Listener,
                          private UiState::Listener {
  public:
@@ -27,8 +30,13 @@ class ClipCanvas final : public juce::Component,
   void mouseDrag(const juce::MouseEvent&) override;
   void mouseUp(const juce::MouseEvent&) override;
   void mouseMove(const juce::MouseEvent&) override;
+  void mouseExit(const juce::MouseEvent&) override;
   void mouseDoubleClick(const juce::MouseEvent&) override;
   void mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+  bool keyPressed(const juce::KeyPress&) override;
+
+  // The hovered comment's thread summary.
+  juce::String getTooltip() override;
 
   bool isInterestedInFileDrag(const juce::StringArray& files) override;
   void fileDragMove(const juce::StringArray& files, int x, int y) override;
@@ -75,6 +83,9 @@ class ClipCanvas final : public juce::Component,
   void showClipMenu(const Hit& hit);
   void showLaneMenu(int row, double beat);
 
+  void openCommentAt(const std::string& commentId);
+  void setHoveredComment(const std::string& id);
+
   Shell& shell_;
   Drag drag_ = Drag::None;
   Part dragPart_ = Part::None;
@@ -89,6 +100,9 @@ class ClipCanvas final : public juce::Component,
   juce::Rectangle<float> band_;
   std::set<std::string> bandBase_;
   std::optional<std::pair<int, double>> dropTarget_;  // (row, beat)
+  // Comment marks as last painted (hit-testing and tooltips use the same geometry).
+  std::vector<CommentMark> marks_;
+  std::string hoveredComment_;
 };
 
 }  // namespace maxdaw::ui

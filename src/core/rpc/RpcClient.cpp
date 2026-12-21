@@ -21,6 +21,8 @@ struct RpcClient::Impl {
   std::string buffer;
   std::size_t scanned = 0;
   long long nextId = 1;
+  std::string identityName;
+  std::string identityKind = "agent";
 
   [[noreturn]] void drop(const std::string& message) {
     socket.close();
@@ -83,12 +85,19 @@ void RpcClient::connect(int port, const std::string& token, int timeoutMs) {
   if (!impl_->socket.connect("127.0.0.1", port, timeoutMs))
     throw CommandError(errc::connection, "No MaxDaw host is listening on 127.0.0.1:" + std::to_string(port),
                        "Start one with 'maxdaw host start'.");
+  json auth = {{"token", token}};
+  if (!impl_->identityName.empty()) auth["client"] = json{{"name", impl_->identityName}, {"kind", impl_->identityKind}};
   try {
-    call(rpc::kAuthMethod, json{{"token", token}}, timeoutMs);
+    call(rpc::kAuthMethod, auth, timeoutMs);
   } catch (...) {
     close();
     throw;
   }
+}
+
+void RpcClient::setIdentity(std::string name, std::string kind) {
+  impl_->identityName = std::move(name);
+  impl_->identityKind = std::move(kind);
 }
 
 json RpcClient::call(const std::string& method, const json& params, int timeoutMs) {

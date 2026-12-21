@@ -1,6 +1,7 @@
 #include "ui/util/Shell.h"
 
 #include "ui/Theme.h"
+#include "ui/comments/CommentModel.h"
 #include "ui/util/UiText.h"
 
 namespace maxdaw::ui::actions {
@@ -50,6 +51,10 @@ void showInstrumentMenu(Shell& shell, const std::string& trackId, juce::Componen
       if (s->saveInstrumentAs) s->saveInstrumentAs(slotId);
     });
     menu.addItem("Remove instrument", [s, trackId] { clearInstrument(*s, trackId); });
+    CommentDraft draft;
+    draft.anchor.track = trackId;
+    draft.anchor.slot = slotId;
+    menu.addItem("Comment on this instrument...", [s, draft] { newComment(*s, draft); });
     menu.addSeparator();
   }
 

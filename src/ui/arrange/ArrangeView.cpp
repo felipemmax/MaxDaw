@@ -3,6 +3,8 @@
 #include <cmath>
 
 #include "ui/Theme.h"
+#include "ui/comments/CommentMarks.h"
+#include "ui/comments/CommentModel.h"
 
 namespace maxdaw::ui {
 
@@ -27,7 +29,8 @@ class ArrangeView::Playhead final : public juce::Component {
   }
 };
 
-ArrangeView::ArrangeView(Shell& shell) : shell_(shell), ruler_(shell), headers_(shell), canvas_(shell) {
+ArrangeView::ArrangeView(Shell& shell)
+    : shell_(shell), ruler_(shell), commentStrip_(shell), headers_(shell), canvas_(shell) {
   snapCaption_.setText("Snap", juce::dontSendNotification);
   snapCaption_.setFont(theme::font(11.0f));
   snapCaption_.setColour(juce::Label::textColourId, theme::textDim);
@@ -47,7 +50,16 @@ ArrangeView::ArrangeView(Shell& shell) : shell_(shell), ruler_(shell), headers_(
   addTrack_.onClick = [this] { shell_.runner.run("track.add"); };
   addAndMakeVisible(addTrack_);
 
+  comments_.setTooltip("Open the comments panel");
+  comments_.onClick = [this] { shell_.state.setLowerPane(Pane::Comments); };
+  addAndMakeVisible(comments_);
+  addComment_.setTooltip("Comment on the selection: the time selection, the selected clip or track (Ctrl+Alt+M)");
+  addComment_.onClick = [this] { actions::newComment(shell_, draftFromSelection(shell_)); };
+  addAndMakeVisible(addComment_);
+  updateCommentSummary();
+
   addAndMakeVisible(ruler_);
+  addAndMakeVisible(commentStrip_);
   addAndMakeVisible(headers_);
   addAndMakeVisible(canvas_);
   horizontal_.setAutoHide(false);
@@ -77,9 +89,28 @@ void ArrangeView::paint(juce::Graphics& g) {
   g.fillAll(theme::background);
   g.setColour(theme::panel);
   g.fillRect(0, 0, theme::trackHeaderWidth, theme::rulerHeight);
+  g.setColour(theme::background.darker(0.15f));
+  g.fillRect(0, theme::rulerHeight, theme::trackHeaderWidth, theme::commentStripHeight);
   g.setColour(theme::background);
   g.fillRect(0, theme::rulerHeight - 1, theme::trackHeaderWidth, 1);
+  g.fillRect(0, theme::rulerHeight + theme::commentStripHeight - 1, theme::trackHeaderWidth, 1);
   g.fillRect(theme::trackHeaderWidth - 1, 0, 1, getHeight());
+}
+
+void ArrangeView::updateCommentSummary() {
+  const Project& project = shell_.project();
+  int open = 0;
+  int forHuman = 0;
+  for (const auto& comment : project.comments) {
+    if (!comment.isOpen()) continue;
+    ++open;
+    if (comment.assignee != "agent") ++forHuman;
+  }
+  juce::String text = open == 0 ? juce::String("No open comments") : juce::String(open) + (open == 1 ? " open comment" : " open comments");
+  if (forHuman > 0) text += juce::String::fromUTF8(" \xc2\xb7 ") + juce::String(forHuman) + " for you";
+  comments_.setButtonText(text);
+  comments_.setColour(juce::TextButton::textColourOffId, forHuman > 0 ? theme::commentHuman.brighter(0.3f)
+                                                                     : (open > 0 ? theme::commentAgent : theme::textDim));
 }
 
 juce::Rectangle<int> ArrangeView::timelineArea() const {
@@ -93,11 +124,17 @@ void ArrangeView::resized() {
   snap_.setBounds(corner.removeFromRight(74));
   snapCaption_.setBounds(corner.removeFromRight(36));
 
+  constexpr int top = theme::rulerHeight + theme::commentStripHeight;
+  auto commentRow = juce::Rectangle<int>(0, theme::rulerHeight, theme::trackHeaderWidth - 1, theme::commentStripHeight - 1);
+  addComment_.setBounds(commentRow.removeFromRight(72).reduced(2, 1));
+  comments_.setBounds(commentRow.reduced(4, 1));
+
   ruler_.setBounds(timeline.withHeight(theme::rulerHeight));
-  canvas_.setBounds(timeline.withTrimmedTop(theme::rulerHeight));
-  headers_.setBounds(0, theme::rulerHeight, theme::trackHeaderWidth - 1, timeline.getHeight() - theme::rulerHeight);
+  commentStrip_.setBounds(timeline.getX(), theme::rulerHeight, timeline.getWidth(), theme::commentStripHeight);
+  canvas_.setBounds(timeline.withTrimmedTop(top));
+  headers_.setBounds(0, top, theme::trackHeaderWidth - 1, timeline.getHeight() - top);
   horizontal_.setBounds(timeline.getX(), timeline.getBottom(), timeline.getWidth(), kScrollBarSize);
-  vertical_.setBounds(timeline.getRight(), theme::rulerHeight, kScrollBarSize, timeline.getHeight() - theme::rulerHeight);
+  vertical_.setBounds(timeline.getRight(), top, kScrollBarSize, timeline.getHeight() - top);
   updateScrollBars();
   updatePlayhead(false);
 }
@@ -145,6 +182,50 @@ void ArrangeView::projectChanged(const ChangeSet& changes, const Project&) {
   }
   if (changes.reset || changes.structure || !changes.clips.empty() || changes.transport) updateScrollBars();
   if (changes.reset || changes.tempo) updatePlayhead(false);
+  if (changes.reset || changes.comments) updateCommentSummary();
+}
+
+void ArrangeView::reveal(double beat, int trackIndex) {
+  UiState& state = shell_.state;
+  const int width = canvas_.getWidth();
+  if (beat >= 0.0 && width > 0) {
+    const double x = state.beatToX(beat);
+    if (x < 0.0 || x > width - 40.0) state.setScrollBeats(std::max(0.0, beat - (width * 0.2) / state.pixelsPerBeat()));
+  }
+  const int height = canvas_.getHeight();
+  if (trackIndex >= 0 && height > 0) {
+    const int rowHeight = state.trackHeight();
+    const int rowTop = trackIndex * rowHeight;
+    if (rowTop < state.scrollY() || rowTop + rowHeight > state.scrollY() + height)
+      state.setScrollY(std::max(0, rowTop - std::max(0, height - rowHeight) / 2));
+  }
+}
+
+juce::Rectangle<int> ArrangeView::commentArea(const std::string& commentId) const {
+  const Project& project = shell_.project();
+  const UiState& state = shell_.state;
+  const auto find = [&commentId](const std::vector<CommentMark>& marks) {
+    for (const auto& mark : marks)
+      if (mark.id == commentId) return mark.flag.getSmallestIntegerContainer();
+    return juce::Rectangle<int>();
+  };
+  if (auto area = find(laneCommentMarks(project, state, {canvas_.getWidth(), canvas_.getHeight()}));
+      !area.isEmpty() && area.intersects(canvas_.getLocalBounds()))
+    return area.getIntersection(canvas_.getLocalBounds()) + canvas_.getPosition();
+  if (auto area = find(stripCommentMarks(project, state, {commentStrip_.getWidth(), commentStrip_.getHeight()}));
+      !area.isEmpty() && area.intersects(commentStrip_.getLocalBounds()))
+    return area.getIntersection(commentStrip_.getLocalBounds()) + commentStrip_.getPosition();
+  // A remark about a whole track or one of its plugins: its header.
+  if (const Comment* comment = project.findComment(commentId)) {
+    const CommentPlace place = placeOf(project, *comment);
+    if (place.trackIndex >= 0 && !place.orphaned) {
+      const int rowHeight = state.trackHeight();
+      const juce::Rectangle<int> row(headers_.getX(), headers_.getY() + place.trackIndex * rowHeight - state.scrollY(),
+                                     headers_.getWidth(), rowHeight);
+      return row.getIntersection(headers_.getBounds());
+    }
+  }
+  return {};
 }
 
 void ArrangeView::viewChanged() {

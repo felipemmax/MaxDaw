@@ -53,6 +53,8 @@ class MixerStrip final : public juce::Component {
   LevelMeter meter_{true};
   juce::Label volumeText_;
   std::string gesture_;
+  int commentCount_ = 0;  // open comments on this track (or the master)
+  juce::Colour commentColour_;
 };
 
 }  // namespace maxdaw::ui

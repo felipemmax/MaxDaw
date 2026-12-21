@@ -99,6 +99,15 @@ class PluginHost final : public PluginService,
   std::vector<std::uint8_t> stateOf(std::string_view slotId) const;
   void setStateOf(std::string_view slotId, const std::vector<std::uint8_t>& state);
 
+  // A VST3 plugin hands parameter and program changes made by the host
+  // (plugin.setParam, plugin.setProgram) to its audio processor only in its next
+  // process call, and its saved state and the values the processor derives (a
+  // program's parameters) come from that processor. While nothing plays no process
+  // call comes, so this makes an empty one (0 samples: the VST3 way of flushing
+  // parameters) under the processor's callback lock. No-op for other formats and
+  // unprepared plugins. Message thread.
+  void flushParameters(std::string_view slotId) const;
+
   // --- editor windows --------------------------------------------------------------
   // {slot, title, width, height, generic?, alreadyOpen?}
   json showEditor(std::string_view slotId);
@@ -126,6 +135,7 @@ class PluginHost final : public PluginService,
   Instance& requireLoaded(std::string_view slotId) const;
   static void applyState(Instance& instance, const std::vector<std::uint8_t>& state);
   static std::vector<std::uint8_t> readState(Instance& instance);
+  static void flush(Instance& instance);
 
   Session& session_;
   PluginCatalog catalog_;
