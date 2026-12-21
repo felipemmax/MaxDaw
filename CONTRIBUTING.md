@@ -41,7 +41,9 @@ applies to everyone).
 6. Changed a command? Run `scripts/gen-docs.ps1` and commit `docs/COMMANDS.md`; a test
    fails when it is stale.
 7. If code and `docs/ARCHITECTURE.md` disagree, fix one of them in the same change.
-8. Run `scripts/test.ps1` and open a pull request describing what changed and why.
+8. Add a line under `## [Unreleased]` in [`CHANGELOG.md`](CHANGELOG.md) for anything a
+   user would notice (Added / Changed / Fixed / Removed).
+9. Run `scripts/test.ps1` and open a pull request describing what changed and why.
 
 Comments explain constraints that are not obvious from the code, nothing else.
 
@@ -56,6 +58,31 @@ build/bin/maxdaw --instance dev host stop --discard
 ```
 
 Always stop the hosts you started.
+
+## Releasing (maintainers)
+
+1. Set the new version in `CMakeLists.txt` (`project(MaxDaw VERSION x.y.z)`).
+2. In `CHANGELOG.md`, rename `## [Unreleased]` to `## [x.y.z] - <date>`, add a new empty
+   `## [Unreleased]` above it and update the links at the bottom.
+3. Commit, then tag and push:
+
+   ```powershell
+   git tag vx.y.z
+   git push origin main vx.y.z
+   ```
+
+The [Release workflow](.github/workflows/release.yml) checks that the tag, `CMakeLists.txt`
+and `CHANGELOG.md` agree, builds portable binaries (static MSVC runtime), runs the tests,
+packages `MaxDaw-x.y.z-windows-x64.zip` and publishes a GitHub release whose notes are that
+version's changelog section. People watching the repository's releases are notified.
+
+To try the package locally:
+
+```powershell
+scripts/build.ps1 -BuildDir build-release -Config Release -StaticRuntime
+scripts/package.ps1 -BuildDir build-release           # -> dist/
+scripts/release-notes.ps1 -Version x.y.z              # the notes the release will get
+```
 
 ## License of contributions
 

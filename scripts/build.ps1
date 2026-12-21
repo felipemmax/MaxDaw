@@ -6,6 +6,7 @@
   scripts/build.ps1                          # build everything into ./build
   scripts/build.ps1 -Target maxdaw_core_tests
   scripts/build.ps1 -BuildDir build-agent2 -Config Debug
+  scripts/build.ps1 -BuildDir build-release -Config Release -StaticRuntime   # portable binaries
 
 .NOTES
   Idempotent: configures only when the build directory is new, the configuration
@@ -17,7 +18,9 @@ param(
     [ValidateSet('Debug', 'Release', 'RelWithDebInfo', 'MinSizeRel')]
     [string]$Config = 'RelWithDebInfo',
     [string]$Target = '',
-    [switch]$Reconfigure
+    [switch]$Reconfigure,
+    # Link the MSVC runtime statically, so the binaries run without the VC++ Redistributable.
+    [switch]$StaticRuntime
 )
 
 . (Join-Path $PSScriptRoot 'MaxDawEnv.ps1')
@@ -31,12 +34,15 @@ $needsConfigure = $Reconfigure -or -not (Test-Path $cache) -or -not (Test-Path (
 if (-not $needsConfigure) {
     $cachedType = Select-String -Path $cache -Pattern '^CMAKE_BUILD_TYPE:[A-Z]+=(.*)$' | Select-Object -First 1
     if (-not $cachedType -or $cachedType.Matches[0].Groups[1].Value -ne $Config) { $needsConfigure = $true }
+    $cachedStatic = Select-String -Path $cache -Pattern '^MAXDAW_STATIC_RUNTIME:BOOL=ON$' -Quiet
+    if ([bool]$cachedStatic -ne [bool]$StaticRuntime) { $needsConfigure = $true }
 }
 
 if ($needsConfigure) {
     Write-Host "== configure ($Config) -> $build"
     & $tools.CMake -S $repo -B $build -G Ninja `
         "-DCMAKE_BUILD_TYPE=$Config" `
+        "-DMAXDAW_STATIC_RUNTIME=$(if ($StaticRuntime) { 'ON' } else { 'OFF' })" `
         "-DCMAKE_MAKE_PROGRAM=$($tools.Ninja)" `
         '-DCMAKE_C_COMPILER=cl.exe' '-DCMAKE_CXX_COMPILER=cl.exe'
     if ($LASTEXITCODE -ne 0) { Write-Error "configure failed (exit $LASTEXITCODE)"; exit $LASTEXITCODE }

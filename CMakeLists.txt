@@ -21,6 +21,12 @@ endforeach()
 
 option(MAXDAW_BUILD_TESTS "Build the Catch2 test executables" ON)
 option(MAXDAW_WARNINGS_AS_ERRORS "Treat warnings in MaxDaw code as errors" OFF)
+option(MAXDAW_STATIC_RUNTIME "Link the MSVC runtime statically (portable release binaries)" OFF)
+
+# Must be set before any target exists, dependencies included.
+if(MAXDAW_STATIC_RUNTIME)
+  set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
 
 # VST2 hosting (wired up in cmake/MaxDawTargets.cmake). The VST2 interface headers
 # come from FST, fetched like the other dependencies, unless MAXDAW_VST2_SDK_DIR names

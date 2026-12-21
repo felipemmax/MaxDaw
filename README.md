@@ -9,6 +9,7 @@
   <img alt="JUCE 8" src="https://img.shields.io/badge/JUCE-8-72dcf7">
   <img alt="Platform: Windows" src="https://img.shields.io/badge/platform-Windows-555">
   <img alt="MCP server" src="https://img.shields.io/badge/MCP-server-46a758">
+  <a href="https://github.com/felipemmax/MaxDaw/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/felipemmax/MaxDaw?color=4f9dde&label=download"></a>
 </p>
 
 <p align="center">
@@ -56,9 +57,19 @@ hear. MaxDaw is designed around that:
 > audio engine, built-in instruments, plugin hosting, render and the main GUI views work.
 > Expect rough edges and breaking changes. Windows only for now.
 
-## Install
+## Download (just use it)
 
-There are no binary releases yet; build from source.
+1. Go to the **[latest release](https://github.com/felipemmax/MaxDaw/releases/latest)** and
+   download `MaxDaw-<version>-windows-x64.zip`.
+2. Unzip it anywhere (your Desktop, `C:\Programs\MaxDaw`, a USB stick…).
+3. Double-click **`MaxDaw-App.exe`**. Nothing to install, no extra runtime needed.
+
+Windows 10/11, x64. Windows SmartScreen may warn the first time because the program is not
+signed: click *More info → Run anyway*. The zip also has `maxdaw.exe` for the command line
+and MCP, the demo project and a short `README.txt`. To update, replace the folder with the
+new one; your projects and settings are stored elsewhere.
+
+## Build from source
 
 **Requirements**
 
@@ -84,7 +95,9 @@ The binaries land in `build/bin`:
 | `maxdaw-host.exe` | Owns the project, audio engine, plugins and the window. Started for you when needed. |
 | `maxdaw.exe` | Thin client: the CLI and the MCP server. Talks to the host over local JSON-RPC. |
 
-Add `build/bin` to your `PATH` to type `maxdaw` from anywhere.
+Add `build/bin` to your `PATH` to type `maxdaw` from anywhere. To make the same portable
+zip as the Releases page: `scripts/build.ps1 -BuildDir build-release -Config Release
+-StaticRuntime`, then `scripts/package.ps1`.
 
 ## Your first song in two minutes
 
@@ -175,11 +188,21 @@ stderr as `{"error":{"code","message","hint"}}`, and the exit code is 0 ok, 1 co
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Processes, RPC, project model, threading, undo — the contract |
 | [`AGENTS.md`](AGENTS.md) | Building, testing and adding commands; written for coding agents |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | How to contribute |
+| [`CHANGELOG.md`](CHANGELOG.md) | What changed in each version |
+
+## Staying up to date
+
+- **[CHANGELOG.md](CHANGELOG.md)** lists what changed in every version; each
+  [release](https://github.com/felipemmax/MaxDaw/releases) shows its part as release notes.
+- **Get notified:** on the repository page click **Watch → Custom → Releases**, and GitHub
+  will tell you (by e-mail or in your notifications) whenever a new version comes out.
+- **Feed reader:** subscribe to <https://github.com/felipemmax/MaxDaw/releases.atom>.
+- **Every change, not only releases:** <https://github.com/felipemmax/MaxDaw/commits/main.atom>.
 
 ## Roadmap
 
 - macOS and Linux builds
-- Binary releases and an installer
+- An installer and code signing
 - Audio clip editing (warp, fades, comping)
 - More built-in instruments and effects
 - CLAP plugin support

@@ -21,3 +21,6 @@ Desktop.ini
 
 # local agent state
 .claude/settings.local.json
+
+# packaged releases (scripts/package.ps1)
+/dist/

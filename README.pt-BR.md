@@ -8,6 +8,7 @@
   <img alt="C++20" src="https://img.shields.io/badge/C%2B%2B-20-8f6cf2">
   <img alt="JUCE 8" src="https://img.shields.io/badge/JUCE-8-72dcf7">
   <img alt="Plataforma: Windows" src="https://img.shields.io/badge/plataforma-Windows-555">
+  <a href="https://github.com/felipemmax/MaxDaw/releases/latest"><img alt="Última versão" src="https://img.shields.io/github/v/release/felipemmax/MaxDaw?color=4f9dde&label=download"></a>
 </p>
 
 <p align="center">
@@ -56,9 +57,19 @@ escutam. O MaxDaw foi desenhado em torno disso:
 > motor de áudio, instrumentos internos, plugins, render e as telas principais funcionam.
 > Espere arestas e mudanças incompatíveis. Por enquanto só Windows.
 
-## Instalação
+## Download (só quero usar)
 
-Ainda não há binários prontos; compile a partir do código.
+1. Entre na **[última versão](https://github.com/felipemmax/MaxDaw/releases/latest)** e
+   baixe `MaxDaw-<versão>-windows-x64.zip`.
+2. Descompacte onde quiser (Área de Trabalho, `C:\Programas\MaxDaw`, um pendrive…).
+3. Dê dois cliques em **`MaxDaw-App.exe`**. Não precisa instalar nada.
+
+Windows 10/11, x64. Na primeira vez o Windows SmartScreen pode avisar que o programa não é
+assinado: clique em *Mais informações → Executar assim mesmo*. O zip também traz o
+`maxdaw.exe` (linha de comando e MCP), o projeto demo e um `README.txt` curto. Para
+atualizar, troque a pasta pela nova; seus projetos e configurações ficam em outro lugar.
+
+## Compilar a partir do código
 
 **Requisitos**
 
@@ -84,7 +95,9 @@ Os executáveis ficam em `build/bin`:
 | `maxdaw-host.exe` | Dono do projeto, do motor de áudio, dos plugins e da janela. É iniciado sozinho quando preciso. |
 | `maxdaw.exe` | Cliente leve: a CLI e o servidor MCP. Conversa com o host por JSON-RPC local. |
 
-Coloque `build/bin` no `PATH` para usar `maxdaw` de qualquer pasta.
+Coloque `build/bin` no `PATH` para usar `maxdaw` de qualquer pasta. Para gerar o mesmo zip
+portátil da página de Releases: `scripts/build.ps1 -BuildDir build-release -Config Release
+-StaticRuntime` e depois `scripts/package.ps1`.
 
 ## Sua primeira música em dois minutos
 
@@ -175,13 +188,23 @@ como um único passo de desfazer.
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Processos, RPC, modelo, threads, desfazer — o contrato |
 | [`AGENTS.md`](AGENTS.md) | Compilar, testar e criar comandos; escrito para agentes de código |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | Como contribuir |
+| [`CHANGELOG.md`](CHANGELOG.md) | O que mudou em cada versão |
 
 A documentação técnica está em inglês.
+
+## Acompanhando as atualizações
+
+- O **[CHANGELOG.md](CHANGELOG.md)** lista o que mudou em cada versão; cada
+  [release](https://github.com/felipemmax/MaxDaw/releases) mostra a sua parte como notas.
+- **Receber aviso:** na página do repositório clique em **Watch → Custom → Releases**; o
+  GitHub avisa (por e-mail ou nas notificações) sempre que sair uma versão nova.
+- **Leitor de feeds (RSS):** assine <https://github.com/felipemmax/MaxDaw/releases.atom>.
+- **Toda mudança, não só versões:** <https://github.com/felipemmax/MaxDaw/commits/main.atom>.
 
 ## Próximos passos
 
 - Builds para macOS e Linux
-- Binários prontos e instalador
+- Instalador e assinatura de código
 - Edição de clipes de áudio (warp, fades, comping)
 - Mais instrumentos e efeitos internos
 - Suporte a plugins CLAP

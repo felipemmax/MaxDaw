@@ -117,4 +117,6 @@ never `Engine.cpp`. Dependency direction: `core <- engine <- ui <- host`, `core 
   scripts are CRLF).
 * Comments explain constraints that are not obvious from the code, nothing else.
 * If code and `docs/ARCHITECTURE.md` disagree, fix one of them in the same change.
+* User-visible changes get a line under `## [Unreleased]` in `CHANGELOG.md`; releases are
+  published by pushing a `v<version>` tag (see "Releasing" in `CONTRIBUTING.md`).
 * Tests never need third-party plugins or an audio device.

@@ -1,0 +1,73 @@
+name: Release
+
+# Push a tag like v0.2.0 to publish a release. Before tagging:
+#   1. set project(MaxDaw VERSION 0.2.0) in CMakeLists.txt
+#   2. move the CHANGELOG.md entries from [Unreleased] to a "## [0.2.0] - <date>" section
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-2022
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check version and changelog
+        id: version
+        shell: pwsh
+        run: |
+          $version = '${{ github.ref_name }}'.TrimStart('v')
+          $cmake = (Select-String -Path CMakeLists.txt -Pattern 'project\(MaxDaw VERSION ([0-9.]+)').Matches[0].Groups[1].Value
+          if ($cmake -ne $version) { Write-Error "Tag is v$version but CMakeLists.txt says $cmake."; exit 1 }
+          scripts/release-notes.ps1 -Version $version -OutFile "$env:RUNNER_TEMP/notes.md"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          "version=$version" >> $env:GITHUB_OUTPUT
+
+      - name: Cache dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            .deps/*-src
+            .deps/*.stamp
+          key: deps-${{ runner.os }}-${{ hashFiles('cmake/MaxDawDependencies.cmake') }}
+
+      - name: Build (portable, static runtime)
+        shell: pwsh
+        run: scripts/build.ps1 -BuildDir build-release -Config Release -StaticRuntime
+
+      - name: Test
+        shell: pwsh
+        env:
+          MAXDAW_DATA_DIR: ${{ runner.temp }}\maxdaw-data
+        run: scripts/test.ps1 -BuildDir build-release
+
+      - name: Package
+        shell: pwsh
+        run: scripts/package.ps1 -BuildDir build-release -Version ${{ steps.version.outputs.version }}
+
+      - name: Publish release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = '${{ steps.version.outputs.version }}'
+          $zip = "dist/MaxDaw-$version-windows-x64.zip"
+          $notes = Get-Content "$env:RUNNER_TEMP/notes.md" -Raw -Encoding utf8
+          $footer = @"
+
+          ---
+
+          ### Download
+
+          **[MaxDaw-$version-windows-x64.zip](https://github.com/${{ github.repository }}/releases/download/v$version/MaxDaw-$version-windows-x64.zip)**: unzip it anywhere and double-click ``MaxDaw-App.exe``. Nothing to install. Windows 10/11, x64.
+
+          Windows SmartScreen may warn because the program is not signed: click *More info → Run anyway*.
+          Full history: [CHANGELOG.md](https://github.com/${{ github.repository }}/blob/v$version/CHANGELOG.md).
+          "@
+          Set-Content -Path "$env:RUNNER_TEMP/release.md" -Value ($notes + ($footer -replace '(?m)^          ', '')) -Encoding utf8
+          gh release create "v$version" $zip "$zip.sha256" --title "MaxDaw $version" --notes-file "$env:RUNNER_TEMP/release.md" --verify-tag --latest
