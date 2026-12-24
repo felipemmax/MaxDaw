@@ -11,6 +11,8 @@ notified of new versions, click **Watch → Custom → Releases** on the
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-24
+
 ### Added
 
 - Sidechain: `fx.setSidechain --slot p9 --from t1` lets one track drive an effect on
@@ -135,7 +137,8 @@ First public release. Windows x64 only.
   with replies and resolution, for human/agent collaboration.
 - Portable Windows build on the Releases page (`MaxDaw-App.exe`, no installer needed).
 
-[Unreleased]: https://github.com/felipemmax/MaxDaw/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/felipemmax/MaxDaw/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/felipemmax/MaxDaw/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/felipemmax/MaxDaw/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/felipemmax/MaxDaw/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/felipemmax/MaxDaw/releases/tag/v0.1.0
