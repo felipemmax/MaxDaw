@@ -42,7 +42,10 @@ class Checker {
       finite("marker " + marker.id, "beat", marker.beat);
       if (!(marker.length >= 0)) add("marker " + marker.id + ": length must be >= 0");
     }
-    for (const auto& slot : project_.master.fx) checkSlot(slot, "master");
+    for (const auto& slot : project_.master.fx) {
+      checkSlot(slot, "master");
+      checkEffectRouting(slot, "master", kMasterId);
+    }
     range("master", "volumeDb", project_.master.volumeDb, limits::minVolumeDb, limits::maxVolumeDb);
     for (const auto& track : project_.tracks) checkTrack(track);
     checkRouting();
@@ -129,6 +132,31 @@ class Checker {
     if (slot.plugin.empty()) add(owner + " slot " + slot.id + ": plugin is empty");
   }
 
+  // `where` names the owner in messages; `ownerId` is its track id, or "master".
+  void checkEffectRouting(const PluginSlot& slot, const std::string& where, const std::string& ownerId) {
+    if (!slot.outputs.empty()) add(where + " slot " + slot.id + ": only an instrument can route extra outputs");
+    if (slot.sidechain.empty()) return;
+    if (slot.sidechain == ownerId)
+      add(where + " slot " + slot.id + ": the sidechain source cannot be the track the effect is on");
+    else if (project_.findTrack(slot.sidechain) == nullptr)
+      add(where + " slot " + slot.id + ": sidechain '" + slot.sidechain + "' is not a track id");
+  }
+
+  void checkInstrumentRouting(const PluginSlot& slot, const std::string& where, const std::string& ownerId) {
+    if (!slot.sidechain.empty()) add(where + " slot " + slot.id + ": only an effect can have a sidechain source");
+    std::set<int> seen;
+    for (const auto& route : slot.outputs) {
+      const std::string label = where + " slot " + slot.id + " output " + std::to_string(route.output);
+      if (route.output < 2 || route.output > limits::maxPluginOutputs)
+        add(label + ": an extra output is numbered 2.." + std::to_string(limits::maxPluginOutputs) + " (1 is the main output)");
+      if (!seen.insert(route.output).second) add(label + ": routed twice; an output plays into one track");
+      if (route.to == ownerId)
+        add(label + ": cannot play into the instrument's own track");
+      else if (project_.findTrack(route.to) == nullptr)
+        add(label + ": destination '" + route.to + "' is not a track id");
+    }
+  }
+
   void checkClip(const Clip& clip, const std::string& trackId) {
     checkId(clip.id, idPrefix::clip, "clip");
     const std::string where = "clip " + clip.id + " (track " + trackId + ")";
@@ -195,8 +223,14 @@ class Checker {
       else if (project_.findTrack(send.to) == nullptr)
         add(where + " send " + send.id + ": destination '" + send.to + "' is not a track id");
     }
-    if (track.instrument) checkSlot(*track.instrument, where);
-    for (const auto& slot : track.fx) checkSlot(slot, where);
+    if (track.instrument) {
+      checkSlot(*track.instrument, where);
+      checkInstrumentRouting(*track.instrument, where, track.id);
+    }
+    for (const auto& slot : track.fx) {
+      checkSlot(slot, where);
+      checkEffectRouting(slot, where, track.id);
+    }
     for (const auto& lane : track.automation) {
       checkId(lane.id, idPrefix::automation, "automation lane");
       if (lane.target.empty()) add(where + " automation " + lane.id + ": target is empty");
@@ -245,7 +279,7 @@ class Checker {
 
   void checkRouting() {
     if (!routingOrder(project_))
-      add("routing: track outputs and sends form a cycle; a track may not feed itself through a bus");
+      add("routing: outputs, sends, sidechains and extra plugin outputs form a cycle; a track may not feed itself");
   }
 
   const Project& project_;
@@ -301,6 +335,12 @@ std::optional<std::vector<std::string>> routingOrder(const Project& project) {
     const auto& track = project.tracks[i];
     if (track.output != kMasterId) addEdge(i, track.output);
     for (const auto& send : track.sends) addEdge(i, send.to);
+    if (track.instrument)
+      for (const auto& route : track.instrument->outputs) addEdge(i, route.to);
+    for (const auto& slot : track.fx) {
+      const auto source = slot.sidechain.empty() ? indexOf.end() : indexOf.find(slot.sidechain);
+      if (source != indexOf.end()) addEdge(source->second, track.id);
+    }
   }
 
   std::vector<std::string> order;

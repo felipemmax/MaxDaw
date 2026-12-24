@@ -85,6 +85,10 @@ bool soloExcluded(const Project& project, const Track& track) {
   return anySolo && !track.solo;
 }
 
+// Whether an instrument plays into other tracks too: its notes may sound there instead
+// of on its own track, so the track being quiet says nothing about a single note.
+bool playsElsewhere(const Track& track) { return track.instrument && !track.instrument->outputs.empty(); }
+
 // A track whose instrument should be heard in the render: not muted, not left out by
 // solo, fader up, an instrument that is not bypassed.
 bool expectsSound(const Project& project, const Track& track) {
@@ -153,6 +157,15 @@ void reportTracks(const Project& project, const OfflineRenderOutput& audio, cons
     extra["notes"] = notes.size();
     // A slot that did not load is already a graph warning.
     if (!expectsSound(project, *track) || loadedSlots.count(track->instrument->id) == 0) continue;
+    if (playsElsewhere(*track)) {
+      const auto& routes = track->instrument->outputs;
+      const auto heard = [&](const std::string& id) {
+        const auto at = std::find(trackIds.begin(), trackIds.end(), id);
+        const auto index = static_cast<std::size_t>(at - trackIds.begin());
+        return index < audio.trackLevels.size() && !audio.trackLevels[index].toJson()["silent"].get<bool>();
+      };
+      if (std::any_of(routes.begin(), routes.end(), [&](const OutputRoute& route) { return heard(route.to); })) continue;
+    }
     const std::string label = track->id + " \"" + track->name + "\" (" + pluginName(track->instrument->plugin) + ")";
     if (level.toJson()["silent"].get<bool>()) {
       warnings.push_back(label + " rendered silent although " + std::to_string(notes.size()) +
@@ -161,7 +174,7 @@ void reportTracks(const Project& project, const OfflineRenderOutput& audio, cons
                          "settlingSec), or the notes are outside what its patch plays.");
       continue;
     }
-    if (level.envelope.empty()) continue;
+    if (level.envelope.empty() || playsElsewhere(*track)) continue;
 
     // Notes heard on their own (nothing else of the track starts during their first
     // moment) whose start stayed silent: outside the patch's range, most likely.

@@ -27,8 +27,16 @@ json trackSetInstrument(PluginHost& host, CommandContext& context, const json& p
 
   json result = {{"track", track.id}};
   if (track.instrument) result["replaced"] = track.instrument->id;
+  // Extra outputs belong to the plugin: another sound of the same one keeps them.
+  const auto dropOutputs = [&] {
+    if (!track.instrument || track.instrument->outputs.empty()) return;
+    json dropped = json::array();
+    for (const auto& route : track.instrument->outputs) dropped.push_back({{"output", route.output}, {"to", route.to}});
+    result["removedOutputs"] = std::move(dropped);
+  };
   if (none) {
     if (!track.instrument) throw CommandError(errc::state, "Track " + track.id + " has no instrument");
+    dropOutputs();
     track.instrument.reset();
     result["slot"] = nullptr;
     return result;
@@ -61,6 +69,10 @@ json trackSetInstrument(PluginHost& host, CommandContext& context, const json& p
   slot.plugin = info.id;
   // Loaded now, so a plugin that cannot start fails this command and nothing changes.
   host.preload(slot, hasState ? &state : nullptr);
+  if (track.instrument && track.instrument->plugin == slot.plugin)
+    slot.outputs = track.instrument->outputs;
+  else
+    dropOutputs();
   track.instrument = slot;
 
   result["slot"] = slot.id;

@@ -112,8 +112,8 @@ class PluginHost final : public PluginService,
   // The latency the graph compensates for this slot (the stereo adapter's, which
   // follows the plugin's). Same errors as requireProcessor.
   int latencySamples(std::string_view slotId) const;
-  // [{slot, plugin, owner, role, preset?, program?, loaded, error?, loadMs?,
-  // latencySamples?, settlingSec?, editor?}] for every slot of `project`; program is
+  // [{slot, plugin, owner, role, preset?, sidechain?, outputs?, program?, loaded, error?,
+  // loadMs?, latencySamples?, settlingSec?, editor?}] for every slot of `project`; program is
   // the plugin's current factory program (programName). settlingSec: seconds until a freshly loaded
   // instrument has settled (an offline render started now waits that long).
   json slotStatus(const Project& project) const;

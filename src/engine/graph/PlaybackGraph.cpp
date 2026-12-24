@@ -6,6 +6,7 @@
 
 #include "core/model/Validation.h"
 #include "core/util/Files.h"
+#include "engine/plugins/PluginBuses.h"
 #include "engine/plugins/PluginPlayHead.h"
 #include "engine/plugins/StereoAdapter.h"
 
@@ -246,15 +247,6 @@ struct MasterRuntime {
   Meter meter;
 };
 
-struct SlotNode {
-  std::string id;
-  std::shared_ptr<juce::AudioProcessor> processor;
-  bool bypass = false;
-  int channels = 2;
-  int latency = 0;
-  bool active() const { return processor != nullptr && !bypass; }
-};
-
 enum class LaneKind { Volume, Pan, Mute, Parameter };
 
 struct Lane {
@@ -283,6 +275,37 @@ struct Edge {
   bool open = true;     // solo logic lets this edge through
   bool enabled = true;  // false: dropped at compile (no such destination, or it would close a cycle)
   std::shared_ptr<EdgeState> state;
+};
+
+// An instrument output beyond the main one, playing into another track.
+struct ExtraOutput {
+  int number = 2;
+  BusSpan span;
+  Edge edge;
+};
+
+struct SlotNode {
+  std::string id;
+  std::shared_ptr<juce::AudioProcessor> processor;
+  bool bypass = false;
+  int channels = 2;
+  int latency = 0;
+  // Effects: the sidechain input and the track that feeds it (-1 = nothing: silence).
+  BusSpan sidechain;
+  int sidechainSource = -1;
+  std::shared_ptr<EdgeState> sidechainState;
+  std::vector<ExtraOutput> outputs;  // instruments
+  bool active() const { return processor != nullptr && !bypass; }
+
+  // False while the processor's buses are not the ones this graph was compiled for (it
+  // is being laid out for the next graph). Audio thread, under the callback lock.
+  bool laidOutAsCompiled() const {
+    return processChannels(*processor) == channels &&
+           (sidechain.count == 0 || sidechainSpan(*processor) == sidechain) &&
+           std::all_of(outputs.begin(), outputs.end(), [this](const ExtraOutput& extra) {
+             return extra.span.count == 0 || outputSpan(*processor, extra.number) == extra.span;
+           });
+  }
 };
 
 bool equalsIgnoreCase(const juce::String& a, const std::string& b) {
@@ -441,6 +464,7 @@ struct PlaybackGraph::Scratch {
   juce::AudioBuffer<float> edge;
   juce::AudioBuffer<float> source;  // instrument output and clips, before the own-delay
   juce::AudioBuffer<float> wide;    // for processors with more than two channels
+  juce::AudioBuffer<float> silence;
   std::vector<float> fileLeft, fileRight;
   juce::MidiBuffer emptyMidi;
 };
@@ -454,8 +478,10 @@ struct PlaybackGraph::Detail {
   std::map<std::string, std::shared_ptr<EdgeState>> edgeStates;
   SincCache sincTables;
 
+  // False when the slot was skipped (left/right may be anything then). An extra output
+  // is in scratch.wide, at its span, until the next runSlot.
   bool runSlot(const GraphConfig& config, const SlotNode& slot, float* left, float* right, int n,
-               juce::MidiBuffer& midi);
+               juce::MidiBuffer& midi, const float* keyLeft = nullptr, const float* keyRight = nullptr);
   void renderClip(const GraphConfig& config, const AudioClipNode& clip, std::int64_t position, float* left,
                   float* right, int n);
 };
@@ -512,9 +538,20 @@ std::shared_ptr<const PlaybackGraph> PlaybackGraph::compile(const CompileInput& 
     node.bypass = slot.bypass;
     if (input.instances != nullptr) node.processor = input.instances->processorFor(slot.id);
     if (node.processor != nullptr) {
-      node.channels =
-          std::max(node.processor->getTotalNumInputChannels(), node.processor->getTotalNumOutputChannels());
+      node.channels = processChannels(*node.processor);
       node.latency = node.bypass ? 0 : latencyOf(*node.processor);
+      if (!slot.sidechain.empty()) {
+        node.sidechain = sidechainSpan(*node.processor);
+        if (node.sidechain.count == 0)
+          graph->warnings_.push_back("slot " + slot.id + " (" + slot.plugin + ") did not open a sidechain input; " +
+                                     slot.sidechain + " does not reach it");
+      }
+      for (const auto& route : slot.outputs) {
+        node.outputs.push_back({route.output, outputSpan(*node.processor, route.output), {}});
+        if (node.outputs.back().span.count == 0)
+          graph->warnings_.push_back("slot " + slot.id + " (" + slot.plugin + ") did not open output " +
+                                     std::to_string(route.output) + "; track " + route.to + " gets nothing from it");
+      }
     } else if (input.instances != nullptr) {
       graph->warnings_.push_back("slot " + slot.id + " (" + slot.plugin + ") has no live plugin instance");
     }
@@ -616,20 +653,55 @@ std::shared_ptr<const PlaybackGraph> PlaybackGraph::compile(const CompileInput& 
       edge.enabled = edge.destination >= 0 && edge.destination != static_cast<int>(i);
       node.sends.push_back(edge);
     }
+    if (node.instrument) {
+      // makeSlot listed the outputs in the order of the slot's routes.
+      for (std::size_t o = 0; o < node.instrument->outputs.size(); ++o) {
+        ExtraOutput& extra = node.instrument->outputs[o];
+        extra.edge.destination = indexOf(track.instrument->outputs[o].to);
+        extra.edge.enabled =
+            extra.span.count > 0 && extra.edge.destination >= 0 && extra.edge.destination != static_cast<int>(i);
+      }
+    }
   }
+  // Tracks with an effect keyed by track i.
+  std::vector<std::vector<std::size_t>> keyedBy(trackCount);
+  const auto findSource = [&](SlotNode& node, const PluginSlot& slot) {
+    if (node.sidechain.count > 0) node.sidechainSource = graph->trackIndex(slot.sidechain);
+    return node.sidechainSource;
+  };
+  for (std::size_t i = 0; i < trackCount; ++i) {
+    for (std::size_t s = 0; s < graph->nodes_[i].fx.size(); ++s) {
+      SlotNode& slot = graph->nodes_[i].fx[s];
+      const int source = findSource(slot, project.tracks[i].fx[s]);
+      if (source == static_cast<int>(i))
+        slot.sidechainSource = -1;
+      else if (source >= 0)
+        keyedBy[static_cast<std::size_t>(source)].push_back(i);
+    }
+  }
+  for (std::size_t s = 0; s < detail.masterFx.size(); ++s) findSource(detail.masterFx[s], project.master.fx[s]);
 
-  // Edges into another track: the output when it goes to a bus, and the live sends.
+  // Edges into another track: the output when it goes to a bus, the live sends, and the
+  // extra outputs of the instrument.
+  const auto forEachExtraOutput = [&](std::size_t i, const auto& fn) {
+    if (!graph->nodes_[i].instrument) return;
+    for (auto& extra : graph->nodes_[i].instrument->outputs)
+      if (extra.edge.enabled) fn(extra);
+  };
   const auto forEachTrackEdge = [&](std::size_t i, const auto& fn) {
     TrackNode& node = graph->nodes_[i];
     if (node.output.destination >= 0) fn(node.output);
     for (auto& edge : node.sends)
       if (edge.enabled) fn(edge);
+    forEachExtraOutput(i, [&](ExtraOutput& extra) { fn(extra.edge); });
   };
 
   // Kahn's algorithm, picking the lowest track index first so the order is stable.
   std::vector<int> pending(trackCount, 0);
-  for (std::size_t i = 0; i < trackCount; ++i)
+  for (std::size_t i = 0; i < trackCount; ++i) {
     forEachTrackEdge(i, [&](Edge& edge) { ++pending[static_cast<std::size_t>(edge.destination)]; });
+    for (const std::size_t keyed : keyedBy[i]) ++pending[keyed];
+  }
   std::vector<bool> placed(trackCount, false);
   std::vector<int> rank(trackCount, 0);
   while (graph->order_.size() < trackCount) {
@@ -647,6 +719,7 @@ std::shared_ptr<const PlaybackGraph> PlaybackGraph::compile(const CompileInput& 
     rank[index] = static_cast<int>(graph->order_.size());
     graph->order_.push_back(next);
     forEachTrackEdge(index, [&](Edge& edge) { --pending[static_cast<std::size_t>(edge.destination)]; });
+    for (const std::size_t keyed : keyedBy[index]) --pending[keyed];
   }
   // An edge that points backwards in the order can only come from a broken cycle.
   for (std::size_t i = 0; i < trackCount; ++i) {
@@ -655,6 +728,11 @@ std::shared_ptr<const PlaybackGraph> PlaybackGraph::compile(const CompileInput& 
       node.output.destination = -1;
     for (auto& edge : node.sends)
       if (edge.enabled && rank[static_cast<std::size_t>(edge.destination)] < rank[i]) edge.enabled = false;
+    forEachExtraOutput(i, [&](ExtraOutput& extra) {
+      if (rank[static_cast<std::size_t>(extra.edge.destination)] < rank[i]) extra.edge.enabled = false;
+    });
+    for (auto& slot : node.fx)
+      if (slot.sidechainSource >= 0 && rank[static_cast<std::size_t>(slot.sidechainSource)] > rank[i]) slot.sidechainSource = -1;
   }
 
   // --- solo ----------------------------------------------------------------------
@@ -689,22 +767,35 @@ std::shared_ptr<const PlaybackGraph> PlaybackGraph::compile(const CompileInput& 
   }
 
   // --- latency compensation -----------------------------------------------------------
+  // The latency of a chain; `input` grows until no sidechain signal arrives after the
+  // signal it keys, when the chain starts `before` samples late already.
+  const auto chainLatency = [&](const std::vector<SlotNode>& chain, int before, int& input) {
+    int latency = before;
+    for (const auto& slot : chain) {
+      if (slot.sidechainSource >= 0)
+        input = std::max(input, graph->nodes_[static_cast<std::size_t>(slot.sidechainSource)].outputLatency - latency);
+      latency += slot.latency;
+    }
+    return latency;
+  };
   int masterInput = 0;
   for (const int index : graph->order_) {
     const auto i = static_cast<std::size_t>(index);
     TrackNode& node = graph->nodes_[i];
-    int chain = 0;
-    if (node.instrument) chain += node.instrument->latency;
-    for (const auto& slot : node.fx) chain += slot.latency;
+    const int own = node.instrument ? node.instrument->latency : 0;
+    const int chain = chainLatency(node.fx, own, node.inputLatency);
     node.outputLatency = node.inputLatency + chain;
     if (node.output.destination < 0) masterInput = std::max(masterInput, node.outputLatency);
-    forEachTrackEdge(i, [&](Edge& edge) {
+    const auto arrivesAt = [&](const Edge& edge, int latency) {
       TrackNode& destination = graph->nodes_[static_cast<std::size_t>(edge.destination)];
-      destination.inputLatency = std::max(destination.inputLatency, node.outputLatency);
-    });
+      destination.inputLatency = std::max(destination.inputLatency, latency);
+    };
+    if (node.output.destination >= 0) arrivesAt(node.output, node.outputLatency);
+    for (const auto& edge : node.sends)
+      if (edge.enabled) arrivesAt(edge, node.outputLatency);
+    forEachExtraOutput(i, [&](ExtraOutput& extra) { arrivesAt(extra.edge, own); });
   }
-  int masterChain = 0;
-  for (const auto& slot : detail.masterFx) masterChain += slot.latency;
+  const int masterChain = chainLatency(detail.masterFx, 0, masterInput);
   graph->totalLatency_ = masterInput + masterChain;
 
   const auto edgeState = [&](const std::string& key, int delay) {
@@ -720,6 +811,15 @@ std::shared_ptr<const PlaybackGraph> PlaybackGraph::compile(const CompileInput& 
     detail.edgeStates[key] = state;
     return state;
   };
+  const auto keyStates = [&](std::vector<SlotNode>& chain, int latency) {
+    for (auto& slot : chain) {
+      if (slot.sidechainSource >= 0) {
+        const int source = graph->nodes_[static_cast<std::size_t>(slot.sidechainSource)].outputLatency;
+        slot.sidechainState = edgeState(slot.id + "<", std::max(0, latency - source));
+      }
+      latency += slot.latency;
+    }
+  };
   for (std::size_t i = 0; i < trackCount; ++i) {
     TrackNode& node = graph->nodes_[i];
     const auto arrival = [&](int destination) {
@@ -734,7 +834,14 @@ std::shared_ptr<const PlaybackGraph> PlaybackGraph::compile(const CompileInput& 
                              std::max(0, arrival(edge.destination) - node.outputLatency));
     }
     if (node.inputLatency > 0) node.ownDelay = edgeState(node.id + ">own", node.inputLatency);
+    const int own = node.instrument ? node.instrument->latency : 0;
+    forEachExtraOutput(i, [&](ExtraOutput& extra) {
+      extra.edge.state = edgeState(node.instrument->id + ">" + std::to_string(extra.number),
+                                   std::max(0, arrival(extra.edge.destination) - own));
+    });
+    keyStates(node.fx, node.inputLatency + own);
   }
+  keyStates(detail.masterFx, masterInput);
 
   // --- scratch --------------------------------------------------------------------
   Scratch& scratch = detail.scratch;
@@ -742,10 +849,12 @@ std::shared_ptr<const PlaybackGraph> PlaybackGraph::compile(const CompileInput& 
   scratch.edge.setSize(2, maxBlock);
   scratch.source.setSize(2, maxBlock);
   scratch.wide.setSize(maxChannels, maxBlock);
+  scratch.silence.setSize(1, maxBlock);
   scratch.master.clear();
   scratch.edge.clear();
   scratch.source.clear();
   scratch.wide.clear();
+  scratch.silence.clear();
   const auto fileFrames =
       static_cast<std::size_t>(std::ceil(maxBlock * maxRatio)) + static_cast<std::size_t>(2 * maxHalfWidth + 8);
   scratch.fileLeft.assign(fileFrames, 0.0f);
@@ -759,7 +868,7 @@ std::shared_ptr<const PlaybackGraph> PlaybackGraph::compile(const CompileInput& 
 // ---------------------------------------------------------------------------------
 
 bool PlaybackGraph::Detail::runSlot(const GraphConfig& config, const SlotNode& slot, float* left, float* right, int n,
-                                    juce::MidiBuffer& midi) {
+                                    juce::MidiBuffer& midi, const float* keyLeft, const float* keyRight) {
   juce::AudioProcessor& processor = *slot.processor;
   // The callback lock is how JUCE keeps a processor's state changes away from its
   // processBlock. Realtime never waits for it: a busy processor is skipped this block.
@@ -773,7 +882,7 @@ bool PlaybackGraph::Detail::runSlot(const GraphConfig& config, const SlotNode& s
     ~Unlock() { section.exit(); }
   } unlock{lock};
 
-  if (processor.isSuspended() || slot.channels <= 0) return false;
+  if (processor.isSuspended() || slot.channels <= 0 || !slot.laidOutAsCompiled()) return false;
   if (slot.channels == 2) {
     float* channels[2] = {left, right};
     juce::AudioBuffer<float> view(channels, 2, n);
@@ -790,6 +899,15 @@ bool PlaybackGraph::Detail::runSlot(const GraphConfig& config, const SlotNode& s
     view.clear();
     view.copyFrom(0, 0, left, n);
     view.copyFrom(1, 0, right, n);
+    if (keyLeft != nullptr && slot.sidechain.count > 0) {
+      view.copyFrom(slot.sidechain.first, 0, keyLeft, n);
+      if (slot.sidechain.count > 1) {
+        view.copyFrom(slot.sidechain.first + 1, 0, keyRight, n);
+      } else {
+        view.addFrom(slot.sidechain.first, 0, keyRight, n);
+        view.applyGain(slot.sidechain.first, 0, n, 0.5f);
+      }
+    }
     processor.processBlock(view, midi);
     std::memcpy(left, view.getReadPointer(0), bytesFor(n));
     std::memcpy(right, view.getReadPointer(1), bytesFor(n));
@@ -960,6 +1078,19 @@ void PlaybackGraph::process(const ProcessArgs& args) const {
     addTo(destR, edgeR, n);
   };
 
+  // Runs an effect over left/right. The source of its sidechain has been processed
+  // already (order_), and its buffer keeps the post-FX signal until the block ends.
+  const auto runEffect = [&](const SlotNode& slot, float* left, float* right, juce::MidiBuffer& midi) {
+    const bool keyed = slot.sidechainState != nullptr;
+    if (keyed) {
+      const auto& source = nodes_[static_cast<std::size_t>(slot.sidechainSource)].runtime->buffer;
+      std::memcpy(edgeL, source.getReadPointer(0), bytesFor(n));
+      std::memcpy(edgeR, source.getReadPointer(1), bytesFor(n));
+      slot.sidechainState->delay.process(edgeL, edgeR, n);
+    }
+    if (slot.active()) detail.runSlot(config_, slot, left, right, n, midi, keyed ? edgeL : nullptr, keyed ? edgeR : nullptr);
+  };
+
   for (const int index : order_) {
     const TrackNode& node = nodes_[static_cast<std::size_t>(index)];
     TrackRuntime& runtime = *node.runtime;
@@ -1100,15 +1231,26 @@ void PlaybackGraph::process(const ProcessArgs& args) const {
     std::memcpy(trackR, runtime.input.getReadPointer(1), bytesFor(n));
 
     const bool hasClips = !sequence.audioClips.empty();
-    if (hasInstrument || hasClips || node.ownDelay != nullptr) {
+    const bool hasExtraOutputs = node.instrument && !node.instrument->outputs.empty();
+    if (hasInstrument || hasClips || hasExtraOutputs || node.ownDelay != nullptr) {
       float* sourceL = scratch.source.getWritePointer(0);
       float* sourceR = scratch.source.getWritePointer(1);
       std::memset(sourceL, 0, bytesFor(n));
       std::memset(sourceR, 0, bytesFor(n));
-      if (hasInstrument && !detail.runSlot(config_, *node.instrument, sourceL, sourceR, n, midi)) {
+      const bool played = hasInstrument && detail.runSlot(config_, *node.instrument, sourceL, sourceR, n, midi);
+      if (hasInstrument && !played) {
         std::memset(sourceL, 0, bytesFor(n));
         std::memset(sourceR, 0, bytesFor(n));
         runtime.carryReleases();
+      }
+      if (hasExtraOutputs) {
+        for (const auto& extra : node.instrument->outputs) {
+          if (!extra.edge.enabled) continue;
+          const float* silence = scratch.silence.getReadPointer(0);
+          const float* extraL = played ? scratch.wide.getReadPointer(extra.span.first) : silence;
+          const float* extraR = played ? scratch.wide.getReadPointer(extra.span.first + (extra.span.count > 1 ? 1 : 0)) : silence;
+          sendEdge(extra.edge, extraL, extraR, 1.0f, 1.0f, nullptr, -1);
+        }
       }
       if (args.playing)
         for (const auto& clip : sequence.audioClips) detail.renderClip(config_, clip, position, sourceL, sourceR, n);
@@ -1117,8 +1259,7 @@ void PlaybackGraph::process(const ProcessArgs& args) const {
       addTo(trackR, sourceR, n);
     }
 
-    for (const auto& slot : node.fx)
-      if (slot.active()) detail.runSlot(config_, slot, trackL, trackR, n, midi);
+    for (const auto& slot : node.fx) runEffect(slot, trackL, trackR, midi);
 
     // --- automation, fader, pan, sends, output ---------------------------------------------
     double volumeDb = node.volumeDb;
@@ -1186,9 +1327,8 @@ void PlaybackGraph::process(const ProcessArgs& args) const {
 
   // --- master ----------------------------------------------------------------------
   for (const auto& slot : detail.masterFx) {
-    if (!slot.active()) continue;
     scratch.emptyMidi.clear();
-    detail.runSlot(config_, slot, masterL, masterR, n, scratch.emptyMidi);
+    runEffect(slot, masterL, masterR, scratch.emptyMidi);
   }
   MasterRuntime& master = *detail.master;
   const float masterGain = dbToGain(detail.masterVolumeDb);

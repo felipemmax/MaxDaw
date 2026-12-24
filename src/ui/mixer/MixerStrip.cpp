@@ -3,6 +3,7 @@
 #include "ui/Theme.h"
 #include "ui/arrange/FxChainPanel.h"
 #include "ui/comments/CommentModel.h"
+#include "ui/util/PluginRoutes.h"
 #include "ui/util/UiText.h"
 
 namespace maxdaw::ui {
@@ -141,6 +142,13 @@ void MixerStrip::refresh() {
       sendRows.push_back({juce::String::fromUTF8("\xe2\x86\x92 ") + targetName + "  " + formatDb(send.gainDb) + (send.pre ? " pre" : ""),
                           false, false});
     }
+    if (t->instrument)
+      for (const auto& route : t->instrument->outputs) {
+        const Track* target = project.findTrack(route.to);
+        sendRows.push_back({"Out " + juce::String(route.output) + juce::String::fromUTF8(" \xe2\x86\x92 ") +
+                                (target != nullptr ? toJuce(target->name) : toJuce(route.to)),
+                            false, false});
+      }
     sendRows.push_back({"+ Send", true, true});
     sends_.setRows(std::move(sendRows));
   }
@@ -148,7 +156,8 @@ void MixerStrip::refresh() {
   std::vector<StripRows::Row> fxRows;
   const auto slotRow = [&](const PluginSlot& slot, const juce::String& text) {
     const auto comments = openCommentsOnSlot(project, slot.id);
-    return StripRows::Row{text, slot.bypass, false, static_cast<int>(comments.size()), badgeColour(comments)};
+    return StripRows::Row{text, slot.bypass, false, static_cast<int>(comments.size()), badgeColour(comments),
+                          slot.sidechain.empty() ? juce::String() : juce::String("SC")};
   };
   if (!isMaster()) {
     if (const Track* t = track(); t != nullptr && t->instrument)
@@ -292,7 +301,9 @@ void MixerStrip::fxRowClicked(int index, const juce::MouseEvent& e) {
     menu.addItem("Save to instrument library...", [s, slotId] {
       if (s->saveInstrumentAs) s->saveInstrumentAs(slotId);
     });
+    addBusesSubMenu(shell_, menu, slotId);
   } else {
+    addBusesSubMenu(shell_, menu, slotId);
     const bool bypassed = slot.bypass;
     menu.addItem("Bypass", true, bypassed, [s, slotId, bypassed] { s->runner.run("fx.set", json{{"slot", slotId}, {"bypass", !bypassed}}); });
     menu.addItem("Remove", [s, slotId] { s->runner.run("fx.remove", json{{"slot", slotId}}); });
@@ -322,7 +333,18 @@ void MixerStrip::showAddSendMenu() {
 void MixerStrip::sendRowClicked(int index, const juce::MouseEvent&) {
   const Track* t = track();
   if (t == nullptr) return;
-  if (index < 0 || index >= static_cast<int>(t->sends.size())) {
+  // The rows are: sends + routed outputs of the instrument + "+ Send" (see refresh).
+  const int sends = static_cast<int>(t->sends.size());
+  const int outputs = t->instrument ? static_cast<int>(t->instrument->outputs.size()) : 0;
+  if (index >= sends && index < sends + outputs) {
+    const int output = t->instrument->outputs[static_cast<std::size_t>(index - sends)].output;
+    juce::PopupMenu menu;
+    menu.addSectionHeader("Output " + juce::String(output) + " of " + slotDisplayName(*t->instrument));
+    addOutputItems(shell_, menu, t->instrument->id, output);
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&sends_));
+    return;
+  }
+  if (index < 0 || index >= sends) {
     showAddSendMenu();
     return;
   }

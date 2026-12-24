@@ -20,6 +20,8 @@
 //   * deterministic: no unseeded randomness and no wall-clock state; after reset()
 //     the same input produces the same output, so offline renders are reproducible;
 //   * stereo main output; effects take a stereo main input, instruments none;
+//   * a sidechain input or extra outputs are stereo too and off by default; with all of
+//     them off a device sounds as if it had none;
 //   * state is a small JSON document {"device", "program", "params": {id: value}}
 //     in real-world units, so it stays readable and survives added parameters
 //     (plus the exact 0..1 values, so a reloaded project renders identically).
@@ -62,9 +64,15 @@ struct Program {
   int rangeHigh = 127;
 };
 
+// Buses of a device beyond its main ones (engine/plugins/PluginBuses.h turns them on).
+struct ExtraBuses {
+  bool sidechain = false;            // effects: a sidechain input
+  std::vector<std::string> outputs;  // instruments: names of outputs 2, 3, ...
+};
+
 class BuiltinDevice : public juce::AudioProcessor {
  public:
-  BuiltinDevice(std::string deviceName, std::string displayName, bool instrument);
+  BuiltinDevice(std::string deviceName, std::string displayName, bool instrument, const ExtraBuses& extra = {});
 
   const std::string& deviceName() const { return deviceName_; }  // "synth" in "builtin:synth"
   bool isInstrument() const { return instrument_; }
@@ -114,7 +122,7 @@ class BuiltinDevice : public juce::AudioProcessor {
   virtual void restoreExtraState(const json&) {}
 
  private:
-  static BusesProperties busesFor(bool instrument);
+  static BusesProperties busesFor(bool instrument, const ExtraBuses& extra);
   void resetParameters();
   void setRealValue(const std::string& id, float value);
 

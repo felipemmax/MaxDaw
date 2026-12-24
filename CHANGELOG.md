@@ -11,6 +11,18 @@ notified of new versions, click **Watch → Custom → Releases** on the
 
 ## [Unreleased]
 
+### Added
+
+- Sidechain: `fx.setSidechain --slot p9 --from t1` lets one track drive an effect on
+  another, such as a kick ducking a pad. Works with `builtin:compressor` and with
+  third-party effects that have a sidechain input, and is delay-compensated.
+- Separate outputs of an instrument: `plugin.setOutput --slot p1 --output 2 --to new` puts
+  an extra output on its own track. `builtin:drums` has one per group of pieces (kick,
+  snare, hi-hat, toms, cymbals, percussion); multi-output samplers work too.
+- `plugin.buses` lists a plugin's sidechain input or outputs and where they are routed.
+- In the window: "Sidechain from" and "Outputs" in the menus of effects and instruments, an
+  "SC" button in the FX chain, and routed outputs among a mixer strip's sends.
+
 ## [0.2.0] - 2026-12-21
 
 ### Added

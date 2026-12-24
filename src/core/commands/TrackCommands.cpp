@@ -80,10 +80,18 @@ json trackRemove(CommandContext& context, const json& params) {
 
   project.tracks.erase(project.tracks.begin() + project.trackIndex(id));
 
-  // Nothing may keep pointing at a track that is gone: buses fall back to master,
-  // sends to it disappear.
+  // Nothing may keep pointing at a track that is gone: buses fall back to master;
+  // sends to it, sidechains from it and plugin outputs into it disappear.
   json rerouted = json::array();
   json droppedSends = json::array();
+  json droppedSidechains = json::array();
+  json droppedOutputs = json::array();
+  const auto dropSidechain = [&](PluginSlot& slot) {
+    if (slot.sidechain != id) return;
+    slot.sidechain.clear();
+    droppedSidechains.push_back(slot.id);
+  };
+  for (auto& slot : project.master.fx) dropSidechain(slot);
   for (auto& track : project.tracks) {
     if (track.output == id) {
       track.output = kMasterId;
@@ -94,9 +102,18 @@ json trackRemove(CommandContext& context, const json& params) {
     track.sends.erase(std::remove_if(track.sends.begin(), track.sends.end(),
                                      [&](const Send& send) { return send.to == id; }),
                       track.sends.end());
+    for (auto& slot : track.fx) dropSidechain(slot);
+    if (!track.instrument) continue;
+    auto& routes = track.instrument->outputs;
+    for (const auto& route : routes)
+      if (route.to == id) droppedOutputs.push_back({{"slot", track.instrument->id}, {"output", route.output}});
+    routes.erase(std::remove_if(routes.begin(), routes.end(), [&](const OutputRoute& route) { return route.to == id; }),
+                 routes.end());
   }
   if (!rerouted.empty()) result["reroutedToMaster"] = rerouted;
   if (!droppedSends.empty()) result["removedSends"] = droppedSends;
+  if (!droppedSidechains.empty()) result["removedSidechains"] = droppedSidechains;
+  if (!droppedOutputs.empty()) result["removedOutputs"] = droppedOutputs;
   return result;
 }
 

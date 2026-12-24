@@ -170,6 +170,16 @@ PluginSlot readSlot(const json& value, const std::string& path) {
   slot.bypass = reader.boolean("bypass", false);
   slot.state = reader.string("state");
   slot.preset = reader.string("preset");
+  slot.sidechain = reader.string("sidechain");
+  slot.outputs = readArray<OutputRoute>(reader.array("outputs"), reader.child("outputs"),
+                                        [](const json& element, const std::string& elementPath) {
+                                          ObjectReader routeReader(element, elementPath);
+                                          OutputRoute route;
+                                          route.output = routeReader.smallInteger("output", 0);
+                                          route.to = routeReader.string("to");
+                                          route.extra = routeReader.extra();
+                                          return route;
+                                        });
   slot.extra = reader.extra();
   return slot;
 }
@@ -374,6 +384,18 @@ ordered_json slotToJson(const PluginSlot& slot) {
   j["bypass"] = slot.bypass;
   if (!slot.state.empty()) j["state"] = slot.state;
   if (!slot.preset.empty()) j["preset"] = slot.preset;
+  if (!slot.sidechain.empty()) j["sidechain"] = slot.sidechain;
+  if (!slot.outputs.empty()) {
+    ordered_json outputs = ordered_json::array();
+    for (const auto& route : slot.outputs) {
+      ordered_json r;
+      r["output"] = route.output;
+      r["to"] = route.to;
+      appendExtra(r, route.extra);
+      outputs.push_back(std::move(r));
+    }
+    j["outputs"] = std::move(outputs);
+  }
   appendExtra(j, slot.extra);
   return j;
 }

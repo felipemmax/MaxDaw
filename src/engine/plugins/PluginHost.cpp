@@ -151,7 +151,8 @@ std::string vst3VersionOf(const std::string& vst2File, const std::vector<PluginI
   return {};
 }
 
-// Main output stereo, every other bus off; effects keep a stereo main input.
+// Main output stereo, every other bus off (PluginBuses.h turns on what the project
+// routes); effects keep a stereo main input.
 // Returns false when the plugin refuses, in which case it gets a StereoAdapter.
 bool layOutAsStereo(juce::AudioProcessor& processor, bool instrument) {
   const auto stereo = juce::AudioChannelSet::stereo();
@@ -640,6 +641,8 @@ json PluginHost::slotStatus(const Project& project) const {
     json j = {{"slot", slot.id}, {"plugin", slot.plugin}, {"owner", owner}, {"role", role}};
     if (slot.bypass) j["bypass"] = true;
     if (!slot.preset.empty()) j["preset"] = slot.preset;
+    if (!slot.sidechain.empty()) j["sidechain"] = slot.sidechain;
+    for (const auto& route : slot.outputs) j["outputs"].push_back({{"output", route.output}, {"to", route.to}});
     // The loaded program, when it says more than the preset name.
     if (const std::string program = programName(slot.id); !program.empty() && program != slot.preset) j["program"] = program;
     const Instance* instance = find(slot.id);

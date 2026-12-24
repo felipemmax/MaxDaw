@@ -783,6 +783,23 @@ maxdaw fx.set --slot p4 --bypass
 maxdaw fx.set --slot p4 --no-bypass
 ```
 
+### fx.setSidechain
+
+Drive an effect's sidechain input from another track (ducking). *(undoable)*
+
+The classic use: a compressor on the pad or bass listens to the kick, so every kick pushes the pad down. The source is taken after its effects and before its fader, pan, mute and solo: a muted 'ghost' kick track still ducks. Its own sound is not added to the effect's track. builtin:compressor listens to the sidechain as soon as one is connected; a third-party plugin usually also has a switch for it (External / Side Chain) among its parameters. plugin.buses shows whether a loaded plugin has a sidechain input.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `slot` (or `id`) | string | required | Effect slot id, e.g. p4 (on a track or on the master) |
+| `from` | string |  | Id of the track that drives it, e.g. the kick's |
+| `none` | boolean |  | Disconnect the sidechain |
+
+```
+maxdaw fx.setSidechain --slot p4 --from t1
+maxdaw fx.setSidechain --slot p4 --none
+```
+
 ## general
 
 ### help
@@ -1259,6 +1276,20 @@ maxdaw note.set --clip c3 --index 2 --pitch 67 --vel 110
 
 ## plugin
 
+### plugin.buses
+
+A plugin's sidechain input or outputs, and the tracks they are routed to.
+
+Effect: sidechain {name, from}, or null when the plugin has none. Instrument: outputs [{output, name, channels, to}], where to is the track it plays into (null: not routed, so not heard). open: false marks a routed bus the plugin refused to open.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `slot` (or `id`) | string | required | Plugin slot id, e.g. p3 (see plugin.slots) |
+
+```
+maxdaw plugin.buses --slot p1
+```
+
 ### plugin.closeEditor
 
 Close a plugin's editor window.
@@ -1400,6 +1431,25 @@ Captures what the plugin draws, including OpenGL/Direct2D content. Opens the edi
 maxdaw plugin.screenshot --slot p1 --file C:/Music/kontakt.png
 ```
 
+### plugin.setOutput
+
+Send an extra output of an instrument to its own track. *(undoable)*
+
+Lets one instrument be mixed as several tracks: the kick, snare and hats of a drum kit, or the parts of a multitimbral sampler. The output arrives on the track like a bus input, before the track's effects, and no longer passes the instrument's own track (its fader, effects and mute do not touch it). 'new' creates the track below the instrument's, named after the output. builtin:drums has an output per group of pieces; what is routed leaves its main output. In a third-party sampler, assign the sounds to its outputs in the plugin itself (plugin.showEditor).
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `output` | integer | required | Output number from plugin.buses (1 is the main output); min 2; max 256 |
+| `slot` (or `id`) | string | required | Instrument slot id, e.g. p1 |
+| `none` | boolean |  | Stop routing this output |
+| `to` | string |  | Track id, or 'new' to create a track for it |
+
+```
+maxdaw plugin.setOutput --slot p1 --output 2 --to new
+maxdaw plugin.setOutput --slot p1 --output 3 --to t5
+maxdaw plugin.setOutput --slot p1 --output 2 --none
+```
+
 ### plugin.setParam
 
 Set a plugin parameter by index or name, as 0..1 value or display text.
@@ -1451,7 +1501,7 @@ maxdaw plugin.showEditor --slot p1
 
 Every plugin slot of the project: owner, plugin, loaded or why not.
 
-Rows: {slot, plugin, owner, role, bypass?, preset?, program?, loaded, error?, loadMs?, latencySamples?, settlingSec?, editor?}. preset: the instrument-library sound the slot was set up with; program: the factory program the plugin is on now (plugins with more than one). latencySamples: what the graph compensates for the slot. settlingSec (only while > 0): seconds until a freshly loaded sample player has settled; an offline render started now pre-rolls that long first.
+Rows: {slot, plugin, owner, role, bypass?, preset?, sidechain?, outputs?, program?, loaded, error?, loadMs?, latencySamples?, settlingSec?, editor?}. sidechain, outputs: routes made with fx.setSidechain and plugin.setOutput. preset: the instrument-library sound the slot was set up with; program: the factory program the plugin is on now (plugins with more than one). latencySamples: what the graph compensates for the slot. settlingSec (only while > 0): seconds until a freshly loaded sample player has settled; an offline render started now pre-rolls that long first.
 
 ```
 maxdaw plugin.slots

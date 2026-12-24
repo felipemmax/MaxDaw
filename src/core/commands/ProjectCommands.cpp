@@ -63,6 +63,8 @@ std::string slotText(const PluginSlot& slot, const PluginService* plugins) {
     if (const std::string program = plugins->programName(slot.id); !program.empty() && program != slot.preset)
       out += " program " + quote(program);
   if (slot.bypass) out += " (bypassed)";
+  if (!slot.sidechain.empty()) out += " sidechain " + slot.sidechain;
+  for (const auto& route : slot.outputs) out += " out " + std::to_string(route.output) + " -> " + route.to;
   return out;
 }
 

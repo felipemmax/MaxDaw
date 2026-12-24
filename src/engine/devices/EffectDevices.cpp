@@ -7,9 +7,11 @@
 #include "engine/devices/BuiltinDevice.h"
 #include "engine/devices/Devices.h"
 #include "engine/devices/DspUtil.h"
+#include "engine/plugins/PluginBuses.h"
 
 // The built-in effects: gain, eq, compressor, limiter, reverb, delay, chorus.
-// All are stereo in / stereo out and start from silence after reset().
+// All are stereo in / stereo out and start from silence after reset(). The compressor
+// also has a sidechain input.
 
 namespace maxdaw::devices {
 
@@ -126,7 +128,7 @@ class EqDevice final : public BuiltinDevice {
 // --- builtin:compressor -------------------------------------------------------------
 class CompressorDevice final : public BuiltinDevice {
  public:
-  CompressorDevice() : BuiltinDevice("compressor", "MaxDaw Compressor", false) {
+  CompressorDevice() : BuiltinDevice("compressor", "MaxDaw Compressor", false, {.sidechain = true}) {
     threshold_ = addFloat("threshold", "Threshold", -60, 0, -18, "dB");
     ratio_ = addFloat("ratio", "Ratio", 1, 20, 4, ":1", 4);
     attack_ = addFloat("attack", "Attack", 0.1f, 200, 10, "ms", 15);
@@ -153,8 +155,13 @@ class CompressorDevice final : public BuiltinDevice {
     const float mix = mix_->get();
     float* left = buffer.getWritePointer(0);
     float* right = buffer.getWritePointer(1);
+    // With the sidechain on, its signal is measured instead of the one compressed.
+    const BusSpan key = sidechainSpan(*this);
+    const bool keyed = key.count == 2 && key.first + 2 <= buffer.getNumChannels();
+    const float* keyLeft = keyed ? buffer.getReadPointer(key.first) : left;
+    const float* keyRight = keyed ? buffer.getReadPointer(key.first + 1) : right;
     for (int i = 0; i < buffer.getNumSamples(); ++i) {
-      const float peak = std::max(std::abs(left[i]), std::abs(right[i]));
+      const float peak = std::max(std::abs(keyLeft[i]), std::abs(keyRight[i]));
       const float over = dsp::gainToDb(peak) - threshold;
       // Soft knee: quadratic blend across `knee` dB centred on the threshold.
       float target = 0.0f;

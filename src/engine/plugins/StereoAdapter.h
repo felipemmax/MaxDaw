@@ -4,10 +4,15 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
+#include "engine/plugins/PluginBuses.h"
+
 // PluginInstances promises the graph stereo processors. Nearly every plugin can be
 // laid out that way (main output stereo, other buses off). For the few that cannot
 // (mono-only output, an input bus that will not switch off), this wrapper presents
 // a plain stereo processor and does the channel mapping around the real one.
+//
+// The plugin's sidechain input and extra outputs appear as stereo buses of the adapter,
+// off until applyBusRequest (PluginBuses.h) turns them on; a mono one is widened.
 //
 // The adapter reports the plugin's latency as its own, from construction on and
 // whenever the plugin changes it (after prepareToPlay, a state or mode change, or
@@ -19,11 +24,7 @@ namespace maxdaw {
 class StereoAdapter final : public juce::AudioProcessor, private juce::AudioProcessorListener {
  public:
   StereoAdapter(std::unique_ptr<juce::AudioProcessor> inner, bool instrument)
-      : juce::AudioProcessor(instrument ? BusesProperties().withOutput("Output", juce::AudioChannelSet::stereo(), true)
-                                        : BusesProperties()
-                                              .withInput("Input", juce::AudioChannelSet::stereo(), true)
-                                              .withOutput("Output", juce::AudioChannelSet::stereo(), true)),
-        inner_(std::move(inner)) {
+      : juce::AudioProcessor(busesAround(*inner, instrument)), inner_(std::move(inner)) {
     followLatency();
     inner_->addListener(this);
   }
@@ -45,7 +46,11 @@ class StereoAdapter final : public juce::AudioProcessor, private juce::AudioProc
   bool isMidiEffect() const override { return false; }
   double getTailLengthSeconds() const override { return inner_->getTailLengthSeconds(); }
   bool isBusesLayoutSupported(const BusesLayout& layouts) const override {
-    return layouts.getMainOutputChannelSet() == juce::AudioChannelSet::stereo();
+    if (layouts.getMainOutputChannelSet() != juce::AudioChannelSet::stereo()) return false;
+    for (const auto* buses : {&layouts.inputBuses, &layouts.outputBuses})
+      for (int i = 1; i < buses->size(); ++i)
+        if (const auto& set = buses->getReference(i); !set.isDisabled() && set != juce::AudioChannelSet::stereo()) return false;
+    return true;
   }
 
   void prepareToPlay(double sampleRate, int samplesPerBlock) override {
@@ -77,6 +82,16 @@ class StereoAdapter final : public juce::AudioProcessor, private juce::AudioProc
     const int outputs = inner_->getTotalNumOutputChannels();
     scratch_.clear();
     for (int ch = 0; ch < juce::jmin(2, inputs, buffer.getNumChannels()); ++ch) scratch_.copyFrom(ch, 0, buffer, ch, 0, numSamples);
+    if (const BusSpan key = sidechainSpan(*this), wanted = sidechainSpan(*inner_);
+        key.count == 2 && wanted.count > 0 && key.first + 2 <= buffer.getNumChannels()) {
+      scratch_.copyFrom(wanted.first, 0, buffer, key.first, 0, numSamples);
+      if (wanted.count > 1) {
+        scratch_.copyFrom(wanted.first + 1, 0, buffer, key.first + 1, 0, numSamples);
+      } else {
+        scratch_.addFrom(wanted.first, 0, buffer, key.first + 1, 0, numSamples);
+        scratch_.applyGain(wanted.first, 0, numSamples, 0.5f);
+      }
+    }
     juce::AudioBuffer<float> view(scratch_.getArrayOfWritePointers(), scratch_.getNumChannels(), numSamples);
     inner_->processBlock(view, midi);
     for (int ch = 0; ch < buffer.getNumChannels(); ++ch) {
@@ -86,6 +101,13 @@ class StereoAdapter final : public juce::AudioProcessor, private juce::AudioProc
         buffer.copyFrom(ch, 0, scratch_, source, 0, numSamples);
       else
         buffer.clear(ch, 0, numSamples);
+    }
+    for (int output = 2; output <= getBusCount(false); ++output) {
+      const BusSpan to = outputSpan(*this, output);
+      const BusSpan from = outputSpan(*inner_, output);
+      if (to.count != 2 || from.count == 0 || to.first + 2 > buffer.getNumChannels()) continue;
+      buffer.copyFrom(to.first, 0, scratch_, from.first, 0, numSamples);
+      buffer.copyFrom(to.first + 1, 0, scratch_, from.count > 1 ? from.first + 1 : from.first, 0, numSamples);
     }
   }
 
@@ -104,6 +126,18 @@ class StereoAdapter final : public juce::AudioProcessor, private juce::AudioProc
   }
 
  private:
+  static BusesProperties busesAround(const juce::AudioProcessor& plugin, bool instrument) {
+    const auto stereo = juce::AudioChannelSet::stereo();
+    BusesProperties buses;
+    if (!instrument) {
+      buses.addBus(true, "Input", stereo, true);
+      if (hasSidechainInput(plugin)) buses.addBus(true, plugin.getBus(true, 1)->getName(), stereo, false);
+    }
+    buses.addBus(false, "Output", stereo, true);
+    for (int i = 1; i < plugin.getBusCount(false); ++i) buses.addBus(false, plugin.getBus(false, i)->getName(), stereo, false);
+    return buses;
+  }
+
   // setLatencySamples does nothing (and tells no listener) when the value is the same.
   void followLatency() { setLatencySamples(inner_->getLatencySamples()); }
 

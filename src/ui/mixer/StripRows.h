@@ -17,6 +17,7 @@ class StripRows final : public juce::Component {
     bool action = false;   // "+ FX" / "+ Send"
     int comments = 0;      // open comments about this row's plugin slot
     juce::Colour commentColour;
+    juce::String mark;     // a short note at the right end: "SC" for a connected sidechain
   };
 
   static constexpr int kRowHeight = 16;

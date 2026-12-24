@@ -45,7 +45,7 @@ hear. MaxDaw is designed around that:
 |---|---|
 | **Composition** | MIDI clips, a compact text notation for notes, chords and drums, quantize, humanize, transpose, velocity and CC editing, music theory helpers (scales, chords, GM drums) |
 | **Sound** | Built-in synth, drum and sampler instruments with a library of ready-to-play presets; built-in effects (EQ, compressor, limiter, reverb, delay, chorus, gain); VST3 and VST2 plugin hosting (VST2 through the open FST headers, can be switched off at build time) with scan, parameters, presets and editor windows; sample-player sounds (Kontakt, BBC Symphony Orchestra) set up once and reused by name |
-| **Mixing** | Volume, pan, mute/solo, sends, master bus, automation, markers, tempo and time-signature maps |
+| **Mixing** | Volume, pan, mute/solo, sends, sidechain, separate plugin outputs, master bus, automation, markers, tempo and time-signature maps |
 | **Audio** | Realtime playback and recording, audio and MIDI device selection, metronome, MIDI import/export |
 | **Render & analysis** | Offline bounce to WAV/FLAC with stems; loudness, true peak, spectrum, stereo and per-track levels; waits for sample players to finish loading before it plays (render settle) and warns about instruments or notes that made no sound |
 | **Collaboration** | Comments anchored to the project, a bar range, a track, a clip, a few notes or a plugin parameter, with replies, questions and resolutions; agents work through them as a queue and the human sees every agent edit live |

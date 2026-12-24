@@ -3,6 +3,7 @@
 #include "ui/Theme.h"
 #include "ui/comments/CommentButton.h"
 #include "ui/comments/CommentModel.h"
+#include "ui/util/PluginRoutes.h"
 #include "ui/util/UiText.h"
 #include "ui/util/Widgets.h"
 
@@ -16,7 +17,7 @@ constexpr int kPanelWidth = 320;
 class FxChainPanel::Row final : public juce::Component {
  public:
   Row(Shell& shell, const PluginSlot& slot, int index, int count)
-      : shell_(shell), slotId_(slot.id), bypass_("ON", theme::meterLow), name_(slotDisplayName(slot)) {
+      : shell_(shell), slotId_(slot.id), bypass_("ON", theme::meterLow), name_(slotDisplayName(slot)), sidechain_("SC", theme::accent) {
     bypass_.setActive(!slot.bypass);
     bypass_.setTooltip("Bypass");
     bypass_.onClick = [this, bypassed = slot.bypass] {
@@ -42,6 +43,20 @@ class FxChainPanel::Row final : public juce::Component {
                                    static_cast<juce::Component*>(&comment_), static_cast<juce::Component*>(&up_),
                                    static_cast<juce::Component*>(&down_), static_cast<juce::Component*>(&remove_)})
       addAndMakeVisible(child);
+    // Only effects with a sidechain input get the button.
+    if (offersSidechain(shell_, slot)) {
+      const juce::String source = sidechainSourceName(shell_.project(), slot);
+      sidechain_.setActive(source.isNotEmpty());
+      sidechain_.setTooltip(source.isEmpty() ? juce::String("Sidechain: drive this effect from another track")
+                                             : "Sidechain from " + source);
+      sidechain_.onClick = [this] {
+        juce::PopupMenu menu;
+        menu.addSectionHeader("Sidechain from");
+        addSidechainItems(shell_, menu, slotId_);
+        menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&sidechain_));
+      };
+      addAndMakeVisible(sidechain_);
+    }
   }
 
   void resized() override {
@@ -52,6 +67,10 @@ class FxChainPanel::Row final : public juce::Component {
     area.removeFromRight(2);
     comment_.setBounds(area.removeFromRight(30));
     area.removeFromRight(2);
+    if (sidechain_.isVisible()) {
+      sidechain_.setBounds(area.removeFromRight(26));
+      area.removeFromRight(2);
+    }
     down_.setBounds(area.removeFromRight(24));
     area.removeFromRight(2);
     up_.setBounds(area.removeFromRight(24));
@@ -100,6 +119,7 @@ class FxChainPanel::Row final : public juce::Component {
   std::string slotId_;
   ToggleChip bypass_;
   FlatButton name_;
+  ToggleChip sidechain_;
   CommentButton comment_;
   FlatButton up_, down_, remove_;
 };

@@ -4,10 +4,14 @@
 #include "engine/devices/BuiltinDevice.h"
 #include "engine/devices/Devices.h"
 #include "engine/devices/DspUtil.h"
+#include "engine/plugins/PluginBuses.h"
 
 // builtin:drums — a synthesised kit on the General MIDI percussion notes. Every
 // piece is one voice that restarts when it is hit again; its noise generator is
 // re-seeded on each hit, so a hit sounds the same wherever it falls in a render.
+//
+// Outputs 2..7 are the groups of pieces (kick, snare, ...). A group whose output is on
+// plays there instead of on the main output; the drive saturates each output by itself.
 
 namespace maxdaw::devices {
 
@@ -18,7 +22,10 @@ enum Piece {
   kCrash, kRide, kRideBell, kSplash, kChina, kCowbell, kTambourine, kPieceCount
 };
 
-enum Group { kGroupKick, kGroupSnare, kGroupHat, kGroupTom, kGroupCymbal, kGroupPerc };
+enum Group { kGroupKick, kGroupSnare, kGroupHat, kGroupTom, kGroupCymbal, kGroupPerc, kGroupCount };
+
+// Output names in the order of Group: group g plays on output g + 2.
+const std::vector<std::string> kGroupOutputs = {"Kick", "Snare", "Hi-hat", "Toms", "Cymbals", "Percussion"};
 
 struct PieceInfo {
   Group group;
@@ -90,7 +97,7 @@ int pieceForNote(int note, float& decayScale) {
 
 class DrumsDevice final : public BuiltinDevice {
  public:
-  DrumsDevice() : BuiltinDevice("drums", "MaxDaw Drums", true) {
+  DrumsDevice() : BuiltinDevice("drums", "MaxDaw Drums", true, {.outputs = kGroupOutputs}) {
     level_ = addFloat("level", "Kit level", -40, 12, -3, "dB");
     kickLevel_ = addFloat("kickLevel", "Kick level", -40, 12, 0, "dB");
     kickTune_ = addFloat("kickTune", "Kick tune", -12, 12, 0, "st");
@@ -129,14 +136,19 @@ class DrumsDevice final : public BuiltinDevice {
     const int numSamples = buffer.getNumSamples();
     buffer.clear();
     if (buffer.getNumChannels() < 1 || numSamples == 0) return;
-    float* left = buffer.getWritePointer(0);
-    float* right = buffer.getNumChannels() > 1 ? buffer.getWritePointer(1) : nullptr;
+    const Channels main{buffer.getWritePointer(0), buffer.getNumChannels() > 1 ? buffer.getWritePointer(1) : nullptr};
+    outputs_.fill(main);
+    for (int group = 0; group < kGroupCount; ++group) {
+      const BusSpan span = outputSpan(*this, group + 2);
+      if (span.count == 2 && span.first + 2 <= buffer.getNumChannels())
+        outputs_[static_cast<std::size_t>(group)] = {buffer.getWritePointer(span.first), buffer.getWritePointer(span.first + 1)};
+    }
 
     readParameters();
     int position = 0;
     for (const auto metadata : midi) {
       const int at = juce::jlimit(0, numSamples, metadata.samplePosition);
-      if (at > position) render(left, right, position, at - position);
+      if (at > position) render(main, position, at - position);
       position = at;
       const auto message = metadata.getMessage();
       if (message.isNoteOn())
@@ -144,12 +156,17 @@ class DrumsDevice final : public BuiltinDevice {
       else if (message.isAllSoundOff())
         reset();
     }
-    if (numSamples > position) render(left, right, position, numSamples - position);
+    if (numSamples > position) render(main, position, numSamples - position);
   }
 
  private:
+  struct Channels {
+    float* left = nullptr;
+    float* right = nullptr;  // nullptr when the buffer is mono
+  };
+
   struct Settings {
-    std::array<float, 6> groupGain{};
+    std::array<float, kGroupCount> groupGain{};
     float master = 1, kickTune = 1, kickDecay = 0.3f, kickClick = 0.4f;
     float snareTune = 1, snareSnap = 0.6f, snareDecay = 0.18f;
     float hatDecay = 0.4f, hatTone = 0.5f, tomTune = 1, tomDecay = 0.3f, cymbalDecay = 1.2f, drive = 0;
@@ -353,9 +370,8 @@ class DrumsDevice final : public BuiltinDevice {
     return out * voice.velocity;
   }
 
-  void render(float* left, float* right, int start, int count) {
+  void render(const Channels& main, int start, int count) {
     const Settings& s = settings_;
-    const float driveGain = 1.0f + 4.0f * s.drive;
     for (int piece = 0; piece < kPieceCount; ++piece) {
       DrumVoice& voice = voices_[static_cast<std::size_t>(piece)];
       if (!voice.active) continue;
@@ -363,19 +379,27 @@ class DrumsDevice final : public BuiltinDevice {
       const float gain = s.master * s.groupGain[info.group];
       const float gainL = gain * (1.0f - std::max(info.pan, 0.0f) * 0.6f);
       const float gainR = gain * (1.0f + std::min(info.pan, 0.0f) * 0.6f);
+      const Channels& out = outputs_[static_cast<std::size_t>(info.group)];
       for (int i = 0; i < count && voice.active; ++i) {
         const float sample = renderPiece(piece, voice);
-        left[start + i] += sample * gainL;
-        if (right != nullptr) right[start + i] += sample * gainR;
+        out.left[start + i] += sample * gainL;
+        if (out.right != nullptr) out.right[start + i] += sample * gainR;
       }
     }
-    if (s.drive > 0.0f) {
-      // Gentle saturation of the kit bus, level-compensated.
-      const float makeup = 1.0f / std::tanh(driveGain);
-      for (int i = 0; i < count; ++i) {
-        left[start + i] = std::tanh(left[start + i] * driveGain) * makeup / driveGain * (1.0f + s.drive);
-        if (right != nullptr) right[start + i] = std::tanh(right[start + i] * driveGain) * makeup / driveGain * (1.0f + s.drive);
-      }
+    if (s.drive <= 0.0f) return;
+    saturate(main, start, count);
+    for (const auto& out : outputs_)
+      if (out.left != main.left) saturate(out, start, count);
+  }
+
+  // Gentle saturation of an output's mix, level-compensated.
+  void saturate(const Channels& out, int start, int count) const {
+    const Settings& s = settings_;
+    const float driveGain = 1.0f + 4.0f * s.drive;
+    const float makeup = 1.0f / std::tanh(driveGain);
+    for (int i = 0; i < count; ++i) {
+      out.left[start + i] = std::tanh(out.left[start + i] * driveGain) * makeup / driveGain * (1.0f + s.drive);
+      if (out.right != nullptr) out.right[start + i] = std::tanh(out.right[start + i] * driveGain) * makeup / driveGain * (1.0f + s.drive);
     }
   }
 
@@ -386,6 +410,7 @@ class DrumsDevice final : public BuiltinDevice {
 
   double sampleRate_ = 48000.0;
   Settings settings_;
+  std::array<Channels, kGroupCount> outputs_;  // where each group plays this block
   std::array<DrumVoice, kPieceCount> voices_;
 };
 

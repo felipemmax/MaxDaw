@@ -19,7 +19,8 @@
 //                  their state, exposes parameters, opens editor windows.
 //   graph/render   decides sample rate, block size and realtime/offline mode, and is
 //                  the ONLY caller of prepareToPlay / releaseResources /
-//                  setNonRealtime / processBlock / reset on the processors.
+//                  setNonRealtime / processBlock / reset on the processors, and
+//                  the one that turns their extra buses on and off (PluginBuses.h).
 //                  One exception: before reading a VST3 plugin's state (and after
 //                  plugin.setParam / plugin.setProgram) the plugin module makes a
 //                  0-sample processBlock call, the VST3 parameter flush, holding the
@@ -47,8 +48,9 @@ class PluginInstances {
   virtual std::vector<std::string> sync(const Project& project) = 0;
 
   // The processor for a slot id, or nullptr when the slot has no live instance.
-  // Processors are stereo-out (the main output bus is laid out as stereo; extra
-  // output buses are disabled); instruments accept MIDI.
+  // Processors are stereo-out: the main output bus is laid out as stereo. Sidechain
+  // inputs and extra output buses come disabled; ProcessorPreparer enables the ones the
+  // project routes. Instruments accept MIDI.
   virtual std::shared_ptr<juce::AudioProcessor> processorFor(std::string_view slotId) const = 0;
 
   // How long a slot's instance has been loaded, and how long it needs to be before

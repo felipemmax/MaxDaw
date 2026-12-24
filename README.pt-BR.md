@@ -45,7 +45,7 @@ escutam. O MaxDaw foi desenhado em torno disso:
 |---|---|
 | **Composição** | Clipes MIDI, notação de texto para notas, acordes e bateria, quantização, humanização, transposição, edição de velocity e CC, ajudantes de teoria musical (escalas, acordes, bateria GM) |
 | **Som** | Sintetizador, bateria e sampler internos com biblioteca de timbres prontos; efeitos internos (EQ, compressor, limiter, reverb, delay, chorus, ganho); plugins VST3 e VST2 (o VST2 usa os cabeçalhos abertos do FST e pode ser desligado na compilação) com scan, parâmetros, presets e janelas de edição; timbres de samplers como Kontakt e BBC Symphony Orchestra configurados uma vez e reaproveitados pelo nome |
-| **Mixagem** | Volume, pan, mute/solo, sends, master, automação, marcadores, mapas de andamento e compasso |
+| **Mixagem** | Volume, pan, mute/solo, sends, sidechain, saídas separadas por plugin, master, automação, marcadores, mapas de andamento e compasso |
 | **Áudio** | Reprodução e gravação em tempo real, escolha de dispositivos de áudio e MIDI, metrônomo, importação/exportação MIDI |
 | **Render e análise** | Exportação offline para WAV/FLAC com stems; loudness, true peak, espectro, estéreo e nível de cada faixa; espera os samplers terminarem de carregar antes de tocar e avisa quando um instrumento ou uma nota não soou |
 | **Colaboração** | Comentários presos a um ponto exato — o projeto, um trecho de compassos, uma faixa, um clipe, algumas notas ou um parâmetro de plugin —, com respostas, perguntas e resoluções; o agente trata os comentários como uma fila de tarefas e você vê cada edição dele na hora |

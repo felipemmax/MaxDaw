@@ -16,7 +16,8 @@ const std::vector<Entry>& entries() {
         "(Keys, Warm Pad, Sub Bass, Saw Bass, Lead, Pluck, Strings, Organ, Brass)"},
        createSynthDevice},
       {{"drums", "MaxDaw Drums", true,
-        "Synthesised drum kit on the GM drum notes (kick 36, snare 38, hats 42/44/46, toms, clap, crash, ride, rim)"},
+        "Synthesised drum kit on the GM drum notes (kick 36, snare 38, hats 42/44/46, toms, clap, crash, ride, rim); "
+        "separate outputs per group of pieces (plugin.setOutput)"},
        createDrumsDevice},
       {{"sampler", "MaxDaw Sampler", true,
         "Plays one audio file across the keyboard, or a folder of files named by note; set 'file' or 'folder' with "
@@ -24,7 +25,8 @@ const std::vector<Entry>& entries() {
        createSamplerDevice},
       {{"gain", "MaxDaw Gain", false, "Gain, pan, stereo width, polarity"}, createGainDevice},
       {{"eq", "MaxDaw EQ", false, "4-band EQ: low shelf, two peaks, high shelf, plus a low cut"}, createEqDevice},
-      {{"compressor", "MaxDaw Compressor", false, "Stereo compressor with soft knee, makeup and dry/wet mix"},
+      {{"compressor", "MaxDaw Compressor", false,
+        "Stereo compressor with soft knee, makeup and dry/wet mix; a sidechain input for ducking (fx.setSidechain)"},
        createCompressorDevice},
       {{"limiter", "MaxDaw Limiter", false,
         "Look-ahead brickwall limiter (1.5 ms latency). The ceiling limits sample peaks: true (inter-sample) peaks "

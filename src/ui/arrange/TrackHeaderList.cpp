@@ -3,6 +3,7 @@
 #include <algorithm>
 
 #include "ui/Theme.h"
+#include "ui/util/PluginRoutes.h"
 
 namespace maxdaw::ui {
 
@@ -29,9 +30,10 @@ void TrackHeaderList::projectChanged(const ChangeSet& changes, const Project&) {
     for (auto& header : headers_) header->refresh();
     return;
   }
+  // A header also names the tracks whose instruments play into it.
   for (const auto& id : changes.tracks)
     for (auto& header : headers_)
-      if (header->trackId() == id) header->refresh();
+      if (header->trackId() == id || playsInto(shell_.project(), id, header->trackId())) header->refresh();
 }
 
 void TrackHeaderList::selectionChanged() {

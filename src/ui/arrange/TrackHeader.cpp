@@ -3,6 +3,7 @@
 #include "ui/Theme.h"
 #include "ui/arrange/FxChainPanel.h"
 #include "ui/comments/CommentModel.h"
+#include "ui/util/PluginRoutes.h"
 #include "ui/util/UiText.h"
 
 namespace maxdaw::ui {
@@ -104,7 +105,10 @@ void TrackHeader::refresh() {
   mute_.setActive(t->mute);
   solo_.setActive(t->solo);
   arm_.setActive(t->arm);
-  instrument_.setButtonText(t->instrument ? slotDisplayName(*t->instrument) : juce::String("No instrument"));
+  // A track without an instrument may still have one playing into it.
+  const juce::String incoming = incomingOutputsText(project, trackId_);
+  const juce::String noInstrument = incoming.isEmpty() ? juce::String("No instrument") : juce::String::fromUTF8("\xe2\x86\x90 ") + incoming;
+  instrument_.setButtonText(t->instrument ? slotDisplayName(*t->instrument) : noInstrument);
   instrument_.setColour(juce::TextButton::textColourOffId, t->instrument ? theme::text : theme::textDim);
   fx_.setButtonText(t->fx.empty() ? juce::String("FX") : "FX " + juce::String(static_cast<int>(t->fx.size())));
   fx_.setColour(juce::TextButton::buttonColourId, t->fx.empty() ? theme::panelRaised : theme::meterLow.darker(0.6f));
@@ -125,9 +129,10 @@ void TrackHeader::refresh() {
   trackBadge_ = badge(onTrack);
   instrumentBadge_ = badge(onInstrument);
   fxBadge_ = badge(onFx);
-  instrument_.setTooltip(instrumentBadge_.count > 0 ? "Instrument: click to open its editor\n" +
-                                                          juce::String(instrumentBadge_.count) + " open comment(s) about it"
-                                                    : juce::String("Instrument: click to open its editor"));
+  juce::String instrumentTip = t->instrument || incoming.isEmpty() ? "Instrument: click to open its editor" : "Click to choose an instrument";
+  if (instrumentBadge_.count > 0) instrumentTip += "\n" + juce::String(instrumentBadge_.count) + " open comment(s) about it";
+  if (incoming.isNotEmpty()) instrumentTip += "\nAlso plays here: " + incoming;
+  instrument_.setTooltip(instrumentTip);
   fx_.setTooltip(fxBadge_.count > 0 ? "FX chain\n" + juce::String(fxBadge_.count) + " open comment(s) about its effects"
                                     : juce::String("FX chain"));
   if (hadTrackBadge != (trackBadge_.count > 0)) resized();

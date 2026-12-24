@@ -33,7 +33,7 @@ SendRef requireSend(Project& project, const std::string& id) {
 void requireAcyclic(const Project& project, const std::string& from, const std::string& to) {
   if (routingOrder(project)) return;
   throw CommandError(errc::invalid, "A send from " + from + " to " + to + " would create a feedback loop",
-                     to + " already feeds " + from + " through its output or a send; pick another destination.");
+                     to + " already feeds " + from + " (output, send, sidechain or plugin output); pick another destination.");
 }
 
 void requireDestination(const Project& project, const Track& source, const std::string& to) {

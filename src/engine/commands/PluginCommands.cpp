@@ -225,8 +225,9 @@ void registerPluginCommands(CommandRegistry& registry, Engine& engine) {
     spec.name = "plugin.slots";
     spec.summary = "Every plugin slot of the project: owner, plugin, loaded or why not";
     spec.details =
-        "Rows: {slot, plugin, owner, role, bypass?, preset?, program?, loaded, error?, loadMs?, latencySamples?, "
-        "settlingSec?, editor?}. preset: the instrument-library sound the slot was set up with; program: the "
+        "Rows: {slot, plugin, owner, role, bypass?, preset?, sidechain?, outputs?, program?, loaded, error?, loadMs?, "
+        "latencySamples?, settlingSec?, editor?}. sidechain, outputs: routes made with fx.setSidechain and "
+        "plugin.setOutput. preset: the instrument-library sound the slot was set up with; program: the "
         "factory program the plugin is on now (plugins with more than one). latencySamples: what the graph "
         "compensates for the slot. settlingSec (only while > 0): seconds until a freshly loaded sample player "
         "has settled; an offline render started now pre-rolls that long first.";

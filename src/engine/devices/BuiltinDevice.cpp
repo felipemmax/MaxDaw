@@ -42,14 +42,18 @@ float FloatParameter::getValueForText(const juce::String& text) const {
   return range_.convertTo0to1(juce::jlimit(range_.start, range_.end, text.getFloatValue()));
 }
 
-juce::AudioProcessor::BusesProperties BuiltinDevice::busesFor(bool instrument) {
+juce::AudioProcessor::BusesProperties BuiltinDevice::busesFor(bool instrument, const ExtraBuses& extra) {
+  const auto stereo = juce::AudioChannelSet::stereo();
   BusesProperties buses;
-  if (!instrument) buses = buses.withInput("Input", juce::AudioChannelSet::stereo(), true);
-  return buses.withOutput("Output", juce::AudioChannelSet::stereo(), true);
+  if (!instrument) buses.addBus(true, "Input", stereo, true);
+  if (extra.sidechain) buses.addBus(true, "Sidechain", stereo, false);
+  buses.addBus(false, "Output", stereo, true);
+  for (const auto& name : extra.outputs) buses.addBus(false, juce::String::fromUTF8(name.c_str()), stereo, false);
+  return buses;
 }
 
-BuiltinDevice::BuiltinDevice(std::string deviceName, std::string displayName, bool instrument)
-    : juce::AudioProcessor(busesFor(instrument)),
+BuiltinDevice::BuiltinDevice(std::string deviceName, std::string displayName, bool instrument, const ExtraBuses& extra)
+    : juce::AudioProcessor(busesFor(instrument, extra)),
       deviceName_(std::move(deviceName)),
       displayName_(std::move(displayName)),
       instrument_(instrument) {}
@@ -63,9 +67,13 @@ void BuiltinDevice::setProperty(std::string_view name, const std::string&) {
 }
 
 bool BuiltinDevice::isBusesLayoutSupported(const BusesLayout& layouts) const {
-  if (layouts.getMainOutputChannelSet() != juce::AudioChannelSet::stereo()) return false;
+  const auto stereo = juce::AudioChannelSet::stereo();
+  if (layouts.getMainOutputChannelSet() != stereo) return false;
+  for (const auto* buses : {&layouts.inputBuses, &layouts.outputBuses})
+    for (int i = 1; i < buses->size(); ++i)
+      if (const auto& set = buses->getReference(i); !set.isDisabled() && set != stereo) return false;
   if (instrument_) return layouts.getMainInputChannelSet().isDisabled();
-  return layouts.getMainInputChannelSet() == juce::AudioChannelSet::stereo();
+  return layouts.getMainInputChannelSet() == stereo;
 }
 
 juce::AudioProcessorEditor* BuiltinDevice::createEditor() { return new juce::GenericAudioProcessorEditor(*this); }

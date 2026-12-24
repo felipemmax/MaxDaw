@@ -35,6 +35,11 @@
 //   the track's MIDI) -> FX chain (bypassed slots skipped) -> pre-fader sends ->
 //   fader, pan, mute/solo -> post-fader sends -> output to a bus track or the master.
 //   Master: sum -> master FX -> master volume.
+//   An effect with a sidechain source also gets that track's signal, taken after the
+//   source's FX chain and before its fader, pan, mute and solo: a muted "ghost" kick
+//   still ducks a pad. An extra output of an instrument (PluginSlot::outputs) becomes bus
+//   input of the track it is routed to; it does not pass the FX, fader or mute of the
+//   instrument's own track.
 //   A bypassed instrument gets no MIDI; when it is enabled again its first block starts
 //   with sustain off + all notes off on every channel, so a note it held across the
 //   bypass (whose note-off it never saw) does not hang.
@@ -52,12 +57,14 @@
 //     is soloed, when a soloed track feeds it (through outputs or sends, so buses and
 //     reverb returns of a soloed track stay audible), or when its output chain leads
 //     into a soloed bus. A track outside that set still feeds its sends to a soloed
-//     bus (or to a bus routed into one).
+//     bus (or to a bus routed into one). Extra plugin outputs count as feeding their
+//     destination; a sidechain does not make its source heard.
 //
 // Latency compensation: every processor's reported latency is summed along a track
 // and, at every summing point (bus input, master input), each incoming path —
 // outputs, pre/post sends and the bus's own clips/instrument — is delayed so all
-// paths arrive aligned. latencySamples() is the constant delay of the whole mix; the
+// paths arrive aligned. A sidechain is a summing point too: the signal at the effect and
+// the source's signal are delayed to meet. latencySamples() is the constant delay of the whole mix; the
 // offline renderer removes it, realtime playback does not move the playhead for it.
 // Not compensated: bypassed slots (counted as zero; bypassing a latent plugin shifts
 // its track earlier), live MIDI input and the metronome. A plugin that changes its
@@ -184,7 +191,7 @@ class PlaybackGraph {
   Timebase timebase_;
   LoopRegion loop_;
   std::vector<TrackNode> nodes_;  // project order
-  std::vector<int> order_;        // processing order: sources before the buses they feed
+  std::vector<int> order_;        // processing order: sources before the tracks they feed or key
   std::unique_ptr<Detail> detail_;
   int totalLatency_ = 0;
   bool anyArmed_ = false;

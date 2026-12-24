@@ -55,6 +55,11 @@ void StripRows::paint(juce::Graphics& g) {
       paintBubbleGlyph(g, mark, row.commentColour);
       textArea.removeFromRight(2);
     }
+    if (row.mark.isNotEmpty()) {
+      g.setColour(theme::accent);
+      g.drawText(row.mark, textArea.removeFromRight(16), juce::Justification::centredRight, false);
+      textArea.removeFromRight(2);
+    }
     g.setColour(row.action ? theme::accent : (row.dimmed ? theme::textDim : theme::text));
     g.drawText(row.text, textArea, juce::Justification::centredLeft, true);
   }

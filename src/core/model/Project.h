@@ -80,6 +80,15 @@ struct Clip {
   bool operator==(const Clip&) const = default;
 };
 
+// An instrument's output beyond the main one, playing into another track: "output 3 of
+// the sampler goes to track t5".
+struct OutputRoute {
+  int output = 2;  // the plugin's output number; 1 is the main output, which stays on the track
+  std::string to;  // destination track id
+  json extra = json::object();
+  bool operator==(const OutputRoute&) const = default;
+};
+
 struct PluginSlot {
   std::string id;
   std::string plugin;  // "builtin:<name>", "vst3:<name>" or "vst2:<name>"
@@ -87,6 +96,9 @@ struct PluginSlot {
   std::string state;   // "plugin-state/<id>.bin" relative to the project dir; empty = default state
   std::string preset;  // instrument-library preset name, informational
   json extra = json::object();
+  // Effects only: id of the track whose signal feeds the plugin's sidechain input; empty = none.
+  std::string sidechain;
+  std::vector<OutputRoute> outputs;  // instruments only, sorted by output number
   bool operator==(const PluginSlot&) const = default;
 };
 

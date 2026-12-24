@@ -277,6 +277,34 @@ maxdaw plugin.setParam --slot p20 --param ceiling --valueText "-2 dB"
 maxdaw automation.add --track t1 --target volume --points '[[0,-12],[16,0]]'
 ```
 
+**Ducking (sidechain).** Let the kick push the bass or pad down, so both have room. The
+compressor sits on the pad and listens to the kick's track:
+
+```
+maxdaw fx.add --track t4 --plugin builtin:compressor               # -> slot p9
+maxdaw fx.setSidechain --slot p9 --from t1                         # t1 = the kick's track
+maxdaw plugin.setParam --slot p9 --param threshold --valueText "-30 dB"
+```
+
+The source is taken before its fader and mute, so a muted track with a steady kick pattern
+works too (a "ghost" kick). `builtin:compressor` listens to it at once; third-party plugins
+usually have a switch to turn on as well, named after SC, Side Chain or External (Native
+Instruments' Solid Bus Comp: `plugin.setParam --slot p9 --param "SC Mode" --value 1`).
+`plugin.buses --slot p9` says whether a plugin has the input.
+
+**One instrument, several tracks.** To mix the kick apart from the snare, or the parts of a
+multitimbral sampler, send the instrument's extra outputs to tracks of their own:
+
+```
+maxdaw plugin.buses --slot p1                                      # its outputs and where they go
+maxdaw plugin.setOutput --slot p1 --output 2 --to new              # a new track below the instrument's
+maxdaw plugin.setOutput --slot p1 --output 3 --to t5               # or one you have
+```
+
+`builtin:drums` has an output per group (2 kick, 3 snare, 4 hi-hat, 5 toms, 6 cymbals, 7
+percussion). In Kontakt and other samplers the sounds must also be assigned to those outputs
+in the plugin's own window. Notes stay on the instrument's track.
+
 The limiter's ceiling limits sample peaks; true peaks can pass it by about 1 dB, so for
 -1 dBTP set the ceiling near -2 dB and check `truePeakDb`.
 

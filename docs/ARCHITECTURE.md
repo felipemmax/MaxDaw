@@ -358,8 +358,10 @@ numbers on one line, so each note is one diffable line.
     "output": "master",                     // "master" or another track id (bus)
     "sends": [{"id": "s1", "to": "t5", "gainDb": -6, "pre": false}],
     "instrument": {"id": "p1", "plugin": "builtin:synth", "bypass": false,
-                   "state": "plugin-state/p1.bin", "preset": "Warm Pad"},
-    "fx": [{"id": "p2", "plugin": "vst3:Solid EQ", "bypass": false, "state": "plugin-state/p2.bin"}],
+                   "state": "plugin-state/p1.bin", "preset": "Warm Pad",
+                   "outputs": [{"output": 2, "to": "t6"}]},   // optional: extra outputs on other tracks
+    "fx": [{"id": "p2", "plugin": "vst3:Solid EQ", "bypass": false, "state": "plugin-state/p2.bin",
+            "sidechain": "t3"}],            // optional: the track that drives its sidechain input
     "automation": [{"id": "a1", "target": "volume", "points": [[0, -6], [16, 0]]}],
     "clips": [{
       "id": "c1", "type": "midi", "name": "Verse", "start": 0, "length": 16,
@@ -453,11 +455,28 @@ The full grammar (EBNF and rules) is `maxdaw help clip.write`, generated from
   clips (pre-sorted, tempo-mapped to samples), audio clip readers, instrument, FX
   chain, gain/pan, automation, sends; tracks ordered topologically by routing.
 * One `process(block)` function serves both realtime playback and offline render.
+* **Plugin buses** (`PluginBuses`): a slot normally runs with its main buses only, in
+  stereo. Two routes use the others, and both are project data on the slot:
+  * `sidechain` (effects, `fx.setSidechain`): the source track's signal after its effects
+    and before its fader, pan, mute and solo goes to the plugin's second input bus.
+  * `outputs` (instruments, `plugin.setOutput`): output n (output bus n-1) is summed into
+    another track's input, where audio sent to a bus arrives. It does not pass the
+    instrument's own track, so that track's effects, fader and mute leave it alone. For
+    solo it counts as routing: soloing either end keeps the other's part of it.
+  Both are edges of the routing order, so a loop through one is refused like any other.
+  `ProcessorPreparer` changes a plugin's bus layout, under the callback lock and with the
+  plugin released (VST3 forbids it on an active one), before the graph that needs it is
+  compiled; a graph that finds a plugin laid out differently from what it was compiled for
+  skips it for the blocks until it is replaced. A bus the plugin refuses to open is left
+  out with a warning (`transport.status`, `render`). A plugin that cannot change its buses
+  (VST2 with several outputs, mono plugins) runs inside the `StereoAdapter`, which hands on
+  the buses asked for. With no route a plugin runs exactly as if it had one bus.
 * **Latency compensation** covers what plugins add on the way to the master: instrument,
   track FX and master FX latencies (as each plugin reports it; for an adapted mono plugin
   the `StereoAdapter` reports the plugin's own, following every change) are summed along
   each path and aligned with per-edge delays at every summing point (bus and master
-  inputs, for track outputs and pre/post sends alike), so everything reaches the master
+  inputs, for track outputs, pre/post sends and plugin outputs alike) and at every sidechain
+  input (the key meets the signal it acts on), so everything reaches the master
   together and the render file starts where the range starts (`latencyCompensatedSamples`). Not compensated:
   live MIDI monitoring (played through at once), the metronome, and bypassed slots (a
   bypassed plugin adds no delay; its latency counts again when it is re-enabled). A
@@ -499,7 +518,9 @@ The full grammar (EBNF and rules) is `maxdaw help clip.write`, generated from
   `activeRmsDb` (the level while the track plays, not averaged over its silence),
   `tailSec`, `notes` and `silentNotes`, and warn when an instrument that should sound
   (loaded, not bypassed, muted or soloed away) stays silent through its notes, or when
-  notes played alone make no sound (pitches and first bar: outside the loaded patch).
+  notes played alone make no sound (pitches and first bar: outside the loaded patch). A
+  track whose instrument also plays on other tracks is not checked note by note, and
+  counts as silent only when those tracks are silent too.
 * **Parameter text** (`pluginparams::setText`): the plugin's own text parser is trusted only
   when the text it then shows reads back as the request (JUCE's VST3 fallback parses
   "-10 dB" as the normalised value -10). Otherwise the parameter's display texts are
