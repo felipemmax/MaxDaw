@@ -33,7 +33,7 @@ TEST_CASE("help: index, group listing, full spec", "[commands][help]") {
   const json index = f.run("help");
   CHECK(index["commands"] == json::array({"batch", "help", "version"}));
   CHECK(index["groups"]["track"] == json::array({"add", "duplicate", "get", "list", "move", "remove", "set"}));
-  CHECK(index["groups"]["project"].size() == 9);
+  CHECK(index["groups"]["project"].size() == 10);
   CHECK(index.contains("hint"));
 
   const json group = f.run("help", {{"topic", "track"}});

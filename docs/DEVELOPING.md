@@ -11,18 +11,21 @@ import the VS toolchain themselves (`cl`, `cmake`, `ninja` need not be on `PATH`
 
 ```powershell
 scripts/build.ps1 -BuildDir build-me                          # configure once + build all (first time ~5-10 min)
-scripts/build.ps1 -BuildDir build-me -Target maxdaw_core_tests  # one target: maxdaw, maxdaw-host, maxdaw_*_tests
+scripts/build.ps1 -BuildDir build-me -Target maxdaw_core_tests  # one target: maxdaw, maxdaw-host, maxdaw-open, maxdaw_*_tests
 scripts/build.ps1 -BuildDir build-me -Config Debug            # RelWithDebInfo by default
 scripts/test.ps1  -BuildDir build-me                          # every test through CTest
 scripts/test.ps1  -BuildDir build-me -Filter '^core\.'        # CTest regex over <suite>.<test case>
+scripts/test.ps1  -BuildDir build-me -Filter '^ui\.'          # the window's tests
 scripts/test.ps1  -BuildDir build-me -Filter docs             # the docs/COMMANDS.md staleness test
 scripts/gen-docs.ps1 -BuildDir build-me                       # regenerate docs/COMMANDS.md
 ```
 
 * Dependencies (JUCE 8.0.15, nlohmann_json, Catch2, FST for VST2) are fetched once into
   `.deps/` and shared by every build directory. Pinned versions: `cmake/MaxDawDependencies.cmake`.
-* Binaries land in `<build>/bin`: `maxdaw.exe`, `maxdaw-host.exe`, `maxdaw_core_tests.exe`,
-  `maxdaw_engine_tests.exe`, `maxdaw_e2e_tests.exe`.
+* Binaries land in `<build>/bin`: `maxdaw.exe`, `maxdaw-host.exe`, `maxdaw-open.exe` and
+  `maxdaw_{core,engine,ui,e2e}_tests.exe`. Keep `maxdaw-open.exe` next to `maxdaw-host.exe`: the
+  host copies it into project folders as `Open in MaxDaw.exe` (without it `project.prepare`
+  reports a problem). Building `maxdaw-host` builds it.
 * VST2 hosting is on by default (`-DMAXDAW_VST2=OFF` turns it off;
   `-DMAXDAW_VST2_SDK_DIR=<dir with pluginterfaces/vst2.x>` uses Steinberg's headers instead of
   FST). `-StaticRuntime` builds the portable release binaries.
@@ -33,11 +36,15 @@ scripts/gen-docs.ps1 -BuildDir build-me                       # regenerate docs/
 ```powershell
 $env:MAXDAW_INSTANCE = 'me'                    # your own host; "default" is the human's
 $env:MAXDAW_AUTHOR   = 'dev-me'                # who your edits are signed by
-$env:MAXDAW_DATA_DIR = "$PWD\.scratch-data"    # optional: private plugin cache and instrument library
+$env:MAXDAW_DATA_DIR = "$PWD\.scratch-data"    # private settings (media folder!), plugin cache, instrument library
 $env:MAXDAW_AUDIO    = 'off'                   # optional: no audio device for hosts you start
 build-me/bin/maxdaw project.new --name Test
 build-me/bin/maxdaw host stop --discard        # always stop the hosts you started
 ```
+
+Set `MAXDAW_DATA_DIR` in every shell before you try `media.set` or `maxdaw open`: the media folder
+is one setting for all projects, and the human's is in the default data directory.
+`maxdaw open` and `host start --gui` put a real window on the human's screen.
 
 A host started by an older build keeps running the old code: `host stop` it after a rebuild.
 If several people share the machine, each uses their own build directory and instance, stops
@@ -62,7 +69,10 @@ sources, so a new file needs no CMake edit.
 | Built-in instruments and effects | `src/engine/devices/` | `Devices.cpp` catalogue (section 4) |
 | An interface core or UI needs from the engine | `src/core/commands/services/<X>Service.h` | implemented in the engine module |
 | GUI | `src/ui/` | `createMainWindow` in `ui/MainWindow.cpp` |
+| Which host shows a project a human opens | `src/host/OpenRequest.*` | `openForHuman` |
+| `Open in MaxDaw.exe` | `src/launcher/` | plain Win32: no JUCE, no `maxdaw_core`, never trusts the project folder |
 | MCP | `src/cli/mcp/` | `runMcpServer` |
+| Media folder, project folder files, Git, moving files | `src/core/session/MediaFolder.*`, `ProjectFolder.*`, `src/core/util/Git.*`, `VerifiedMove.*` | |
 | Notation, music theory, MIDI files | `src/core/notation/`, `src/core/music/`, `src/core/midi/` | |
 
 `Engine.h/.cpp` never need editing: each module is created by its own factory, and a factory
@@ -186,17 +196,26 @@ accessor (`pluginHost(engine)`, `transportOf(engine)`, `rendererOf(engine)`).
   command with a human rendering returns `{"text": "..."}`, which `--text` prints raw.
 * Errors: `throw CommandError(errc::..., message, hint)`; the hint is one actionable sentence
   (what to run or pass instead). Codes: `E_NOT_FOUND` (unknown id/name), `E_INVALID` (bad
-  params), `E_STATE` (valid request, wrong moment), `E_IO`, `E_PLUGIN`, `E_UNSUPPORTED`;
-  `E_INTERNAL` means a bug.
+  params), `E_STATE` (valid request, wrong moment), `E_IO`, `E_PLUGIN`, `E_UNSUPPORTED`,
+  `E_CANCELLED` (stopped on request); `E_INTERNAL` means a bug.
 * `spec.details` is the long help, and the only per-command documentation there is: it flows
   into `help`, MCP and `docs/COMMANDS.md`. Describe the result fields there.
 * Edits go through `context.edit()` inside a `mutates` command. A transaction that leaves the
   project invalid is rolled back; a thrown error rolls back too.
 * Commands that replace the project or end the host set `allowInBatch = false`.
+* **Does it have to wait for an export?** `mutates` commands are refused while one runs,
+  without your doing. Set `spec.lockedByExport = true` on any other command that changes the
+  project, what a plugin does, or the devices, or that replaces the project or ends the host;
+  leave it out for reading, comments and saving.
+* **Audio files** are found with `session.resolvePath("audio/vox.wav")` and added with
+  `session.storeAudio(file)`, never by joining the project directory: they may be on another
+  drive, which may not be connected.
+* **Git** runs through `core/util/Git.h` only, which keeps a repository from running programs.
 * **Long-running commands** (`thread = Worker`: render, analyze, plugin.scan,
-  plugin.screenshot, selftest.plugins, comment.wait) read the model only through
-  `context.session().snapshotOnMainThread()`, report `context.progress(fraction, message)`, and
-  apply changes by running a separate Main command:
+  plugin.screenshot, selftest.plugins, comment.wait, media.*, version.*, project.prepare,
+  ui.showDialog; anything that walks a disk or starts a program belongs here) read the model
+  only through `context.session().snapshotOnMainThread()`, report
+  `context.progress(fraction, message)`, and apply changes by running a separate Main command:
   `session.callOnMainThread([&] { result = registry.run(context, "clip.addAudio", params); });`.
   They cannot run inside `batch`.
 
@@ -235,8 +254,16 @@ on its changes and edits by running commands.
   the project may come from one of them. `MixerPane` is a compact example.
 * Every edit is `shell.runner.run("track.set", {{"id", id}, {"volumeDb", db}})`. A drag passes
   one `gesture` key (`shell.runner.newGesture()` on drag start) so the whole drag is one undo
-  step. Worker commands go through `shell.runner.runAsync(...)`, never from a mouse handler on
-  the message thread.
+  step. Worker commands go through `shell.runner.runAsync(...)` (`queryAsync` when a failure is
+  no news), never from a mouse handler on the message thread; `runner.work("media.move")` says how
+  far one is, also after the dialog that started it was closed.
+* **Dialogs** open through `MainComponent::openTool`: one window per key, over the main window,
+  and out of the way while an export has the window. One that asks a slow command for what it
+  shows derives from `ToolContent` (`ui/dialogs/ToolWindow.h`: `refresh`, `isLoading`,
+  `minimumSize`), so `ui.showDialog` can wait for its data. Give it a name in `ui.showDialog` when
+  an agent should be able to open or picture it.
+* **Exports**: never block the window for one yourself. `ExportOverlay` does it, for every export,
+  by polling `RenderService`.
 * If the window needs something no command does yet, add the command first (section 3); the
   CLI and MCP get it too. Commands that only make sense with a window (`ui.*`) go in
   `ui/commands/UiCommands.cpp`.
@@ -255,6 +282,8 @@ see (it works on a headless host, off screen):
 build-me/bin/maxdaw --instance me ui.screenshot --file shots/window.png --fit
 build-me/bin/maxdaw --instance me ui.screenshot --file shots/mixer.png --target mixer
 build-me/bin/maxdaw --instance me ui.pianoroll.snapshot --clip c3 --file shots/roll.png
+build-me/bin/maxdaw --instance me ui.showDialog --dialog versions
+build-me/bin/maxdaw --instance me ui.screenshot --file shots/versions.png --target dialog
 ```
 
 Open the PNGs (an agent reads them as images). `examples/demo` is a project with content to
@@ -269,7 +298,8 @@ third-party plugin or an audio device.
 |---|---|---|
 | `tests/core` | model, notation, every model command, undo, comments, RPC | `TestSupport.h`: `CoreFixture` (session + registry, `f.run(name, params)`), `expectError`, `TempDir`, `makeRichProject` |
 | `tests/engine` | devices, graph, render, analysis, plugin host (with built-in devices), transport | `PluginTestSupport.h` (`renderProcessor`, `peakOf`, ...), `GraphTestSupport.h` (deterministic test processors such as `GateSynth`) |
-| `tests/e2e` | the real `maxdaw.exe` driving a real headless host, CLI and MCP | `Sandbox` in `CliEndToEndTests.cpp`: a private instance and data dir, `run({...})`, `runWithInput` (stdin, for MCP); always stops its host |
+| `tests/ui` | dialogs, menus, the export card, questions before work is lost | `UiTestSupport.h`: `WindowFixture`, the real window over its own session and engine, on a private Windows desktop (nothing appears on the screen): `menu`, `message`, `agent`, `startAgent`, `waitFor` |
+| `tests/e2e` | the real `maxdaw.exe` driving a real host, CLI and MCP; `[open]`: the launcher and `maxdaw open`. Everything they start is on a private Windows desktop (`Main.cpp`), so no window appears on the screen | `Sandbox.h`: a private instance and data dir, `run({...})`, `runWithInput` (stdin, for MCP); always stops its hosts |
 
 * **MSVC gotcha:** never put a raw string literal (`R"(...)"`) inside `CHECK`/`REQUIRE`; put it
   in a variable first.
@@ -342,7 +372,7 @@ screenshots are in `--dir`. Run it after touching `engine/plugins/`.
 |---|---|
 | a command's name, params, summary, details or examples | `scripts/gen-docs.ps1 -BuildDir <dir>` and commit `docs/COMMANDS.md`; the test `e2e.docs/COMMANDS.md is up to date` fails otherwise |
 | a contract (RPC, model, threads, render report, comments) | `docs/ARCHITECTURE.md` in the same change |
-| something an agent does differently | `docs/AGENT-GUIDE.md`, `docs/COLLABORATION.md`, `docs/MCP.md`; the MCP `initialize` instructions (`kInstructions` in `cli/mcp/McpServer.cpp`) |
+| something an agent does differently | `docs/AGENT-GUIDE.md`, `docs/COLLABORATION.md`, `docs/MCP.md`; the MCP `initialize` instructions (`kInstructions` in `cli/mcp/McpServer.cpp`, at most 2,048 characters: clients cut the rest) |
 | a rule for contributors or agents | `AGENTS.md` (the tool-specific files only point to it) |
 | anything a user notices | `CHANGELOG.md` under `## [Unreleased]`; `README.md` and `README.pt-BR.md` (natural Brazilian Portuguese) when a feature appears |
 
@@ -353,7 +383,8 @@ your tree.
 
 * **CI** (`.github/workflows/ci.yml`, every push to `main` and every pull request): Windows
   2022, `scripts/build.ps1 -Config Release`, `scripts/test.ps1` with a temporary
-  `MAXDAW_DATA_DIR`; pushes to `main` upload `maxdaw.exe` and `maxdaw-host.exe` as artifacts.
+  `MAXDAW_DATA_DIR`; pushes to `main` upload `maxdaw.exe`, `maxdaw-host.exe` and
+  `maxdaw-open.exe` as artifacts.
 * **Release** (`.github/workflows/release.yml`, on a pushed tag `v<x.y.z>`): checks that the
   tag, `project(MaxDaw VERSION ...)` in `CMakeLists.txt` and the `CHANGELOG.md` section agree,
   builds with `-StaticRuntime`, tests, packages `MaxDaw-<x.y.z>-windows-x64.zip` and publishes a

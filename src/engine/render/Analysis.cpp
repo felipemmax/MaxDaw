@@ -24,6 +24,13 @@ const float* channelOrFirst(const juce::AudioBuffer<float>& audio, int channel) 
   return audio.getReadPointer(std::min(channel, audio.getNumChannels() - 1));
 }
 
+// Samples between two calls of a Checkpoint.
+constexpr int kCheckpointSamples = 1 << 17;
+
+void visit(const Checkpoint& checkpoint, int sample) {
+  if (sample % kCheckpointSamples == 0 && checkpoint) checkpoint();
+}
+
 struct Biquad {
   double b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0;
   double z1 = 0, z2 = 0;
@@ -72,7 +79,7 @@ Biquad highPassFilter(double sampleRate) {
 
 double gainToDb(double gain) { return gain <= 3.2e-8 ? kSilenceDb : std::max(kSilenceDb, 20.0 * std::log10(gain)); }
 
-Loudness measureLoudness(const juce::AudioBuffer<float>& audio, double sampleRate) {
+Loudness measureLoudness(const juce::AudioBuffer<float>& audio, double sampleRate, const Checkpoint& checkpoint) {
   Loudness result;
   const int numSamples = audio.getNumSamples();
   if (numSamples == 0 || audio.getNumChannels() == 0 || sampleRate <= 0) return result;
@@ -89,6 +96,7 @@ Loudness measureLoudness(const juce::AudioBuffer<float>& audio, double sampleRat
     Biquad highPass = highPassFilter(sampleRate);
     const float* data = audio.getReadPointer(channel);
     for (int i = 0; i < numSamples; ++i) {
+      visit(checkpoint, i);
       const double weighted = highPass.process(shelf.process(data[i]));
       hopEnergy[static_cast<std::size_t>(i / hop)] += weighted * weighted;
     }
@@ -141,7 +149,7 @@ Loudness measureLoudness(const juce::AudioBuffer<float>& audio, double sampleRat
   return result;
 }
 
-double truePeakDb(const juce::AudioBuffer<float>& audio) {
+double truePeakDb(const juce::AudioBuffer<float>& audio, const Checkpoint& checkpoint) {
   // 4x polyphase interpolator: 12 taps per phase, Blackman-windowed sinc.
   constexpr int kFactor = 4;
   constexpr int kHalf = 6;
@@ -175,6 +183,7 @@ double truePeakDb(const juce::AudioBuffer<float>& audio) {
   for (int channel = 0; channel < audio.getNumChannels(); ++channel) {
     const float* data = audio.getReadPointer(channel);
     for (int i = kHalf; i + kHalf < numSamples; ++i) {
+      visit(checkpoint, i);
       // An inter-sample peak sits between large samples: skip the quiet stretches.
       const double nearby = std::max(std::abs(data[i]), std::abs(data[i + 1]));
       if (nearby < 0.5 * peak) continue;
@@ -262,6 +271,7 @@ json analyze(const juce::AudioBuffer<float>& audio, double sampleRate, const Ana
   double sumLL = 0, sumRR = 0, sumLR = 0, sumL = 0, sumR = 0;
   std::int64_t clipped = 0;
   for (int i = 0; i < numSamples; ++i) {
+    visit(options.checkpoint, i);
     const double l = left[i];
     const double r = right[i];
     peak = std::max({peak, std::abs(l), std::abs(r)});
@@ -277,10 +287,10 @@ json analyze(const juce::AudioBuffer<float>& audio, double sampleRate, const Ana
   const double peakDb = gainToDb(peak);
   const double rmsDb = gainToDb(rms);
   const bool silent = peakDb < kSilentPeakDb;
-  const Loudness loudness = measureLoudness(audio, sampleRate);
+  const Loudness loudness = measureLoudness(audio, sampleRate, options.checkpoint);
 
   report["peakDb"] = round1(peakDb);
-  report["truePeakDb"] = round1(std::max(truePeakDb(audio), peakDb));
+  report["truePeakDb"] = round1(std::max(truePeakDb(audio, options.checkpoint), peakDb));
   report["rmsDb"] = round1(rmsDb);
   report["crestDb"] = silent ? 0.0 : round1(peakDb - rmsDb);
   report["lufs"] = round1(loudness.integrated);
@@ -380,6 +390,7 @@ json analyze(const juce::AudioBuffer<float>& audio, double sampleRate, const Ana
     const double midMeanSquare = midSquares / numSamples;
     const double binHz = sampleRate / kSize;
     for (int start = 0; start < numSamples; start += kSize / 2) {
+      visit(options.checkpoint, start);
       std::fill(frame.begin(), frame.end(), 0.0f);
       const int available = std::min(kSize, numSamples - start);
       for (int i = 0; i < available; ++i)

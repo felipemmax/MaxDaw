@@ -187,6 +187,7 @@ void registerPluginCommands(CommandRegistry& registry, Engine& engine) {
     });
     spec.thread = CommandThread::Worker;
     spec.examples = {"maxdaw plugin.scan", "maxdaw plugin.scan --retryFailed --timeoutSec 180"};
+    spec.lockedByExport = true;
     registry.add(std::move(spec), [&host](CommandContext& context, const json& params) {
       PluginHost::ScanOptions options;
       if (const auto paths = params.find("paths"); paths != params.end())
@@ -277,6 +278,7 @@ void registerPluginCommands(CommandRegistry& registry, Engine& engine) {
     });
     spec.examples = {"maxdaw plugin.setParam --slot p1 --param cutoff --valueText 800",
                      "maxdaw plugin.setParam --slot p2 --param 3 --value 0.5"};
+    spec.lockedByExport = true;
     registry.add(std::move(spec), [&host](CommandContext&, const json& params) { return pluginSetParam(host, params); });
   }
   {
@@ -324,6 +326,7 @@ void registerPluginCommands(CommandRegistry& registry, Engine& engine) {
         "current program again reloads it: edits made since are lost.";
     spec.params = schema::object({slotParam(), schema::any("program", "Program index or (part of) its name").required()});
     spec.examples = {"maxdaw plugin.setProgram --slot p1 --program \"Warm Pad\""};
+    spec.lockedByExport = true;
     registry.add(std::move(spec), [&host](CommandContext&, const json& params) { return pluginSetProgram(host, params); });
   }
   {
@@ -347,6 +350,7 @@ void registerPluginCommands(CommandRegistry& registry, Engine& engine) {
     spec.details = "The file must come from the same plugin. Not an undo step.";
     spec.params = schema::object({slotParam(), schema::path("file", "State file").required()});
     spec.examples = {"maxdaw plugin.loadState --slot p1 --file C:/Music/pad.state"};
+    spec.lockedByExport = true;
     registry.add(std::move(spec), [&host](CommandContext&, const json& params) {
       const auto state = files::readBytes(files::fromUtf8(params.at("file").get<std::string>()));
       if (state.empty()) throw CommandError(errc::invalid, "The state file is empty");
@@ -361,6 +365,7 @@ void registerPluginCommands(CommandRegistry& registry, Engine& engine) {
     spec.details = "A plugin without an editor gets a generic parameter list. Look at it with plugin.screenshot.";
     spec.params = schema::object({slotParam()});
     spec.examples = {"maxdaw plugin.showEditor --slot p1"};
+    spec.lockedByExport = true;
     registry.add(std::move(spec), [&host](CommandContext&, const json& params) { return host.showEditor(slotOf(params)); });
   }
   {

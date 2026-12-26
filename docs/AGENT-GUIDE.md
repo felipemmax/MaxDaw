@@ -17,13 +17,28 @@ The examples are CLI lines. Through MCP the same command runs as `maxdaw_run` wi
   `$env:MAXDAW_AUTHOR = "composer"`). Give each agent its own name; under the shared default
   `cli`, `comment.wait` cannot tell your changes from the human's.
 * **Which host.** One host (`maxdaw-host.exe`) holds one open project; every command except
-  `host status`/`host stop` starts a headless one when none runs. To work in the project the
-  human has open, use the same instance (`default` unless they chose one). To experiment
-  without touching it, use your own: `MAXDAW_INSTANCE=sketch` or `--instance sketch`.
-  `maxdaw host start --gui` opens the window on the host you are using, so the human sees
-  your edits as you make them.
+  `host status`/`host list`/`host stop` starts a headless one when none runs. `maxdaw host list`
+  shows every running host with its project: to work in the project the human has open, use that
+  instance (`--instance <name>` or `MAXDAW_INSTANCE`; without either it is `default`). To
+  experiment without touching it, use one of your own: `--instance sketch`.
+* **The project in the human's window is theirs** from the moment they open, edit, save or play it
+  there until they close the window. Work in it like in your own: `project.open` of it answers
+  `alreadyOpen: true` and leaves what is not saved yet as it is, and `project.save` saves for both.
+  What would take it away from them fails with `E_STATE`: `project.new`, `project.open` of another
+  project, `project.save --dir` to another folder, `host.hideWindow`, `host stop`. For something else
+  use an instance of your own (over MCP the `instance` of `maxdaw_run`), or ask them to save and close
+  that window.
+* **One project, one host.** `project.open` of a project that another MaxDaw has open fails with
+  `E_STATE` and names the instance: work there. `--discard` opens it a second time all the same.
+* **After a pause, look again.** When the human may have closed the window or opened another song in
+  it, run `project.open` of yours before you go on: a command to a MaxDaw that has ended starts an
+  empty one, and one to a window with another song works in that. (Over MCP such calls fail with
+  `E_STATE` until you run `project.open`, `project.new` or `project.overview`.)
+* **Files.** Audio and exports never go into Git or the project folder, the human opens a
+  project with a double-click, and versions are Git commits: section 2, before you start.
 * **Output contract.** stdout is the JSON result only; `--text` prints the text form of
-  `project.overview`, `clip.show` and `help`. Errors go to stderr as
+  `project.overview`, `clip.show`, `media.info`, `version.list`, `render.status` and `help`.
+  Errors go to stderr as
   `{"error":{"code","message","hint"}}`: read the `hint`, it says how to recover. Exit code
   0 ok, 1 command failed, 2 usage, 3 host unreachable.
 * **Ids** (`t1` track, `c4` clip, `p2` plugin slot, `s5` send, `m6` marker, `n7` comment) come
@@ -33,16 +48,18 @@ The examples are CLI lines. Through MCP the same command runs as `maxdaw_run` wi
   follow the time signatures: `--bars 5-6`, `--at 5.3` (bar 5, beat 3).
 * **Quoting JSON params.** Array and object params take JSON: `--events '[[0,1,100]]'`. Single
   quotes work in bash and PowerShell 7. In Windows PowerShell 5.1 escape inner double quotes
-  (`'[\"*\"]'`). A batch file (section 9) needs no shell quoting at all.
+  (`'[\"*\"]'`). A batch file (section 10) needs no shell quoting at all.
 * **Text is UTF-8 everywhere**: names, comments and notation keep accents
   (`"Refrão"`, `"virada mais agressiva"`). Answer the human in their language.
 * **Finish cleanly**: save, resolve what you did, then `maxdaw host stop --save` if you started
-  the host. Never stop a host someone else started.
+  the host. Never stop a host someone else started, nor one whose window the human works in, also
+  if you started it: `host stop` then says "The human has ... open", and you are done with
+  `project.save`.
 
 ## 1. The workflow
 
 ```
-overview -> comment queue -> plan -> instruments -> write -> render/analyze -> look -> iterate -> report back
+overview, media folder -> comment queue -> plan -> instruments -> write -> render/analyze -> look -> iterate -> version, report back
 ```
 
 **1. Orient.** Open or create the project and read it in one call:
@@ -50,6 +67,7 @@ overview -> comment queue -> plan -> instruments -> write -> render/analyze -> l
 ```
 maxdaw project.open --dir C:/Music/Song           # or: project.new --name Song --bpm 92 --key "D minor" --dir C:/Music/Song
 maxdaw project.overview --text
+maxdaw media.info --text                          # where its audio goes; no media folder yet: section 2
 ```
 
 ```
@@ -83,24 +101,138 @@ maxdaw timesig.set --num 4 --den 4 --bar 14         # ... and 4/4 again from bar
 Subjective choices (which sound, how busy, which voicing) are the human's: ask with a
 `question` comment instead of guessing (step 9).
 
-**4. Instruments.** Section 3.
+**4. Instruments.** Section 4.
 
-**5. Write.** Section 2. One `clip.write` per part, or a whole arrangement in one `batch`
-(section 9).
+**5. Write.** Section 3. One `clip.write` per part, or a whole arrangement in one `batch`
+(section 10).
 
-**6. Render and measure.** Section 4: `maxdaw render`, read `lufs`, `truePeakDb`, `perTrack`,
+**6. Render and measure.** Section 5: `maxdaw render`, read `lufs`, `truePeakDb`, `perTrack`,
 `spectrum`, `warnings`.
 
-**7. Look.** Section 5: `ui.screenshot --fit`, a spectrogram, a piano-roll picture.
+**7. Look.** Section 6: `ui.screenshot --fit`, a spectrogram, a piano-roll picture.
 
 **8. Iterate.** Change one thing, render the range you changed (`--start/--end`), compare.
 
-**9. Report back.** Resolve each comment with one sentence saying what you changed and where
-(`comment.resolve --id n7 --resolution "..."`), ask with `comment.add --tags question
---message "..."` (an agent's comment is for the human unless `--assignee` says otherwise),
-point the human at a spot with `ui.showComment --id n7`, and `project.save`.
+**9. Keep it and report back.** After each meaningful step, `version.save --message "..."`
+(section 2; it saves the project too). Resolve each comment with one sentence saying what you
+changed and where (`comment.resolve --id n7 --resolution "..."`), ask with `comment.add --tags
+question --message "..."` (an agent's comment is for the human unless `--assignee` says
+otherwise), point the human at a spot with `ui.showComment --id n7`, and tell them how to open
+the project: a double-click on `Open in MaxDaw.exe` in its folder.
 
-## 2. Note notation
+## 2. Files, versions, and showing the project
+
+| What | Where | In Git |
+|---|---|---|
+| `project.json` (notes, mix, comments), `plugin-state/` (sounds) | the project folder | yes: `version.save` |
+| `audio/` (recordings, imports), `renders/` (exports), `history/` (older exports) | the project's folder in the **media folder**, best on a separate SSD | never |
+| `Open in MaxDaw.exe`, `.maxdaw/` | the project folder; every save writes them | no, they are of this computer |
+
+### Audio goes to the media folder
+
+Audio is large and grows with every take and export. **When you start on a project, look where
+it goes:**
+
+```
+maxdaw media.info --text
+```
+
+```
+media folder: none (audio stays in the project folders)
+this project: D:/Music/Song
+  audio 0 MB, exports 0 MB, older exports 0 MB
+drives:
+  C:/ "OS" 159.9 of 931.3 GB free, SSD, nvme  <- recommended for audio
+  D:/ "SSD" 353 of 953.9 GB free, SSD, nvme
+! No media folder is set: audio and exports are kept in each project's own folder (Git ignores them there).
+```
+
+With no media folder, tell the human in a sentence what is recommended and why (a separate SSD
+with room, so audio streams from another disk than the project's) and **let them choose the
+drive**: ask, or open the choice in their window with `ui.showDialog --dialog media` (*File >
+Media folder...*). It holds for every project on this computer, so ask once. Then:
+
+```
+maxdaw media.set --root "E:/MaxDaw Media"    # creates and checks the folder; moves nothing
+maxdaw media.move --dryRun                   # what this project still has elsewhere ("toMoveMb" in media.info)
+maxdaw media.move                            # copies, compares, then deletes the originals; "kept" says what stayed and why
+```
+
+* Pass on the `!` warnings of `media.info`: little space left, a drive that is not connected.
+* `project.json` names audio as `audio/vox.wav` wherever the media folder is. `audio.import`
+  copies files there; never put audio into the project folder yourself. Use the `file` it returns:
+  in a Git repository, or next to a copy of the song, the name says what is in it
+  (`audio/vox-3fa2c1.wav`), so that it means one recording for everybody.
+* Copies, clones and worktrees of a song each have their own media folder (`copyOf` in
+  `media.info`). After a merge the audio of the other one plays from there; `project.save` or
+  `media.move` copies it (`borrowedFiles` counts what is left).
+* **With no media folder, audio is only in the project folder where it was recorded**, and Git
+  does not carry it. Worktrees of one repository find each other's while they exist, but
+  `git worktree remove` deletes the recordings in it without a word: after the merge run
+  `project.reload` and `project.save` in the main folder, see that `borrowedFiles` is 0 in
+  `media.info` (`media.move` copies what is too much for a save), and only then remove the
+  worktree. Clones do not find each other's audio at all: copy `audio/` from one to the other.
+* On another computer the audio has to be copied too: `dir` in `media.info` says where to, on both
+  sides. Clips and built-in samplers find it there by its name, such as `audio/kick.wav`.
+  `project.open` and `project.reload` name what is not there in `warnings`; tell the human.
+* Leave out `render --file` for the song's export: it goes to `renders/` in the media folder.
+* A third-party sampler keeps the full path of its samples: do not `media.move` files that one
+  plays from `audio/`.
+
+### Versions are Git commits
+
+```
+maxdaw version.save --message "Refrão com acordes abertos"    # -> {"commit":"2cafab9","files":1,...}; saves the project too
+maxdaw version.list --text
+maxdaw version.restore --commit 138a19b                       # keeps the present state first: "backup" in the result
+```
+
+```
+D:/Music/Song (main)
+2cafab9  2026-12-25 21:39  composer: Refrão com acordes abertos
+138a19b  2026-12-25 21:39  composer: Primeira ideia: acordes no Rhodes
+```
+
+* Save one after every meaningful step (a section written, a mix pass, before a bold change),
+  with a message in the human's language that says what is new in the music. `project.undo` is
+  for the last steps, a version for the way back tomorrow.
+* It commits the project's own files and nothing else. The first one creates a repository in the
+  project folder, unless the folder is in one already: **one repository for a collection of
+  songs works too**, and each song lists only its own versions. After its folder was renamed there,
+  the older ones are under the former name (`formerFolder` in `version.list`): give the folder that
+  name again to restore one.
+* **Never push** unless the human asks, and never add audio to the repository.
+* Audio is not versioned: `version.restore` brings back the notes, sounds, mix and comments. Pass
+  on its `warning`: recordings and samples that are not there are silent. `problems` from
+  `version.save` or `project.save` is news for the human too: the project is saved, but its
+  launcher, say, could not be written.
+* A repository that encrypts the project's files (git-crypt) or passes them through another filter
+  of its own: `version.*` refuse with `E_STATE`, and such a project is committed with Git itself.
+* After a `git pull` or an edit of `project.json` by hand: `project.reload`. Until then saving
+  fails with `E_STATE`, so nobody's work is overwritten; `--overwrite` would, so ask first.
+
+### Showing the project to the human
+
+Every saved project has **`Open in MaxDaw.exe`** in its folder: tell the human to double-click
+it. **Never write `.cmd`, `.bat` or `.ps1` files to open a project.** For projects made before,
+one command gives each its launcher (and `.gitignore`), without opening them:
+
+```
+maxdaw project.prepare --dir C:/Music --recursive      # -> {"folders":[...],"prepared":4}
+```
+
+To put it on their screen yourself:
+
+```
+maxdaw open C:/Music/Song
+# -> {"instance":"Song-63474b","pid":76460,"project":"C:/Music/Song","started":true,"window":true}
+```
+
+It comes up where it is open already, else in a free MaxDaw, else in a new one, and replaces
+nobody's work. Pass that `instance` to your next commands to work in the window they see. Over
+MCP without a shell, `host.showWindow` shows the window of your own host.
+
+## 3. Note notation
 
 `clip.write` takes notes as text. Full grammar: `maxdaw help clip.write`.
 
@@ -166,7 +298,7 @@ follows the project's bar lines. Other note tools: `note.add/set/move/resize/rem
 --count 3`, `clip.split`, `track.duplicate`. `music.scale`, `music.chord`, `music.note` and
 `music.duration` answer theory questions without guessing.
 
-## 3. Choosing instruments
+## 4. Choosing instruments
 
 ```
 maxdaw instrument.list                       # ready-to-play sounds (built-in and saved by the human)
@@ -229,14 +361,15 @@ in `instrument.list`. Things to know about sample players:
 `music.programs --query piano` lists General MIDI program names (what `midi.import` reports
 as `gmProgram`), to pick a matching sound after an import.
 
-## 4. Mixing by measurement
+## 5. Mixing by measurement
 
 You cannot hear the mix, so measure it. `render` bounces offline (faster than realtime, no
 audio device, deterministic) and measures; `analyze` measures one track alone or a file.
 
 ```
-maxdaw render                                        # whole song -> <project>/renders/<name>.wav (a temp folder if never saved)
-maxdaw render --start 64 --end 96 --file C:/Music/Song/renders/chorus.wav    # one section
+maxdaw render                                        # whole song -> renders/<name>.wav in the media folder (a temp folder if never saved)
+maxdaw render --keepPrevious                         # the same, and the export it replaces goes to history/ ("previous")
+maxdaw render --start 64 --end 96 --file C:/Temp/chorus.wav    # one section; without --file it would replace the song's export
 maxdaw render --tracks '["*"]'                       # also one stem per track (post-fader)
 maxdaw analyze --track t4 --start 0 --end 32         # one track, rendered alone
 maxdaw render --no-analyze                           # quick: duration, peak and perTrack only
@@ -260,6 +393,21 @@ maxdaw render --no-analyze                           # quick: duration, peak and
 | `waitedSec` | time spent waiting for sample players | not part of the song |
 
 Bands: sub 20-60 Hz, bass 60-250, lowMid 250-500, mid 500-2k, highMid 2k-6k, high 6k-20k.
+
+**While a render runs, everything is locked**, for you, other agents and the human, so the file
+is exactly the project everybody sees: edits, undo, playback, opening a project and
+`host stop` fail with `E_STATE`. Reading, comments, `project.save` and `version.save` go on. Do
+not work around it: wait.
+
+```
+maxdaw render.status --text      # "Exporting .../Long.wav by composer: 2%, rendering 0:04 of 16:00 (1 s so far)"
+maxdaw render.cancel             # stops your own export; the old file stays as it was
+```
+
+The human sees the progress on a card in the window and can cancel too; your `render` then fails
+with `E_CANCELLED`: ask before you start it again. Never cancel an export that somebody else
+started (`by`). A second render waits for the first (`waiting`), which locks nothing. `analyze`
+does not lock. Use `--keepPrevious` when the human may want to compare with the last mix.
 
 **Tools.** Built-in effects: `builtin:eq`, `compressor`, `limiter`, `reverb`, `delay`,
 `chorus`, `gain` (`plugin.list --format builtin`). Every parameter is in `plugin.params --slot
@@ -312,7 +460,7 @@ The limiter's ceiling limits sample peaks; true peaks can pass it by about 1 dB,
 with the previous render, keep what improved. When a number and the human disagree, the human
 wins: ask.
 
-## 5. Seeing the DAW
+## 6. Seeing the DAW
 
 | To see | Command |
 |---|---|
@@ -322,16 +470,18 @@ wins: ask.
 | A clip in the piano roll | `ui.pianoroll.snapshot --clip c3 --file roll.png` |
 | A clip as text (cheap) | `clip.show --clip c3 --bars 4` (ASCII piano roll) |
 | The sound over time | `render --spectrogram spec.png --waveform wave.png`, `analyze --track t2 --spectrogram t2.png` |
+| A dialog of the window (`export`, `versions`, `media`, ...) | `ui.showDialog --dialog versions`, then `ui.screenshot --file v.png --target dialog` |
 | A plugin's own window | `plugin.screenshot --slot p7 --file p7.png` (needs a desktop session) |
 
 These work on a headless host (the window is drawn off screen); the PNGs are 1200x400 for
-analysis and the window size for screenshots. To show the human something, use
+analysis and the window size for screenshots. `exportCard` in a screenshot's result says that an
+export's card covers the window. To show the human something, use
 `ui.showComment --id n12` (jumps there and opens the thread) or `ui.timeSelection --bars 5-6
 --tracks '["t3"]'` (highlights a range). `transport.play --bars 12-13 --loop` plays a passage
 on a loop until `transport.stop` (audible when the window is open or the audio device is in
 use).
 
-## 6. MIDI files
+## 7. MIDI files
 
 ```
 maxdaw midi.import --file C:/Music/ref.mid                 # one new track per MIDI track/channel
@@ -342,9 +492,9 @@ maxdaw midi.export --file verse.mid --tracks '["t1"]' --range '[0,16]'
 
 An import at beat 0 into a project without clips takes over the file's tempo and time
 signatures (`--tempo` forces it on or off). Imported tracks have no instrument yet: the result
-reports each one's channel (10 = drums) and General MIDI program; choose sounds with section 3.
+reports each one's channel (10 = drums) and General MIDI program; choose sounds with section 4.
 
-## 7. Recording from the human's keyboard
+## 8. Recording from the human's keyboard
 
 What the human does, in the window: arm the track (**R** in its header), press **Record**
 in the transport bar, play, press **Stop**. A count-in plays first (`metronome.set
@@ -371,7 +521,7 @@ maxdaw track.set --track t1 --no-arm
   --strength 0.6`).
 * `midi.send --track t1 --pitch 60` plays one note on a track now, to let the human hear a sound.
 
-## 8. Asking and answering
+## 9. Asking and answering
 
 Everything about comments, with the exact output of each command, is in
 [COLLABORATION.md](COLLABORATION.md). In short:
@@ -384,7 +534,7 @@ maxdaw comment.add --track t1 --assignee human --tags question --message "Rhodes
 maxdaw comment.wait --since 7 --timeoutSec 300         # long poll for the human's answer
 ```
 
-## 9. Efficient patterns
+## 10. Efficient patterns
 
 * **Read little.** `project.overview --text` instead of `project.json`, `track.list` and
   `clip.list`; `clip.get --clip c3 --bars 12-13` instead of a whole clip; `comment.get` (it
@@ -406,7 +556,7 @@ maxdaw comment.wait --since 7 --timeoutSec 300         # long poll for the human
 
   A batch cannot use an id created earlier in the same batch: create tracks first, then batch
   the rest with the ids they returned. Long-running commands (`render`, `analyze`,
-  `comment.wait`, ...) are refused inside a batch. MCP: `maxdaw_run` with `commands: [...]`.
+  `comment.wait`, `media.*`, `version.*`, ...) are refused inside a batch. MCP: `maxdaw_run` with `commands: [...]`.
 * **Complex params without quoting.** `--json '{"clip":"c3","events":[[0,1,100]]}'` passes all
   params as one object.
 * **Render small.** `--start/--end` for the section you changed, `--no-analyze` for a quick
@@ -414,7 +564,7 @@ maxdaw comment.wait --since 7 --timeoutSec 300         # long poll for the human
 * **Wait, do not poll.** `comment.wait --since <cursor>` returns as soon as the human
   comments, replies or resolves.
 
-## 10. Common errors and fixes
+## 11. Common errors and fixes
 
 | You see | Why | Fix |
 |---|---|---|
@@ -426,13 +576,21 @@ maxdaw comment.wait --since 7 --timeoutSec 300         # long poll for the human
 | `E_INVALID` "notation: token 4 'H4' (column 12)" | bad note, drum name or duration | fix that token; nothing was written |
 | `warnings`: "bar 1 is overfull" | a sticky duration carried over | give the note its duration, or drop the `\|` |
 | `E_STATE` "unsaved changes" on `project.new`/`open`, `host stop` | it would lose work | `project.save` first, or `--discard` (`host stop --save`) |
+| `E_STATE` "has to wait: an audio export is running" | the project is locked while a render runs | wait (`render.status`); section 5 |
+| `E_CANCELLED` from `render` | somebody pressed Cancel or ran `render.cancel` | nothing was written; ask the human before exporting again |
+| `E_STATE` "was changed by something else" on `project.save`, `version.save`, `host stop --save` | Git, another host or an editor wrote the project's files | `project.reload` takes over what is on disk; `--overwrite` replaces it, so ask first |
+| `E_STATE` "The human has ... open in this MaxDaw" | `project.new`/`open` or `project.save --dir` would take their project away; "with unsaved changes": `--discard` would drop those too | go on in theirs; for another project your own `--instance` (over MCP the `instance` of `maxdaw_run`), or `maxdaw open <folder>` to show it to them; or ask them to save and close that window, then try again |
+| the same on `host stop`, `host.hideWindow` | it would close their window | leave the host running; `project.save` is enough |
+| `E_STATE` "... is open in the MaxDaw Song-63474b" on `project.open` | another host has that project open | work there: `--instance Song-63474b` |
+| `alreadyOpen: true` from `project.open` | the human has it open here; nothing was loaded again | go on: you see their unsaved edits too |
+| `alsoOpenIn` in the result of `project.open` | you opened it with `--discard` although another host has it | close one of the two: the second one to save gets `E_STATE` |
+| `media.info` "NOT AVAILABLE", audio missing | the drive of the media folder is not connected | ask the human to connect it; do not choose another folder instead |
 | `E_STATE` "cannot run inside a batch" | `render`, `analyze`, ... in a batch | run it on its own after the batch |
 | `E_INVALID` "'25 %' is outside the range" on `--valueText` | the text does not match the parameter's display | read `plugin.params --query`; use its unit or `--value 0..1` |
 | `E_INVALID` position outside the clip on `comment.add --clip` | positions are project bars, and must lie in the clip | use the clip's bars (the hint names them) |
-| render warning: track rendered silent | no patch loaded, CC1/CC11 at 0, samples still loading | load a sound (section 3), write CC1/CC11, keep the settle wait |
+| render warning: track rendered silent | no patch loaded, CC1/CC11 at 0, samples still loading | load a sound (section 4), write CC1/CC11, keep the settle wait |
 | render warning: notes made no sound | outside the loaded patch's range | transpose, or pick a patch that covers them |
 | `tailTruncated: true`, `soundingAtEnd` | a delay/reverb or a patch's own delay never decays | lower feedback, turn off the patch's delay, or `--tailSec` |
 | `comment.wait` wakes for your own edits, with a `hint` | you kept the default name `cli` | set `MAXDAW_AUTHOR` |
-| the window shows another project | the agent and the window use different instances | use the instance the window's host runs (`host status`) |
-| render file named `Can____o.wav` | the default file name keeps only ASCII letters, digits, `-` and `_` | pass `--file` with the name you want |
+| the window shows another project | the agent and the window use different instances | use the instance the window's host runs (`maxdaw host list`) |
 | a relative path lands somewhere odd | relative paths are resolved against the client's working directory (for MCP: the server's) | pass absolute paths |

@@ -1,6 +1,8 @@
 #include "core/rpc/InstanceDiscovery.h"
 
 #include <algorithm>
+#include <cstdint>
+#include <cstdio>
 #include <functional>
 #include <system_error>
 
@@ -11,6 +13,8 @@
 #include <signal.h>
 #include <unistd.h>
 #endif
+
+#include <juce_core/juce_core.h>
 
 #include "core/Json.h"
 #include "core/commands/CommandError.h"
@@ -120,6 +124,10 @@ std::string instanceLockName(const std::string& name, const std::filesystem::pat
   return "MaxDawHost:" + name + ":" + std::to_string(std::hash<std::string>{}(files::toUtf8(directory)));
 }
 
+std::filesystem::path startupErrorFile(const std::string& name, const std::filesystem::path& directory) {
+  return directory / files::fromUtf8(name + ".error.txt");
+}
+
 void writeStartingMarker(const std::string& name, const std::filesystem::path& directory) {
   if (!isValidInstanceName(name)) return;
   try {
@@ -152,6 +160,169 @@ std::optional<long long> startingHost(const std::string& name, const std::filesy
       content.contains("startedAt") && content["startedAt"].is_number_integer() ? content["startedAt"].get<long long>() : 0;
   if (!isSameProcess(pid, startedAt)) return std::nullopt;
   return pid;
+}
+
+namespace {
+
+std::filesystem::path projectFile(const std::string& name, const std::filesystem::path& directory) {
+  return directory / files::fromUtf8(name + ".project");
+}
+
+// Same folder, however it was written: links and case resolved by the filesystem, or, when
+// one of them is gone, the same text.
+bool sameDirectory(const std::filesystem::path& a, const std::filesystem::path& b) {
+  std::error_code ec;
+  if (std::filesystem::equivalent(a, b, ec)) return true;
+  return ec && a.lexically_normal() == b.lexically_normal();
+}
+
+}  // namespace
+
+bool writeInstanceProject(const std::string& name, const std::filesystem::path& projectDirectory,
+                          const std::string& projectName, const std::filesystem::path& directory, int opened) {
+  if (!isValidInstanceName(name)) return false;
+  try {
+    const long long pid = currentProcessId();
+    files::writeTextAtomic(projectFile(name, directory), json{{"pid", pid},
+                                                              {"startedAt", processStartTime(pid)},
+                                                              {"dir", files::toUtf8(projectDirectory)},
+                                                              {"name", projectName},
+                                                              {"opened", opened}}
+                                                                 .dump() +
+                                                             "\n");
+    return true;
+  } catch (const CommandError&) {
+    return false;
+  }
+}
+
+void removeInstanceProject(const std::string& name, const std::filesystem::path& directory) {
+  if (!isValidInstanceName(name)) return;
+  std::error_code ec;
+  std::filesystem::remove(projectFile(name, directory), ec);
+}
+
+namespace {
+
+struct ProjectRecord {
+  InstanceProject project;
+  long long startedAt = 0;
+};
+
+std::optional<ProjectRecord> readRecord(const std::string& name, const std::filesystem::path& directory) {
+  if (!isValidInstanceName(name)) return std::nullopt;
+  json content;
+  try {
+    content = json::parse(files::readText(projectFile(name, directory)), nullptr, /*allow_exceptions=*/false);
+  } catch (const CommandError&) {
+    return std::nullopt;
+  }
+  const auto number = [&](const char* key) {
+    const auto it = content.find(key);
+    return it != content.end() && it->is_number_integer() ? it->get<long long>() : 0;
+  };
+  if (!content.is_object() || number("pid") == 0 || !content.contains("dir") || !content["dir"].is_string()) return std::nullopt;
+  ProjectRecord record;
+  record.startedAt = number("startedAt");
+  record.project.directory = files::fromUtf8(content["dir"].get<std::string>());
+  if (content.contains("name") && content["name"].is_string()) record.project.name = content["name"].get<std::string>();
+  record.project.pid = number("pid");
+  record.project.opened = static_cast<int>(number("opened"));
+  return record;
+}
+
+}  // namespace
+
+InstanceProject readInstanceProject(const std::string& name, const std::filesystem::path& directory) {
+  auto record = readRecord(name, directory);
+  if (!record || !isSameProcess(record->project.pid, record->startedAt)) return {};
+  return std::move(record->project);
+}
+
+InstanceProject lastInstanceProject(const std::string& name, const std::filesystem::path& directory) {
+  auto record = readRecord(name, directory);
+  return record ? std::move(record->project) : InstanceProject{};
+}
+
+std::vector<InstanceInfo> instancesWithProject(const std::filesystem::path& projectDirectory,
+                                               const std::filesystem::path& directory) {
+  std::vector<InstanceInfo> found;
+  for (auto& instance : listInstances(directory)) {
+    const InstanceProject project = readInstanceProject(instance.name, directory);
+    if (!project.directory.empty() && sameDirectory(project.directory, projectDirectory)) found.push_back(std::move(instance));
+  }
+  return found;
+}
+
+std::optional<std::string> instanceOpeningProject(const std::filesystem::path& projectDirectory,
+                                                  const std::filesystem::path& directory) {
+  std::error_code ec;
+  for (std::filesystem::directory_iterator it(directory, ec), end; !ec && it != end; it.increment(ec)) {
+    if (it->path().extension() != ".starting") continue;
+    const std::string name = files::toUtf8(it->path().stem());
+    if (!startingHost(name, directory)) continue;
+    const InstanceProject project = readInstanceProject(name, directory);
+    if (!project.directory.empty() && sameDirectory(project.directory, projectDirectory)) return name;
+  }
+  return std::nullopt;
+}
+
+namespace {
+
+// One text per folder, however its path was written: links resolved and the case as on the
+// disk, or, when it is not there, the path itself with ASCII case folded.
+std::uint32_t folderHash(const std::filesystem::path& folder) {
+  std::error_code ec;
+  std::filesystem::path path = std::filesystem::canonical(folder, ec);
+  if (ec) path = folder.lexically_normal();
+  std::uint32_t hash = 2166136261u;  // FNV-1a
+  for (const char c : files::toUtf8(path)) {
+    const char folded = c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
+    hash = (hash ^ static_cast<unsigned char>(folded)) * 16777619u;
+  }
+  return hash;
+}
+
+}  // namespace
+
+std::string instanceNameForProject(const std::filesystem::path& projectDirectory) {
+  // Instance names are ASCII: letters lose their accents, anything else becomes a dash.
+  const juce::String folder =
+      juce::String::fromUTF8(files::toUtf8(projectDirectory.lexically_normal().filename()).c_str())
+          .replaceCharacters(juce::String::fromUTF8("ÀÁÂÃÄÅÇÈÉÊËÌÍÎÏÑÒÓÔÕÖÙÚÛÜÝàáâãäåçèéêëìíîïñòóôõöùúûüýÿ"),
+                             "AAAAAACEEEEIIIINOOOOOUUUUYaaaaaaceeeeiiiinooooouuuuyy");
+  std::string name;
+  for (auto character = folder.getCharPointer(); !character.isEmpty() && name.size() < 40;) {
+    const juce::juce_wchar c = character.getAndAdvance();
+    const bool plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+    if (plain)
+      name += static_cast<char>(c);
+    else if (!name.empty() && name.back() != '-')
+      name += '-';
+  }
+  while (!name.empty() && name.back() == '-') name.pop_back();
+  char suffix[8];
+  std::snprintf(suffix, sizeof suffix, "%06x", static_cast<unsigned>(folderHash(projectDirectory) & 0xffffffu));
+  return (name.empty() ? std::string("project") : name) + "-" + suffix;
+}
+
+std::string projectLockName(const std::filesystem::path& projectDirectory, const std::filesystem::path& directory) {
+  return "MaxDawOpen:" + std::to_string(folderHash(projectDirectory)) + ":" +
+         std::to_string(std::hash<std::string>{}(files::toUtf8(directory)));
+}
+
+json describeInstances(const std::filesystem::path& directory) {
+  json instances = json::array();
+  for (const auto& info : listInstances(directory)) {
+    const InstanceProject project = readInstanceProject(info.name, directory);
+    const bool saved = !project.directory.empty();
+    instances.push_back({{"instance", info.name},
+                         {"pid", info.pid},
+                         {"project", saved ? json(project.name) : json(nullptr)},
+                         {"dir", saved ? json(files::toUtf8(project.directory)) : json(nullptr)},
+                         {"version", info.version}});
+  }
+  return instances;
 }
 
 long long currentProcessId() {

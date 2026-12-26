@@ -23,6 +23,9 @@ class PluginEditorWindow final : public juce::DocumentWindow {
 
   void closeButtonPressed() override;
   bool isGenericEditor() const { return generic_; }
+  // Off: neither the window nor the controls the plugin draws in it take any input. It can
+  // still be captured, and closed by its owner.
+  void setInputEnabled(bool enabled);
 
  private:
   std::function<void()> onClose_;

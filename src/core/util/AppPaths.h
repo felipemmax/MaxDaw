@@ -17,6 +17,9 @@ std::filesystem::path appDataDirectory();
 // directory) inherit the same data directory. Call before starting children.
 void exportAbsoluteDataDirectory();
 
+// Directory containing the running executable (maxdaw.exe, maxdaw-host.exe, a test).
+std::filesystem::path executableDirectory();
+
 // Value of an environment variable as UTF-8, or `fallback` when unset/empty.
 std::string environmentVariable(const std::string& name, const std::string& fallback = {});
 

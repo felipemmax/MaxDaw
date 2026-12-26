@@ -56,7 +56,7 @@ if ($LASTEXITCODE -ne 0) { Write-Host "build FAILED (exit $LASTEXITCODE)"; exit 
 
 Write-Host '== built'
 $bin = Join-Path $build 'bin'
-foreach ($exe in 'maxdaw.exe', 'maxdaw-host.exe', 'maxdaw_core_tests.exe', 'maxdaw_engine_tests.exe', 'maxdaw_e2e_tests.exe') {
+foreach ($exe in 'maxdaw.exe', 'maxdaw-host.exe', 'maxdaw-open.exe', 'maxdaw_core_tests.exe', 'maxdaw_engine_tests.exe', 'maxdaw_ui_tests.exe', 'maxdaw_e2e_tests.exe') {
     $path = Join-Path $bin $exe
     if (Test-Path $path) { Write-Host "  $path" }
 }

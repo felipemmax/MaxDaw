@@ -1,7 +1,9 @@
+#include <algorithm>
 #include <cmath>
 
 #include <juce_audio_formats/juce_audio_formats.h>
 
+#include "core/commands/HumansProject.h"
 #include "core/commands/Schema.h"
 #include "core/model/TempoMap.h"
 #include "core/util/Files.h"
@@ -11,17 +13,11 @@ namespace maxdaw {
 
 namespace {
 
-bool sameContent(const std::filesystem::path& a, const std::filesystem::path& b) {
-  std::error_code ec;
-  if (std::filesystem::file_size(a, ec) != std::filesystem::file_size(b, ec) || ec) return false;
-  return files::readBytes(a) == files::readBytes(b);
-}
-
 json audioImport(CommandContext& context, const json& params) {
   Session& session = context.session();
   if (!session.hasDirectory())
     throw CommandError(errc::state, "The project has no directory to copy the audio into yet",
-                       "Save it first: project.save --dir <directory>.");
+                       saveFirstHint(context));
   const std::filesystem::path source = files::fromUtf8(params.at("file").get<std::string>());
   std::error_code ec;
   if (!std::filesystem::is_regular_file(source, ec))
@@ -43,24 +39,7 @@ json audioImport(CommandContext& context, const json& params) {
     seconds = static_cast<double>(reader->lengthInSamples) / sampleRate;
   }
 
-  // Copy into <project>/audio unless it is there already; never overwrite a different file.
-  const std::filesystem::path audioDir = session.directory() / Session::kAudioDir;
-  files::createDirectories(audioDir);
-  std::filesystem::path target = audioDir / source.filename();
-  const bool inPlace = std::filesystem::equivalent(source.parent_path(), audioDir, ec) && !ec;
-  if (!inPlace) {
-    for (int n = 2; std::filesystem::exists(target, ec) && !sameContent(source, target); ++n) {
-      target = audioDir / source.stem();
-      target += files::fromUtf8("-" + std::to_string(n));
-      target += source.extension();
-    }
-    if (!std::filesystem::exists(target, ec)) {
-      std::filesystem::copy_file(source, target, ec);
-      if (ec)
-        throw CommandError(errc::io, "Could not copy " + files::toUtf8(source) + " into the project: " + ec.message(),
-                           "Check the free disk space and that the project directory is writable.");
-    }
-  }
+  const std::string stored = session.storeAudio(source);
 
   Project& project = context.edit();
   const double start = params.value("start", 0.0);
@@ -72,7 +51,7 @@ json audioImport(CommandContext& context, const json& params) {
   // The clip is as long as the file at the tempo(s) it plays through.
   const double end = secondsToBeats(project, beatsToSeconds(project, start) + seconds);
   clip.length = std::max(1e-3, std::round((end - start) * 1e6) / 1e6);
-  clip.file = std::string(Session::kAudioDir) + "/" + files::toUtf8(target.filename());
+  clip.file = stored;
 
   json result = {{"clip", clip.id}, {"file", clip.file}, {"start", clip.start}, {"length", clip.length},
                  {"seconds", std::round(seconds * 1000.0) / 1000.0}, {"sampleRate", sampleRate}, {"channels", channels}};
@@ -100,8 +79,10 @@ void registerAudioCommands(CommandRegistry& registry, Engine&) {
   spec.name = "audio.import";
   spec.summary = "Copy an audio file into the project and place it as an audio clip";
   spec.details =
-      "The file is copied to <project>/audio (the project must have been saved once). The clip is as long as "
-      "the file at the project tempo; it plays at its original speed and pitch, resampled to the engine rate "
+      "The file is copied to the project's audio folder: in its media folder when one is set (media.info), else "
+      "<project>/audio (the project must have been saved once). 'file' in the result is its name there, with a short "
+      "hash of its content when somebody else could give the name to another recording (audio/vox-3fa2c1.wav): in a "
+      "Git repository, or next to a copy of the project. The clip is as long as the file at the project tempo; it plays at its original speed and pitch, resampled to the engine rate "
       "when needed. Trim, fade and gain with clip.set.";
   spec.params = schema::object({
       schema::path("file", "Audio file to import (WAV, AIFF, FLAC, OGG, MP3)").required(),

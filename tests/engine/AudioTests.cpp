@@ -44,7 +44,7 @@ TEST_CASE("audio.import copies the file into the project and sizes the clip from
     CHECK(rig.session.project().tracks.empty());
   }
 
-  rig.run("project.save", {{"dir", rig.projectDir.utf8()}});
+  rig.run("project.new", {{"name", "Import"}, {"dir", rig.projectDir.utf8()}});
 
   SECTION("a new track by default") {
     const json result = rig.run("audio.import", {{"file", files::toUtf8(source)}});

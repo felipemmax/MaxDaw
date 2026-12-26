@@ -712,7 +712,10 @@ void ClipCanvas::filesDropped(const juce::StringArray& files, int x, int y) {
   int row = rowAt(y);
   // Everything one drop does is one undo step.
   const std::string gesture = shell_.runner.newGesture();
+  juce::StringArray lost;
+  juce::String reason;  // why the first of them did not come in
   for (const auto& path : files) {
+    juce::String failure;
     const juce::File file(path);
     const Project& project = shell_.project();
     const bool onTrack = row >= 0 && row < static_cast<int>(project.tracks.size());
@@ -720,23 +723,31 @@ void ClipCanvas::filesDropped(const juce::StringArray& files, int x, int y) {
       // On a track the file is merged into it; on empty space it brings its own tracks.
       json params = {{"file", toStd(file.getFullPathName())}, {"start", beat}, {"gesture", gesture}};
       if (onTrack) params["track"] = project.tracks[static_cast<std::size_t>(row)].id;
-      shell_.runner.run("midi.import", params);
+      shell_.runner.run("midi.import", params, failure);
     } else if (isAudioFile(path)) {
       std::string trackId;
       if (onTrack) {
         trackId = project.tracks[static_cast<std::size_t>(row)].id;
       } else {
         const auto added = shell_.runner.run(
-            "track.add", json{{"name", toStd(file.getFileNameWithoutExtension())}, {"gesture", gesture}});
-        if (!added || !added->contains("id")) continue;
-        trackId = added->at("id").get<std::string>();
+            "track.add", json{{"name", toStd(file.getFileNameWithoutExtension())}, {"gesture", gesture}}, failure);
+        if (added && added->contains("id")) trackId = added->at("id").get<std::string>();
       }
-      shell_.runner.run("audio.import",
-                        json{{"file", toStd(file.getFullPathName())}, {"track", trackId}, {"start", beat}, {"gesture", gesture}});
+      if (!trackId.empty())
+        shell_.runner.run("audio.import",
+                          json{{"file", toStd(file.getFullPathName())}, {"track", trackId}, {"start", beat}, {"gesture", gesture}},
+                          failure);
       // Several audio files dropped together go on consecutive tracks.
       if (onTrack) ++row;
     }
+    if (failure.isEmpty()) continue;
+    if (lost.isEmpty()) reason = failure;
+    lost.add(file.getFileName());
   }
+  if (!lost.isEmpty())
+    shell_.tellFailure("'" + lost[0] + "' " + (lost.size() == 1 ? juce::String("was") : "and " + juce::String(lost.size() - 1) + " more were") +
+                           " not imported",
+                       reason);
 }
 
 }  // namespace maxdaw::ui

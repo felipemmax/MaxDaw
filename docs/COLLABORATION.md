@@ -208,9 +208,35 @@ A loop for an agent that works through the human's requests as they come:
    cursor came from an earlier host run, or another project was opened, created or
    reloaded with other comments since: work through `open` and wait with the new cursor.
 
+## Sharing the project
+
+* **Whose window.** `maxdaw host list` shows which host has which project; work in the
+  human's with its `--instance` (over MCP the `instance` of `maxdaw_run`). What they open, edit, save
+  or play in the window is theirs until they close it. `project.open` of it joins them
+  (`alreadyOpen`); from another MaxDaw it is `E_STATE` and names theirs. `project.new`, another
+  project, `project.save --dir` to another folder, `host.hideWindow` and `host stop` fail there with
+  `E_STATE`. Use an instance of your own for something else, show it to them in a new window with
+  `maxdaw open <folder>`, or ask them to save and close that window.
+* **Ask before you overrule.** `--discard`, `--overwrite` and `--allowMissing` throw away or skip
+  something that may be somebody's work. Pass them only when the human said so.
+* **Choices that are the human's** can be put in front of them: `ui.showDialog --dialog media`
+  opens the media folder and the drives, `--dialog versions` the versions, `--dialog export` the
+  export settings.
+* **While an export runs nobody can edit**, neither the human nor agents. The window shows whose
+  export it is, how far it is, and *Cancel*; comments still work, so leave one and go on
+  afterwards.
+* **Versions** are signed like comments: `version.list` shows who saved each one. When somebody
+  else changed the project's files (a `git pull`, another agent editing `project.json`), saving
+  fails with `E_STATE` until `project.reload` has taken their work over.
+* **Closing the window** of a host an agent started stops playback and hides the window; the agent
+  can go on. With unsaved changes the human is asked first.
+
+What goes into Git and what does not, and how to show a project: [AGENT-GUIDE.md](AGENT-GUIDE.md)
+section 2.
+
 ## The same through MCP
 
-`maxdaw mcp` exposes one tool for all of this, `maxdaw_comments`, whose `action` selects
+`maxdaw mcp` exposes one tool for all comment commands, `maxdaw_comments`, whose `action` selects
 `comment.<action>` (the other arguments are that command's params):
 
 ```json

@@ -11,10 +11,11 @@ ToolWindow::ToolWindow(const juce::String& title, std::unique_ptr<juce::Componen
   setResizable(resizable, false);
   const int width = content->getWidth();
   const int height = content->getHeight();
+  const auto* loading = dynamic_cast<const ToolContent*>(content.get());
+  const juce::Point<int> smallest = loading != nullptr ? loading->minimumSize() : juce::Point<int>(420, 300);
   setContentOwned(content.release(), true);
-  if (resizable) setResizeLimits(std::min(width, 420), std::min(height, 300), 4000, 3000);
+  if (resizable) setResizeLimits(std::min(width, smallest.x), std::min(height, smallest.y), 4000, 3000);
   centreAroundComponent(centreAround, getWidth(), getHeight());
-  setVisible(true);
 }
 
 void ToolWindow::closeButtonPressed() {

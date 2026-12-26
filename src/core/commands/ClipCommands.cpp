@@ -39,14 +39,22 @@ std::string barRange(const Project& project, double start, double length) {
   return first == last ? "bar " + std::to_string(first) : "bars " + std::to_string(first) + "-" + std::to_string(last);
 }
 
-// A path inside the project directory is stored relative to it, so the project
-// can be moved; anything else stays absolute.
-std::string storedAudioPath(const Session& session, const std::string& file) {
-  const std::filesystem::path given = files::fromUtf8(file);
+// A path inside the project directory or its media folder is stored relative to it, so
+// both can be moved; anything else stays absolute, and so does a file whose relative name
+// is first found at another place.
+std::string storedAudioPath(Session& session, const std::string& file) {
+  std::error_code ec;
+  const std::filesystem::path given = std::filesystem::absolute(files::fromUtf8(file), ec).lexically_normal();
   if (session.hasDirectory()) {
-    std::error_code ec;
-    const auto relative = std::filesystem::relative(given, session.directory(), ec);
-    if (!ec && !relative.empty() && relative.native().front() != '.') return files::toUtf8(relative);
+    for (const auto& base : session.mediaHome().places) {
+      const auto relative = std::filesystem::relative(given, base, ec);
+      if (ec || !files::staysInside(files::toUtf8(relative))) continue;
+      // The next export of that name replaces it (or moves it to history/): the clip gets a
+      // copy that nothing touches.
+      const std::string folder = text::toLower(files::toUtf8(*relative.begin()));
+      if (folder == Session::kRendersDir || folder == Session::kHistoryDir) return session.storeAudio(given);
+      if (std::filesystem::equivalent(session.resolvePath(files::toUtf8(relative)), given, ec)) return files::toUtf8(relative);
+    }
   }
   return files::toUtf8(given);
 }
@@ -697,7 +705,7 @@ void registerClipCommands(CommandRegistry& registry) {
         schema::num("length", "Length in beats").moreThan(0),
         schema::str("name", "Display name (default: the track name)"),
         schema::str("notes", "MIDI only: notes in notation, e.g. 'C4:q E4 G4 [C4 E4 G4]:h'"),
-        schema::path("file", "Audio only: the audio file"),
+        schema::path("file", "Audio only: the audio file; an export of this project is copied to its audio/"),
     });
     spec.mutates = true;
     spec.examples = {"maxdaw clip.add --track t1 --start 0 --length 16 --name Verse",

@@ -23,28 +23,40 @@ constexpr const char* kHostExecutable = "maxdaw-host";
 // host on its way out, and a new attempt gets the lock.
 constexpr int kOtherHostGraceMs = 5000;
 constexpr int kRetrySpawnMs = 500;
-// A live host on the loopback accepts at once; a port nothing listens on makes us
-// wait this long (Windows retries a refused connect) before the file is declared stale.
-constexpr int kConnectTimeoutMs = 1500;
-// The RPC threads answer auth within milliseconds even when the host is busy; this
-// only bounds the wait on a host that took the connection and then hangs.
-constexpr int kAuthTimeoutMs = 5000;
 
-std::filesystem::path startupErrorFile(const std::string& instance) {
-  return instancesDirectory() / files::fromUtf8(instance + ".error.txt");
+std::filesystem::path hostExecutable() {
+  const std::filesystem::path executable = executableDirectory() / kHostExecutable;
+  std::error_code ec;
+  if (!std::filesystem::is_regular_file(executable, ec))
+    throw CommandError(errc::connection, "Cannot start the host: " + files::toUtf8(executable) + " does not exist",
+                       "maxdaw-host must sit next to maxdaw; build it with scripts/build.ps1.");
+  return executable;
+}
+
+// The host outlives this client: give it a neutral working directory, not ours, and so a
+// MAXDAW_DATA_DIR relative to ours must reach it as an absolute path.
+SpawnedProcess spawnHost(const std::filesystem::path& executable, const std::vector<std::string>& args) {
+  exportAbsoluteDataDirectory();
+  const std::filesystem::path dataDirectory = appDataDirectory();
+  files::createDirectories(dataDirectory);
+  SpawnedProcess child = spawnDetached(executable, args, dataDirectory);
+  if (!child)
+    throw CommandError(errc::connection, "Cannot start the host: launching " + files::toUtf8(executable) + " failed");
+  return child;
 }
 
 // Written by the host when it cannot start (see src/host/Main.cpp). Consumed here:
 // the reason is reported once and no file is left behind.
 std::string takeStartupError(const std::string& instance) {
+  const std::filesystem::path file = startupErrorFile(instance, instancesDirectory());
   std::string message;
   try {
-    message = files::readText(startupErrorFile(instance));
+    message = files::readText(file);
   } catch (const CommandError&) {
     return {};
   }
   std::error_code ec;
-  std::filesystem::remove(startupErrorFile(instance), ec);
+  std::filesystem::remove(file, ec);
   while (!message.empty() && (message.back() == '\n' || message.back() == '\r')) message.pop_back();
   return message;
 }
@@ -64,43 +76,12 @@ bool waitForExit(long long pid, int timeoutMs) {
   return true;
 }
 
-std::optional<InstanceInfo> connectToRunningHost(RpcClient& client, const std::string& instance) {
-  const auto info = findHost(instance);
-  if (!info) return std::nullopt;
-  try {
-    client.connect(info->port, info->token, kConnectTimeoutMs, kAuthTimeoutMs);
-  } catch (const CommandError& e) {
-    // Nothing listens there, or what does is not our host (wrong token), or the
-    // process is gone by now: the file outlived its host.
-    const bool stale = (e.code == errc::connection && client.connectRefused()) || e.code == errc::unauthorized ||
-                       !isSameProcess(info->pid, info->startedAt);
-    if (stale) {
-      removeInstanceFileIfMatches(*info, instancesDirectory());
-      return std::nullopt;
-    }
-    if (e.code != errc::connection && e.code != errc::timeout) throw;
-    // A live host that took the connection but did not answer (stuck, or swamped):
-    // its file stays, and no second host is started next to it.
-    throw CommandError(errc::connection,
-                       "The host of instance '" + instance + "' (pid " + std::to_string(info->pid) +
-                           ") is running but not responding: " + e.what(),
-                       "Try again in a moment. If it stays like this, end that maxdaw-host process; the next "
-                       "command starts a new one.");
-  }
-  return info;
-}
-
 InstanceInfo startHost(const HostOptions& options) {
   if (!isValidInstanceName(options.instance))
     throw CommandError(errc::usage, "Invalid instance name '" + options.instance + "'",
                        "Use 1-64 characters from A-Z a-z 0-9 _ - .");
 
-  const std::filesystem::path executable = executableDirectory() / kHostExecutable;
-  std::error_code ec;
-  if (!std::filesystem::is_regular_file(executable, ec))
-    throw CommandError(errc::connection, "Cannot start the host: " + files::toUtf8(executable) + " does not exist",
-                       "maxdaw-host must sit next to maxdaw; build it with scripts/build.ps1.");
-
+  const std::filesystem::path executable = hostExecutable();
   std::vector<std::string> args = {"--instance", options.instance};
   if (!options.gui) args.push_back("--headless");
   if (!options.projectDir.empty()) {
@@ -109,20 +90,10 @@ InstanceInfo startHost(const HostOptions& options) {
   }
 
   // Forget the reason an earlier start failed, so it cannot be mistaken for ours.
-  std::filesystem::remove(startupErrorFile(options.instance), ec);
+  std::error_code ec;
+  std::filesystem::remove(startupErrorFile(options.instance, instancesDirectory()), ec);
 
-  // The host outlives this client: give it a neutral working directory, not ours,
-  // and so a MAXDAW_DATA_DIR relative to ours must reach it as an absolute path.
-  exportAbsoluteDataDirectory();
-  const std::filesystem::path dataDirectory = appDataDirectory();
-  files::createDirectories(dataDirectory);
-  const auto spawn = [&] {
-    SpawnedProcess child = spawnDetached(executable, args, dataDirectory);
-    if (!child)
-      throw CommandError(errc::connection, "Cannot start the host: launching " + files::toUtf8(executable) + " failed");
-    return child;
-  };
-  SpawnedProcess child = spawn();
+  SpawnedProcess child = spawnHost(executable, args);
 
   using Clock = std::chrono::steady_clock;
   const auto deadline = Clock::now() + std::chrono::milliseconds(options.startTimeoutMs);
@@ -166,7 +137,7 @@ InstanceInfo startHost(const HostOptions& options) {
             "clients, use another --instance, or end that maxdaw-host process.");
       std::this_thread::sleep_for(std::chrono::milliseconds(kRetrySpawnMs));
       if (const auto info = findHost(options.instance)) return *info;
-      child = spawn();
+      child = spawnHost(executable, args);
       continue;
     }
 
@@ -175,6 +146,50 @@ InstanceInfo startHost(const HostOptions& options) {
                          "The host did not come up within " + std::to_string(options.startTimeoutMs / 1000) + " s",
                          "Check for a stuck maxdaw-host process (pid " + std::to_string(child.pid()) + ").");
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+}
+
+json openForHuman(const HostOptions& options, const std::filesystem::path& projectDirectory, int timeoutMs) {
+  const std::filesystem::path executable = hostExecutable();
+  // The host writes how it went into this file, in place, so a read can meet half of it. It
+  // must exist: a client that gave up has removed it, and then nobody is left to clean it up.
+  struct ReportFile {
+    std::filesystem::path path;
+    ~ReportFile() {
+      // The host has it open while it writes, a moment longer than it takes to read it.
+      std::error_code ec;
+      for (int attempt = 0; attempt < 50; ++attempt) {
+        std::filesystem::remove(path, ec);
+        if (!ec) return;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      }
+    }
+  } report{instancesDirectory() / ("open-" + std::to_string(currentProcessId()) + ".report")};
+  files::createDirectories(instancesDirectory());
+  files::writeTextAtomic(report.path, "");
+
+  const SpawnedProcess child = spawnHost(
+      executable, {"--instance", options.instance, "--report", files::toUtf8(report.path), files::toUtf8(projectDirectory)});
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+  for (;;) {
+    const auto exitCode = child.exitCode();  // asked first: its report is complete once it has ended
+    json outcome;
+    try {
+      outcome = json::parse(files::readText(report.path), nullptr, /*allow_exceptions=*/false);
+    } catch (const CommandError&) {
+      // Asked again below.
+    }
+    if (outcome.is_object()) {
+      if (!outcome.contains("error")) return outcome;
+      const json& error = outcome["error"];
+      throw CommandError(error.value("code", errc::internal), error.value("message", ""), error.value("hint", ""));
+    }
+    if (exitCode)
+      throw CommandError(errc::connection, "The host exited during startup (exit code " + std::to_string(*exitCode) + ")");
+    if (std::chrono::steady_clock::now() >= deadline)
+      throw CommandError(errc::timeout, "The project did not open within " + std::to_string(timeoutMs / 1000) + " s",
+                         "It may still be loading its plugins: 'maxdaw host list' shows when it is up, or pass a longer --timeout.");
+    std::this_thread::sleep_for(std::chrono::milliseconds(25));
   }
 }
 

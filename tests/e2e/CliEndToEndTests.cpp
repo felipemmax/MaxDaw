@@ -1,198 +1,21 @@
 // End-to-end: the real maxdaw.exe driving a real headless maxdaw-host.exe.
 //
-// Every test case gets its own instance name and its own MAXDAW_DATA_DIR, so the
-// tests never touch the user's hosts or data and can run in parallel. The host is
-// always stopped (and killed if it will not stop) when a test case ends, pass or fail.
+// Every test case has a Sandbox of its own (Sandbox.h).
 
 #include <algorithm>
-#include <atomic>
-#include <chrono>
-#include <cstdlib>
-#include <filesystem>
 #include <fstream>
 #include <map>
-#include <memory>
 #include <sstream>
-#include <thread>
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
-#include <juce_core/juce_core.h>
 
-#include "core/Json.h"
+#include "Sandbox.h"
 #include "core/commands/CommandError.h"
-#include "core/rpc/InstanceDiscovery.h"
-#include "core/util/Files.h"
-
-#if defined(_WIN32)
-#include <windows.h>
-#else
-#include <signal.h>
-#endif
 
 using namespace maxdaw;
+using namespace maxdaw::test;
 using Catch::Matchers::ContainsSubstring;
-
-namespace {
-
-#if defined(_WIN32)
-constexpr const char* kExeSuffix = ".exe";
-#else
-constexpr const char* kExeSuffix = "";
-#endif
-
-struct CliResult {
-  int exitCode = -1;
-  std::string output;  // stdout, or stdout+stderr when requested
-  json parsed() const { return json::parse(output); }
-};
-
-void setEnvironment(const std::string& name, const std::string& value) {
-#if defined(_WIN32)
-  _putenv_s(name.c_str(), value.c_str());
-#else
-  setenv(name.c_str(), value.c_str(), 1);
-#endif
-}
-
-void killProcess(long long pid) {
-#if defined(_WIN32)
-  if (const HANDLE process = OpenProcess(PROCESS_TERMINATE, FALSE, static_cast<DWORD>(pid))) {
-    TerminateProcess(process, 1);
-    CloseHandle(process);
-  }
-#else
-  kill(static_cast<pid_t>(pid), SIGKILL);
-#endif
-}
-
-#if defined(_WIN32)
-// What the title bar's close button does: WM_CLOSE to the process's visible top-level
-// windows. Returns how many got it.
-int closeWindowsOf(long long pid) {
-  struct Search {
-    DWORD pid;
-    int closed = 0;
-  } search{static_cast<DWORD>(pid)};
-  EnumWindows(
-      [](HWND window, LPARAM param) -> BOOL {
-        auto& found = *reinterpret_cast<Search*>(param);
-        DWORD owner = 0;
-        GetWindowThreadProcessId(window, &owner);
-        if (owner == found.pid && IsWindowVisible(window) && GetWindow(window, GW_OWNER) == nullptr) {
-          PostMessageW(window, WM_CLOSE, 0, 0);
-          ++found.closed;
-        }
-        return TRUE;
-      },
-      reinterpret_cast<LPARAM>(&search));
-  return search.closed;
-}
-#endif
-
-// Quotes an argument so the C runtime's argv parser gives it back unchanged.
-std::string quoteArgument(const std::string& arg) {
-  std::string out = "\"";
-  std::size_t backslashes = 0;
-  for (const char c : arg) {
-    if (c == '\\') {
-      ++backslashes;
-      continue;
-    }
-    out.append(c == '"' ? backslashes * 2 + 1 : backslashes, '\\');
-    backslashes = 0;
-    out += c;
-  }
-  out.append(backslashes * 2, '\\');
-  return out + "\"";
-}
-
-// One isolated MaxDaw world: private data dir, unique instance, guaranteed cleanup.
-class Sandbox {
- public:
-  Sandbox() {
-    static std::atomic<int> counter{0};
-    const std::string unique = std::to_string(currentProcessId()) + "-" + std::to_string(counter++);
-    instance_ = "e2e-" + unique;
-    root_ = std::filesystem::temp_directory_path() / ("maxdaw-e2e-" + unique);
-    std::filesystem::create_directories(root_);
-    // Inherited by maxdaw.exe and, through it, by the host it starts.
-    setEnvironment("MAXDAW_DATA_DIR", files::toUtf8(root_ / "data"));
-    setEnvironment("MAXDAW_INSTANCE", "");
-  }
-
-  ~Sandbox() {
-    // Polite first; then make sure, whatever state the test left behind.
-    const auto before = readInstanceFile(instance_, instancesDir());
-    if (before) {
-      run({"host", "stop", "--discard"});
-      const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-      while (isProcessAlive(before->pid) && std::chrono::steady_clock::now() < deadline)
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-      if (isProcessAlive(before->pid)) killProcess(before->pid);
-    }
-    std::error_code ec;
-    std::filesystem::remove_all(root_, ec);
-  }
-
-  // "maxdaw.exe" --instance <ours> <args...>, quoted by us: juce::ChildProcess does
-  // not escape quotes inside arguments, which would mangle --json values.
-  std::string commandLine(const std::vector<std::string>& args) const {
-    std::string line = quoteArgument(std::string(MAXDAW_BIN_DIR) + "/maxdaw" + kExeSuffix);
-    line += " --instance " + quoteArgument(instance_);
-    for (const auto& arg : args) line += " " + quoteArgument(arg);
-    return line;
-  }
-
-  // Runs maxdaw.exe --instance <ours> <args...> and waits for it.
-  CliResult run(const std::vector<std::string>& args, bool captureStderr = false) const {
-    return runLine(commandLine(args), captureStderr);
-  }
-
-  // Same, with the content of `inputFile` as its standard input (for `maxdaw mcp`).
-  CliResult runWithInput(const std::vector<std::string>& args, const std::filesystem::path& inputFile) const {
-    const std::string redirected = commandLine(args) + " < " + quoteArgument(files::toUtf8(inputFile));
-#if defined(_WIN32)
-    // /s: cmd strips the outer pair of quotes and takes the rest literally.
-    return runLine("cmd.exe /d /s /c \"" + redirected + "\"", false);
-#else
-    return runLine("/bin/sh -c " + quoteArgument(redirected), false);
-#endif
-  }
-
-  // Starts the CLI without waiting, to run several at the same moment.
-  std::unique_ptr<juce::ChildProcess> launch(const std::vector<std::string>& args) const {
-    auto process = std::make_unique<juce::ChildProcess>();
-    process->start(juce::String::fromUTF8(commandLine(args).c_str()), juce::ChildProcess::wantStdOut);
-    return process;
-  }
-
-  const std::string& instance() const { return instance_; }
-  const std::filesystem::path& root() const { return root_; }
-  std::filesystem::path instancesDir() const { return root_ / "data" / "instances"; }
-
- private:
-  static CliResult runLine(const std::string& line, bool captureStderr) {
-    const juce::String command = juce::String::fromUTF8(line.c_str());
-
-    juce::ChildProcess process;
-    const int streams = captureStderr ? (juce::ChildProcess::wantStdOut | juce::ChildProcess::wantStdErr)
-                                      : juce::ChildProcess::wantStdOut;
-    CliResult result;
-    if (!process.start(command, streams)) return result;
-    // Returns at end-of-file on the pipe: this also proves the detached host does
-    // not hold the CLI's stdout open (the call would hang until the host exits).
-    result.output = process.readAllProcessOutput().toStdString();
-    process.waitForProcessToFinish(30000);
-    result.exitCode = static_cast<int>(process.getExitCode());
-    return result;
-  }
-
-  std::string instance_;
-  std::filesystem::path root_;
-};
-
-}  // namespace
 
 TEST_CASE("CLI drives a headless host end to end", "[e2e]") {
   Sandbox sandbox;
@@ -259,7 +82,7 @@ TEST_CASE("CLI drives a headless host end to end", "[e2e]") {
   CHECK(result.parsed() == json{{"id", "t1"}, {"name", "--help"}});
   REQUIRE(sandbox.run({"track.set", "--id", "t1", "--name", "Piano"}).exitCode == 0);
   result = sandbox.run({"help"});
-  CHECK(result.parsed()["groups"]["host"] == json::array({"hideWindow", "quit", "showWindow", "status"}));
+  CHECK(result.parsed()["groups"]["host"] == json::array({"hideWindow", "list", "quit", "showWindow", "status"}));
   // --text: the compact form, printed plainly.
   result = sandbox.run({"help", "track.set", "--text"});
   CHECK(result.exitCode == 0);
@@ -271,6 +94,13 @@ TEST_CASE("CLI drives a headless host end to end", "[e2e]") {
   INFO(result.output);
   CHECK(result.exitCode == 0);
   CHECK(result.parsed()["name"] == "Baixo elétrico");
+  // "render" is a command and a group.
+  result = sandbox.run({"render", "status"});
+  INFO(result.output);
+  CHECK(result.exitCode == 0);
+  CHECK(result.parsed()["active"] == false);
+  result = sandbox.run({"render", "now"}, true);
+  CHECK(result.exitCode == 2);
   result = sandbox.run({"track", "fetch"}, true);
   CHECK(result.exitCode == 1);
   CHECK_THAT(result.parsed()["error"]["message"].get<std::string>(), ContainsSubstring("track.fetch"));
@@ -427,11 +257,14 @@ TEST_CASE("CLI local options need no host", "[e2e]") {
 
   // The client's own commands explain themselves without a host.
   for (const std::vector<std::string>& args : std::vector<std::vector<std::string>>{
-           {"host", "--help"}, {"host", "stop", "--help"}, {"host", "status", "-h"}, {"host", "start", "--gui", "--help"}}) {
+           {"host", "--help"}, {"host", "stop", "--help"}, {"host", "list", "--help"}, {"host", "status", "-h"}, {"host", "start", "--gui", "--help"}}) {
     result = sandbox.run(args);
     CHECK(result.exitCode == 0);
     CHECK_THAT(result.output, ContainsSubstring("maxdaw host stop [--save|--discard]"));
   }
+  result = sandbox.run({"open", "--help"});
+  CHECK(result.exitCode == 0);
+  CHECK_THAT(result.output, ContainsSubstring("maxdaw open <folder|project.json>"));
   result = sandbox.run({"mcp", "--help"});
   CHECK(result.exitCode == 0);
   CHECK_THAT(result.output, ContainsSubstring("Model Context Protocol"));
@@ -449,6 +282,7 @@ TEST_CASE("CLI local options need no host", "[e2e]") {
 
   // Neither started a host.
   CHECK(sandbox.run({"host", "status"}).parsed()["running"] == false);
+  CHECK(sandbox.run({"host", "list"}).parsed() == json::array());
 }
 
 TEST_CASE("unsaved work is never dropped silently", "[e2e]") {
@@ -494,6 +328,20 @@ TEST_CASE("unsaved work is never dropped silently", "[e2e]") {
   CHECK(result.exitCode == 0);
   CHECK_FALSE(result.parsed().contains("discardedUnsavedChanges"));
   CHECK_THAT(files::readText(dir / "project.json"), ContainsSubstring("\"Keys\""));
+
+  // Not over what another program saved there meanwhile, unless told so.
+  REQUIRE(sandbox.run({"project.open", "--dir", files::toUtf8(dir)}).exitCode == 0);
+  REQUIRE(sandbox.run({"track.add", "--name", "Ours"}).exitCode == 0);
+  std::string theirs = files::readText(dir / "project.json");
+  theirs.replace(theirs.find("Keys"), 4, "Theirs");
+  files::writeTextAtomic(dir / "project.json", theirs);
+  result = sandbox.run({"host", "stop", "--save"}, true);
+  INFO(result.output);
+  CHECK(result.exitCode == 1);
+  CHECK(result.parsed()["error"]["code"] == "E_STATE");
+  CHECK(files::readText(dir / "project.json") == theirs);
+  CHECK(sandbox.run({"host", "stop", "--save", "--overwrite"}).exitCode == 0);
+  CHECK_THAT(files::readText(dir / "project.json"), ContainsSubstring("\"Ours\""));
 }
 
 TEST_CASE("ids are not reused after undo, also across processes", "[e2e]") {
@@ -738,6 +586,7 @@ TEST_CASE("a human can open the window on the host an agent started", "[e2e]") {
 TEST_CASE("closing the window on an agent's host stops playback", "[e2e]") {
   Sandbox sandbox;
   REQUIRE(sandbox.run({"track.add", "--name", "Keys"}).exitCode == 0);  // auto-started, headless
+  REQUIRE(sandbox.run({"project.save", "--dir", files::toUtf8(sandbox.root() / "song")}).exitCode == 0);  // nothing to ask
   REQUIRE(sandbox.run({"host", "start", "--gui"}).exitCode == 0);
   const long long pid = sandbox.run({"host", "status"}).parsed()["pid"].get<long long>();
   REQUIRE(sandbox.run({"transport.play"}).exitCode == 0);
@@ -825,7 +674,9 @@ TEST_CASE("MCP server speaks JSON-RPC over stdio and drives the host", "[e2e][mc
   CHECK(replies.at(1)["result"]["protocolVersion"] == "2025-03-26");
   CHECK(replies.at(1)["result"]["serverInfo"]["name"] == "maxdaw");
   CHECK(replies.at(1)["result"]["capabilities"].contains("tools"));
-  CHECK_FALSE(replies.at(1)["result"]["instructions"].get<std::string>().empty());
+  const auto instructions = replies.at(1)["result"]["instructions"].get<std::string>();
+  CHECK_FALSE(instructions.empty());
+  CHECK(instructions.size() < 2048);  // Claude Code cuts longer ones off
 
   std::vector<std::string> tools;
   for (const auto& tool : replies.at(2)["result"]["tools"]) {

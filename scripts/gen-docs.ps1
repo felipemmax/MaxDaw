@@ -21,6 +21,10 @@ $repo = Get-MaxDawRepoRoot
 $maxdaw = Join-Path (Resolve-BuildDir $BuildDir) 'bin\maxdaw.exe'
 if (-not (Test-Path $maxdaw)) { Write-Error "$maxdaw not found. Run scripts/build.ps1 first."; exit 2 }
 
+# PowerShell decodes a program's output with the console's code page; maxdaw writes UTF-8.
+$consoleEncoding = [Console]::OutputEncoding
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
+
 $dataDir = Join-Path ([System.IO.Path]::GetTempPath()) "maxdaw-gen-docs-$PID"
 $env:MAXDAW_DATA_DIR = $dataDir
 $instance = "gen-docs-$PID"
@@ -35,5 +39,6 @@ finally {
     & $maxdaw --instance $instance --no-autostart host stop --discard 2>$null | Out-Null
     Remove-Item -Recurse -Force $dataDir -ErrorAction SilentlyContinue
     Remove-Item Env:MAXDAW_DATA_DIR -ErrorAction SilentlyContinue
+    [Console]::OutputEncoding = $consoleEncoding
 }
 exit 0

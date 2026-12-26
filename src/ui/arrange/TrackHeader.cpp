@@ -22,10 +22,8 @@ TrackHeader::TrackHeader(Shell& shell, std::string trackId) : shell_(shell), tra
   name_.onTextChange = [this] {
     const Track* t = track();
     const std::string text = toStd(name_.getText().trim());
-    if (t != nullptr && !text.empty() && text != t->name)
-      shell_.runner.run("track.set", json{{"id", trackId_}, {"name", text}});
-    else
-      refresh();
+    if (t != nullptr && !text.empty() && text != t->name) shell_.runner.run("track.set", json{{"id", trackId_}, {"name", text}});
+    refresh();
   };
   addAndMakeVisible(name_);
 
@@ -60,23 +58,15 @@ TrackHeader::TrackHeader(Shell& shell, std::string trackId) : shell_(shell), tra
   configureVolumeSlider(volume_, juce::Slider::LinearHorizontal);
   volume_.setTooltip("Volume");
   volume_.onDragStart = [this] { gesture_ = shell_.runner.newGesture(); };
-  volume_.onDragEnd = [this] { gesture_.clear(); };
-  volume_.onValueChange = [this] {
-    json params = {{"id", trackId_}, {"volumeDb", faderToDb(volume_.getValue())}};
-    if (!gesture_.empty()) params["gesture"] = gesture_;
-    shell_.runner.run("track.set", params);
-  };
+  volume_.onDragEnd = [this] { endGesture(); };
+  volume_.onValueChange = [this] { commit("volumeDb", faderToDb(volume_.getValue())); };
   addAndMakeVisible(volume_);
 
   configurePanSlider(pan_);
   pan_.setTooltip("Pan");
   pan_.onDragStart = [this] { gesture_ = shell_.runner.newGesture(); };
-  pan_.onDragEnd = [this] { gesture_.clear(); };
-  pan_.onValueChange = [this] {
-    json params = {{"id", trackId_}, {"pan", pan_.getValue()}};
-    if (!gesture_.empty()) params["gesture"] = gesture_;
-    shell_.runner.run("track.set", params);
-  };
+  pan_.onDragEnd = [this] { endGesture(); };
+  pan_.onValueChange = [this] { commit("pan", pan_.getValue()); };
   addAndMakeVisible(pan_);
 
   volumeText_.setFont(theme::font(11.0f));
@@ -93,6 +83,18 @@ TrackHeader::TrackHeader(Shell& shell, std::string trackId) : shell_(shell), tra
 
 void TrackHeader::setFlag(const char* key, bool value) {
   shell_.runner.run("track.set", json{{"id", trackId_}, {key, value}});
+}
+
+void TrackHeader::commit(const char* key, double value) {
+  json params = {{"id", trackId_}, {key, value}};
+  if (!gesture_.empty()) params["gesture"] = gesture_;
+  // Refused (an export has just begun): the control goes back to what the project has.
+  if (!shell_.runner.run("track.set", params)) refresh();
+}
+
+void TrackHeader::endGesture() {
+  gesture_.clear();
+  refresh();  // which leaves a control alone while the mouse holds it
 }
 
 void TrackHeader::refresh() {

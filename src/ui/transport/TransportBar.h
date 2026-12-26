@@ -27,6 +27,8 @@ class TransportBar final : public juce::Component,
   void goHome();
   void toggleLoop();
   void toggleMetronome();
+  // The project's name, with a star while it has changes that are not saved.
+  void refreshProjectName();
 
  private:
   void projectChanged(const ChangeSet& changes, const Project& before) override;

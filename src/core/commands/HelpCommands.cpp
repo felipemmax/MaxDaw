@@ -176,8 +176,18 @@ json help(CommandContext& context, const json& params) {
   }
 
   if (const CommandSpec* spec = registry.find(topic)) {
-    if (asText) return json{{"text", specText(*spec)}};
-    return json(specToJson(*spec));
+    // A name that is a group as well (render, render.status): the command answers, and
+    // names the group's.
+    const auto members = registry.list(topic + ".");
+    if (asText) {
+      std::string out = specText(*spec);
+      if (!members.empty()) out += "see also:\n";
+      for (const CommandSpec* member : members) out += "  " + member->name + ": " + member->summary + "\n";
+      return json{{"text", out}};
+    }
+    json out = specToJson(*spec);
+    for (const CommandSpec* member : members) out["seeAlso"][member->name] = member->summary;
+    return out;
   }
 
   // "track" and "track." both list the group; "tr" lists whatever starts with it.
@@ -216,7 +226,8 @@ void registerHelpCommands(CommandRegistry& registry) {
         "Without a topic: all command names grouped by prefix. With a group or prefix "
         "(\"track\"): the matching commands with one-line summaries. With a full command "
         "name: its spec, including the JSON Schema of its params (an \"aliases\" object lists other names a "
-        "param answers to, e.g. track.set takes --track for --id). format=text returns {text}: the same as "
+        "param answers to, e.g. track.set takes --track for --id); seeAlso lists the commands below it, as "
+        "render.status below render. format=text returns {text}: the same as "
         "plain text, one line per param (\"--name* type = default (min..max): description\"); the CLI asks "
         "for it when given --text.";
     spec.params = schema::object({

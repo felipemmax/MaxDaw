@@ -5,6 +5,7 @@
 #include <cstring>
 
 #include "core/model/Validation.h"
+#include "core/session/MediaFolder.h"
 #include "core/util/Files.h"
 #include "engine/plugins/PluginBuses.h"
 #include "engine/plugins/PluginPlayHead.h"
@@ -330,7 +331,8 @@ juce::AudioProcessorParameter* findParameter(juce::AudioProcessor& processor, co
 using SincCache = std::map<long long, std::shared_ptr<const SincTable>>;
 
 std::shared_ptr<const TrackSequence> compileSequence(const Track& track, const Timebase& timebase,
-                                                     const std::filesystem::path& projectDir, AudioFilePool* files,
+                                                     const std::filesystem::path& projectDir,
+                                                     const std::filesystem::path& mediaDir, AudioFilePool* files,
                                                      SincCache& sincCache) {
   auto sequence = std::make_shared<TrackSequence>();
   const double sampleRate = timebase.sampleRate();
@@ -349,7 +351,7 @@ std::shared_ptr<const TrackSequence> compileSequence(const Track& track, const T
                                        "' is relative and the project has no directory yet");
           continue;
         }
-        file = projectDir / file;
+        file = media::resolve(projectDir, mediaDir, clip.file);
       }
       std::string error;
       auto source = files->open(file, error);
@@ -589,7 +591,8 @@ std::shared_ptr<const PlaybackGraph> PlaybackGraph::compile(const CompileInput& 
     const bool clean =
         old != nullptr && sameTiming && input.dirtyTracks != nullptr && input.dirtyTracks->count(track.id) == 0;
     node.sequence = clean ? old->sequence
-                          : compileSequence(track, graph->timebase_, input.projectDir, input.files, detail.sincTables);
+                          : compileSequence(track, graph->timebase_, input.projectDir, input.mediaDir, input.files,
+                                            detail.sincTables);
     node.runtime = old != nullptr ? old->runtime : std::make_shared<TrackRuntime>(maxBlock);
     for (const auto& warning : node.sequence->warnings) graph->warnings_.push_back(warning);
     graph->contentEnd_ = std::max(graph->contentEnd_, node.sequence->end);

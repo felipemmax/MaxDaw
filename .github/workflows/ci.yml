@@ -43,4 +43,5 @@ jobs:
           path: |
             build/bin/maxdaw.exe
             build/bin/maxdaw-host.exe
+            build/bin/maxdaw-open.exe
           if-no-files-found: error

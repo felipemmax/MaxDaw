@@ -38,6 +38,9 @@ struct Shell {
   // Scrolls the arrange view so `beat` (when >= 0) and track row `trackIndex` (when
   // >= 0) are visible.
   std::function<void(double beat, int trackIndex)> revealInArrange;
+  // Says in a message why something the human did had no effect: `failure` is what
+  // CommandRunner::run handed back.
+  std::function<void(const juce::String& title, const juce::String& failure)> tellFailure;
 
   Session& session() const { return context.session; }
   const Project& project() const { return context.session.project(); }

@@ -11,6 +11,92 @@ notified of new versions, click **Watch → Custom → Releases** on the
 
 ## [Unreleased]
 
+### Added
+
+- **Open a project with a double-click.** Every saved project folder has `Open in MaxDaw.exe`.
+  A project folder can also be dropped on `MaxDaw-App.exe`. A project that is already open, also by
+  an agent, comes up in the same window; nobody's open work is replaced. A splash shows while the
+  project and its plugins load, and what goes wrong is said in a message box.
+- `maxdaw open <folder>` does the same from the command line; `maxdaw host list` (`host.list`)
+  shows the running hosts and their projects.
+- MCP: `maxdaw_run` takes an `instance`: this call and all later ones work in that MaxDaw, such as
+  the one whose window the human has open. A name that does not run yet starts one.
+- **Media folder.** Audio, exports and older exports can live on another drive, best a separate
+  SSD, away from the project folder: *File > Media folder...*, `media.info` (sizes, drives and a
+  recommendation), `media.set`, `media.move` (copies, compares, and only then deletes). Files at the
+  old place are still found. A copy of a project, a second clone or a worktree gets a media folder of
+  its own and still finds the recordings of the others; saving copies the ones it uses (up to 200 MB,
+  `media.move` copies more). The worktrees of a repository find each other's recordings with and
+  without a media folder, and merging one, or a clone, does not conflict over where its audio is. `media.move`
+  leaves a copy of what another project may still need where it was; what this one recorded or
+  exported itself moves.
+- **Versions in Git**: *File > Save version...* (Ctrl+Alt+S) and *Versions...*, `version.save`,
+  `version.list`, `version.restore`. A project can have its own repository or be one of many songs
+  in a larger one. Audio is never committed, nothing is pushed, and hooks and programs named by
+  a repository do not run; files that such a program should encrypt (git-crypt) are refused, not
+  committed as they are. Several MaxDaws can save versions in one repository at the same time.
+  Needs Git.
+- `project.prepare --recursive` gives existing projects their launcher and `.gitignore`.
+- **While audio is exported** a card shows the file, the progress, the time left and *Cancel*,
+  whoever started it, also in the window's title and on the taskbar button. When it was the human's
+  it ends with the length, loudness, true peak and warnings, *Show in folder* and *Play*.
+- `render.status` and `render.cancel`; the new error code `E_CANCELLED`.
+- `render --keepPrevious` (*Keep the previous version*) moves the export it replaces to the media
+  folder's `history`, named with the time it was written.
+- `ui.showDialog` opens a dialog of the window for the human or for a screenshot.
+- *File > Show project folder* and *Show exports folder*.
+
+### Changed
+
+- **MaxDaw is locked while audio is exported**, for the human and for agents: edits, undo, playback
+  and closing fail with `E_STATE` until it ends. Reading, comments and saving go on. A recording in
+  progress is stopped and its take kept.
+- *File > Render...* is now *File > Export audio...*. Exports go to the media folder when there is
+  one and keep accents and spaces in their names (`Canção Teste.wav`). A cancelled or failed export
+  leaves the older file as it was.
+- Saving, and `host stop --save`, no longer overwrite a project that Git, another MaxDaw or an
+  editor changed on disk meanwhile: `project.reload` takes over what is there, `--overwrite`
+  replaces it. `project.reload` also takes over changed plugin sounds.
+- **The project in the window is the human's** from the moment they open, edit, save, play or record
+  it there until they close the window, also when an agent had it open first. Agents go on working in
+  it, but their `project.new`, their `project.open` of another project and their `host stop` are
+  refused unless `--discard` is given. Their `host.hideWindow` and `project.save --dir` to another
+  folder always are: the copy would take the project's place. The error says when there are unsaved
+  changes. An agent's `project.open` of that same project joins the human (`alreadyOpen`) instead of
+  loading it again.
+- An agent's `project.open` of a project that another running MaxDaw has open is refused and names
+  that one. `--discard` opens it a second time (`alsoOpenIn`).
+- `project.new` and `project.open` say when `--discard` dropped something (`discardedUnsavedChanges`).
+- A project begun without a name is called like its folder from the first save on, in the window's
+  title and in its exports, instead of "Untitled". Undo does not take the name back.
+- Imported audio gets a few characters of its content's hash in the name (`vox-3fa2c1.wav`) when
+  another copy of the song may have another file of that name.
+- A built-in sampler that plays a file of the project finds it there also on another computer, and
+  after the project folder was renamed, copied or cloned under another name.
+- `project.open`, `project.reload` and `version.restore` say which recordings and samples are not
+  there (`warnings`), and so does the window when a project is opened in it.
+- `project.save` and `version.save` list under `problems` what could not be written next to the
+  project (the launcher, `.gitignore`); the window shows it once.
+- Closing the window of a MaxDaw an agent started asks about unsaved changes too.
+- Logging off waits for the human's export, and an agent's `host stop` is refused while that export
+  waits for its turn.
+- MCP: `render.status`, `render.cancel` and `ping` are answered while a render runs, and a call the
+  client cancels stops its render. When the human closed the window or opened another
+  project in it, a client's calls are refused until it chooses a project, instead of going on in an
+  empty or a wrong one. The server's instructions tell agents about the media folder,
+  versions, opening projects and the export lock.
+- The export dialog offers 16 and 24 bit for FLAC.
+- `ui.screenshot` reports `exportCard` when an export's card covers the window.
+
+### Fixed
+
+- `host stop` ends an analysis that runs or waits, instead of failing after 15 seconds.
+- *Save project as...* no longer replaces audio of the same name in the target folder.
+- `clip.add` of an export of the project copies it to `audio/`, so the next export does not change
+  the clip.
+- A project that cannot be opened from the window says why, and so do files dropped on the
+  arrangement that cannot be imported.
+
 ## [0.3.0] - 2026-12-24
 
 ### Added

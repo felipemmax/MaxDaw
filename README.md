@@ -35,7 +35,8 @@ hear. MaxDaw is designed around that:
 - **Agents cannot hear, so MaxDaw measures.** Offline render returns peak, RMS, LUFS,
   spectrum balance, stereo width, clipping and silence, per track; it can also draw
   waveforms, spectrograms, piano rolls and screenshots of the window for the agent to read.
-- **Text project format.** A project is a folder with a diffable `project.json`.
+- **Text project format.** A project is a folder with a diffable `project.json`, ready for Git.
+  Audio stays out of it, in a media folder on the drive you choose.
 - **Headless and deterministic.** Everything works with no window and no audio device;
   rendering the same project always gives the same result.
 
@@ -47,7 +48,8 @@ hear. MaxDaw is designed around that:
 | **Sound** | Built-in synth, drum and sampler instruments with a library of ready-to-play presets; built-in effects (EQ, compressor, limiter, reverb, delay, chorus, gain); VST3 and VST2 plugin hosting (VST2 through the open FST headers, can be switched off at build time) with scan, parameters, presets and editor windows; sample-player sounds (Kontakt, BBC Symphony Orchestra) set up once and reused by name |
 | **Mixing** | Volume, pan, mute/solo, sends, sidechain, separate plugin outputs, master bus, automation, markers, tempo and time-signature maps |
 | **Audio** | Realtime playback and recording, audio and MIDI device selection, metronome, MIDI import/export |
-| **Render & analysis** | Offline bounce to WAV/FLAC with stems; loudness, true peak, spectrum, stereo and per-track levels; waits for sample players to finish loading before it plays (render settle) and warns about instruments or notes that made no sound |
+| **Render & analysis** | Offline bounce to WAV/FLAC with stems; loudness, true peak, spectrum, stereo and per-track levels; waits for sample players to finish loading before it plays (render settle) and warns about instruments or notes that made no sound; a card shows the progress while MaxDaw is locked, whoever started the export, so the file is exactly the project you see |
+| **Projects** | A double-click on `Open in MaxDaw.exe` in the project folder opens it; versions with a message, kept in Git, and back to any of them; audio, exports and older exports in a media folder, best on a separate SSD |
 | **Collaboration** | Comments anchored to the project, a bar range, a track, a clip, a few notes or a plugin parameter, with replies, questions and resolutions; agents work through them as a queue and the human sees every agent edit live |
 | **GUI** | Arrange view, piano roll with velocity lane, mixer, comments panel — all driving the same commands |
 | **Agents** | CLI with JSON I/O and meaningful exit codes, stdio MCP server, atomic `batch`, undo/redo, project overview in one call, progress reports for long commands, screenshots of the window |
@@ -95,6 +97,7 @@ The binaries land in `build/bin`:
 |---|---|
 | `maxdaw-host.exe` | Owns the project, audio engine, plugins and the window. Started for you when needed. |
 | `maxdaw.exe` | Thin client: the CLI and the MCP server. Talks to the host over local JSON-RPC. |
+| `maxdaw-open.exe` | Copied into every project folder as `Open in MaxDaw.exe`. Keep it next to `maxdaw-host.exe`. |
 
 Add `build/bin` to your `PATH` to type `maxdaw` from anywhere. To make the same portable
 zip as the Releases page: `scripts/build.ps1 -BuildDir build-release -Config Release
@@ -117,7 +120,7 @@ maxdaw fx.add --track t1 --plugin builtin:reverb
 maxdaw project.overview --text      # the whole project in a few lines
 maxdaw render                       # -> renders/First.wav, plus loudness and balance
 maxdaw host start --gui             # open the window on the same project
-maxdaw project.save
+maxdaw project.save                 # from now on: double-click "Open in MaxDaw.exe" in its folder
 ```
 
 Ids such as `t1` or `c4` come back from every command and are never reused, so always use
@@ -137,6 +140,29 @@ C4:q!mf           velocity (!1..!127 or ppp..fff)
 ```
 
 `maxdaw help clip.write` has the complete grammar.
+
+## Your projects, audio and versions
+
+- **Open a project** with a double-click on **`Open in MaxDaw.exe`** in its folder; every save puts
+  it there. You can also drop the folder on `MaxDaw-App.exe`. A project that is open already, also
+  by your agent, comes up in the same window. On a new computer open MaxDaw once first, so that the
+  launcher knows where it is. Projects made with an older version get theirs, a whole collection
+  at once, with `maxdaw project.prepare --dir C:/Music --recursive`.
+- **Choose where audio lives**: *File > Media folder...* shows your drives and recommends one, best
+  a separate SSD with free space. Recordings, exports and older exports of every project go there,
+  and *Move this project's audio there* takes along what a project already has. Without a media
+  folder they stay in the project folder.
+- **Keep versions**: *File > Save version...* (Ctrl+Alt+S) keeps notes, sounds, mix and comments
+  under a message, *Versions...* goes back to any of them. They are ordinary Git commits, in a
+  repository of the project's own or in the one its folder is in (one for all your songs works
+  too). Audio is never committed and nothing is pushed. Needs [Git](https://git-scm.com); the rest
+  of MaxDaw works without it.
+- **Export audio** (Ctrl+Alt+R): the card shows how far it is and nothing can be edited until it
+  ends; *Cancel* leaves the older file as it was, and *Keep the previous version* moves it to the
+  media folder's `history`.
+
+Your agent knows all this too, and does it with the same commands (`media.info`, `version.save`,
+`maxdaw open`, `render.status`, ...).
 
 ## Use it from an AI agent (MCP)
 
@@ -183,10 +209,13 @@ agent, whatever its tool, starts at [`AGENTS.md`](AGENTS.md).
 
 - One host owns one open project. The CLI starts a headless host when none is running;
   `maxdaw host start --gui` shows the window on that same host.
-- `maxdaw host stop --save` (or `--discard`) ends it.
-- Data (plugin cache, instrument library, running instances) lives in
-  `%USERPROFILE%\.maxdaw`; set `MAXDAW_DATA_DIR` to use another folder.
-- Several hosts can run side by side with `--instance <name>`.
+- `maxdaw host stop --save` (or `--discard`) ends it. An agent needs `--discard` while the human works
+  in its window.
+- Data (settings, plugin cache, instrument library, running instances) lives in
+  `%USERPROFILE%\.maxdaw`; set `MAXDAW_DATA_DIR` to use another folder. `MAXDAW_MEDIA_DIR` sets the
+  media folder instead of the window.
+- Several hosts can run side by side with `--instance <name>`; `maxdaw host list` shows them and
+  their projects.
 - `examples/demo` is a small project you can open with
   `maxdaw project.open --dir examples/demo`.
 
@@ -195,7 +224,7 @@ agent, whatever its tool, starts at [`AGENTS.md`](AGENTS.md).
 | Document | For |
 |---|---|
 | [`AGENTS.md`](AGENTS.md) | The entry point for every agent (and a quick start for humans): using MaxDaw or developing it |
-| [`docs/AGENT-GUIDE.md`](docs/AGENT-GUIDE.md) | Composing with MaxDaw as an agent: workflow, notation, instruments, mixing by measurement |
+| [`docs/AGENT-GUIDE.md`](docs/AGENT-GUIDE.md) | Composing with MaxDaw as an agent: workflow, media folder and versions, notation, instruments, mixing by measurement |
 | [`docs/COLLABORATION.md`](docs/COLLABORATION.md) | Comments between the human and agents, step by step |
 | [`docs/MCP.md`](docs/MCP.md) | Connecting MCP clients, the tools, a sample session |
 | [`docs/COMMANDS.md`](docs/COMMANDS.md) | Every command, its parameters and examples (generated) |

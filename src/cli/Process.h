@@ -36,7 +36,4 @@ class SpawnedProcess {
 SpawnedProcess spawnDetached(const std::filesystem::path& executable, const std::vector<std::string>& args,
                              const std::filesystem::path& workingDirectory);
 
-// Directory containing the running executable.
-std::filesystem::path executableDirectory();
-
 }  // namespace maxdaw

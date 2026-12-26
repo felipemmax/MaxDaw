@@ -183,10 +183,14 @@ void TransportBar::refreshProjectFields() {
   const Project& project = shell_.project();
   loop_.setActive(project.loop.enabled);
   key_.setText(project.key.empty() ? juce::String("-") : toJuce(project.key), juce::dontSendNotification);
-  juce::String name = toJuce(project.name);
+  refreshProjectName();
+  shownTempo_ = -1;
+}
+
+void TransportBar::refreshProjectName() {
+  juce::String name = toJuce(shell_.project().name);
   if (shell_.session().isDirty()) name += " *";
   projectName_.setText(name, juce::dontSendNotification);
-  shownTempo_ = -1;
 }
 
 void TransportBar::refreshPosition() {

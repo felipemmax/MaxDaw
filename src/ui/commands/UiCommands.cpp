@@ -1,7 +1,9 @@
 #include "ui/commands/UiCommands.h"
 
+#include <chrono>
 #include <cstdint>
 #include <optional>
+#include <thread>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -66,6 +68,39 @@ json timeSelection(const UiCommandHooks& hooks, const CommandContext& context, c
   return result;
 }
 
+// A Worker: some dialogs have to ask the disk or Git what to show, and the window must be
+// able to receive the answer while this waits for it.
+json showDialog(const UiCommandHooks& hooks, const CommandContext& context, const json& params) {
+  constexpr auto kPatience = std::chrono::seconds(15);
+  const Session& session = context.session();
+  const std::string dialog = params.at("dialog").get<std::string>();
+  const bool close = params.at("close").get<bool>();
+  bool visible = false;
+  session.callOnMainThread([&] {
+    ui::MainComponent& content = requireMainComponent(hooks);
+    visible = hooks.window()->isVisible();
+    if (close)
+      content.closeDialog(dialog);
+    else if (!content.showDialog(dialog))
+      throw CommandError(errc::state, "An audio export has the window, so no dialog can be opened",
+                         "Wait until it has ended (render.status) and the human has closed the card with its result.");
+  });
+  if (close) return json{{"dialog", dialog}, {"closed", true}};
+
+  bool loading = true;
+  const auto deadline = std::chrono::steady_clock::now() + kPatience;
+  while (loading && std::chrono::steady_clock::now() < deadline && !session.commentFeed().isShutdown()) {
+    session.callOnMainThread([&] {
+      const ui::MainComponent* content = mainComponent(hooks);
+      loading = content != nullptr && content->isDialogLoading(dialog);
+    });
+    if (loading) std::this_thread::sleep_for(std::chrono::milliseconds(30));
+  }
+  json result = {{"dialog", dialog}, {"windowVisible", visible}};
+  if (loading) result["loading"] = true;
+  return result;
+}
+
 json screenshot(const UiCommandHooks& hooks, const CommandContext& context, const json& params) {
   juce::DocumentWindow* window = nullptr;
   ui::MainComponent* content = mainComponent(hooks, &window);
@@ -102,7 +137,7 @@ json screenshot(const UiCommandHooks& hooks, const CommandContext& context, cons
   }
   juce::Component* component = content->screenshotTarget(target, clip);
   if (component == nullptr && target == "dialog")
-    throw CommandError(errc::state, "No dialog is open", "Open one first, or capture target=window.");
+    throw CommandError(errc::state, "No dialog is open", "Open one with ui.showDialog, or capture target=window.");
   if (component == nullptr)
     throw CommandError(errc::unsupported, "The '" + target + "' view is not available in this build");
   if (component->getWidth() <= 0 || component->getHeight() <= 0)
@@ -123,6 +158,7 @@ json screenshot(const UiCommandHooks& hooks, const CommandContext& context, cons
                  {"width", image.getWidth()},
                  {"height", image.getHeight()},
                  {"windowVisible", window->isVisible()}};
+  if (const std::string card = content->exportCard(); target == "window" && !card.empty()) result["exportCard"] = card;
   if (rows) {
     const auto& tracks = context.project().tracks;
     json inView = json::array();
@@ -145,12 +181,13 @@ void registerUiCommands(CommandRegistry& registry, UiCommandHooks hooks) {
         "Works on a headless host too: the window is then created off screen (default 1600x900; width and "
         "height apply only while it is hidden). target=mixer, target=pianoroll and target=comments switch the "
         "lower pane to that view first; 'clip' opens a MIDI clip in the piano roll; target=dialog captures the "
-        "dialog window opened last. fit=true zooms the arrange view to the whole song and bars=\"9-16\" to those "
+        "dialog window opened last (ui.showDialog opens one). fit=true zooms the arrange view to the whole song and bars=\"9-16\" to those "
         "bars, both with track rows as low as needed to show every track, down to their minimum height (this "
         "changes the window's zoom and scroll, as View > Zoom to fit does); the result then lists "
         "'tracksInView' and says 'allTracksInView' (false with more tracks than fit: some 14 in the default "
         "1600x900 window with the mixer open; a taller window shows more). Read the PNG to check the result of "
-        "your edits the way the human sees them.";
+        "your edits the way the human sees them. 'exportCard' (waiting, running, finished or failed) in the "
+        "result says that an export's card covers the window; the other targets show their part of it uncovered.";
     spec.params = schema::object({
         schema::path("file", "PNG file to write").required().nonEmpty(),
         schema::str("target", "What to capture")
@@ -182,6 +219,25 @@ void registerUiCommands(CommandRegistry& registry, UiCommandHooks hooks) {
     });
     spec.examples = {"maxdaw ui.showComment --id n12", "maxdaw ui.showComment --id n12 --thread false"};
     registry.add(std::move(spec), [hooks](CommandContext& context, const json& params) { return showComment(hooks, context, params); });
+  }
+  {
+    CommandSpec spec;
+    spec.name = "ui.showDialog";
+    spec.summary = "Open one of the window's dialogs for the human (or for a screenshot)";
+    spec.details =
+        "export: Export audio; versions: the project's versions, saving one and going back to one; media: the media "
+        "folder, where audio and exports are kept, and the drives; devices: audio and MIDI devices; plugins: the plugin "
+        "browser; log: the command log. Point the human there when the choice is theirs, such as a media folder on "
+        "another SSD. Returns once the dialog shows its data, so ui.screenshot target=dialog can follow at once; "
+        "windowVisible=false means that nobody sees the window (host.showWindow shows it, with the dialog). "
+        "close=true closes the dialog.";
+    spec.params = schema::object({
+        schema::str("dialog", "Which one").oneOf({"export", "versions", "media", "devices", "plugins", "log"}).required(),
+        schema::boolean("close", "Close it instead").def(false),
+    });
+    spec.thread = CommandThread::Worker;
+    spec.examples = {"maxdaw ui.showDialog --dialog media", "maxdaw ui.showDialog --dialog versions --close"};
+    registry.add(std::move(spec), [hooks](CommandContext& context, const json& params) { return showDialog(hooks, context, params); });
   }
   {
     CommandSpec spec;

@@ -269,6 +269,9 @@ struct Project {
   std::string name = "Untitled";
   double sampleRate = 48000;
   std::string key;  // free-text hint for agents, e.g. "D minor"
+  // Name of this project's folder below the media root (session/MediaFolder.h); empty
+  // until its first save. Not part of the undo history (Session).
+  std::string media;
   std::vector<TempoPoint> tempo{TempoPoint{}};
   std::vector<TimeSigPoint> timeSig{TimeSigPoint{}};
   LoopRegion loop;

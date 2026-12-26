@@ -21,7 +21,7 @@ $ErrorActionPreference = 'Stop'
 
 $repo = Get-MaxDawRepoRoot
 $bin = Join-Path (Resolve-BuildDir $BuildDir) 'bin'
-foreach ($exe in 'maxdaw.exe', 'maxdaw-host.exe') {
+foreach ($exe in 'maxdaw.exe', 'maxdaw-host.exe', 'maxdaw-open.exe') {
     if (-not (Test-Path (Join-Path $bin $exe))) { Write-Error "$exe not found in $bin. Build first."; exit 2 }
 }
 
@@ -41,11 +41,14 @@ New-Item -ItemType Directory -Force (Join-Path $stage 'docs') | Out-Null
 Copy-Item (Join-Path $bin 'maxdaw-host.exe') (Join-Path $stage 'MaxDaw-App.exe')
 Copy-Item (Join-Path $bin 'maxdaw-host.exe') $stage
 Copy-Item (Join-Path $bin 'maxdaw.exe') $stage
+# The host copies it into every project folder it saves, as "Open in MaxDaw.exe".
+Copy-Item (Join-Path $bin 'maxdaw-open.exe') $stage
 Copy-Item (Join-Path $repo 'LICENSE') (Join-Path $stage 'LICENSE.txt')
 Copy-Item (Join-Path $repo 'CHANGELOG.md') $stage
 Copy-Item (Join-Path $repo 'THIRD_PARTY_NOTICES.md') $stage
 Copy-Item (Join-Path $repo 'docs\COMMANDS.md') (Join-Path $stage 'docs')
 Copy-Item -Recurse (Join-Path $repo 'examples') $stage
+Copy-Item (Join-Path $bin 'maxdaw-open.exe') (Join-Path $stage 'examples\demo\Open in MaxDaw.exe')
 Copy-Item (Join-Path $PSScriptRoot 'package\README.txt') $stage
 
 $zip = Join-Path $out "$name.zip"

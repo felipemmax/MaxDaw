@@ -45,6 +45,22 @@ void PluginEditorWindow::closeButtonPressed() {
   }
 }
 
+void PluginEditorWindow::setInputEnabled(bool enabled) {
+#if JUCE_WINDOWS
+  // Plugins open native child windows JUCE's modal state does not reach; disabling the
+  // top-level window reaches them all.
+  const HWND hwnd = static_cast<HWND>(getWindowHandle());
+  if (hwnd == nullptr) return;
+  EnableWindow(hwnd, enabled ? TRUE : FALSE);
+  if (enabled) return;
+  // A knob being dragged goes on getting the mouse in a disabled window until its capture ends.
+  if (const HWND captured = GetCapture(); captured != nullptr && (captured == hwnd || IsChild(hwnd, captured)))
+    ReleaseCapture();
+#else
+  if (auto* content = getContentComponent()) content->setEnabled(enabled);
+#endif
+}
+
 std::pair<int, int> captureWindowToPng(juce::Component& window, const juce::File& file) {
   juce::Image image;
 #if JUCE_WINDOWS

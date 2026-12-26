@@ -76,6 +76,7 @@ void CommandRegistry::add(CommandSpec spec, CommandFn fn) {
     throw std::logic_error("CommandRegistry: " + spec.name + " needs a summary of 1.." +
                            std::to_string(kMaxSummaryLength) + " chars");
   if (spec.params.is_null()) spec.params = schema::none();
+  if (spec.mutates) spec.lockedByExport = true;
   if (!spec.params.is_object() || spec.params.value("type", "") != "object")
     throw std::logic_error("CommandRegistry: " + spec.name + " params must be a JSON Schema of type object");
   if (!fn) throw std::logic_error("CommandRegistry: " + spec.name + " has no handler");
@@ -138,6 +139,25 @@ std::string takeGestureKey(json& params, const std::string& commandName) {
 
 }  // namespace
 
+namespace {
+
+// See CommandSpec::lockedByExport. The export marks itself active before it copies the
+// project on the message thread, so an edit either lands before that copy or is refused.
+void requireNotLocked(const CommandContext& context, const CommandSpec& spec) {
+  if (!spec.lockedByExport || context.engine() == nullptr) return;
+  const RenderService* renderer = context.engine()->renderer();
+  if (renderer == nullptr) return;
+  const ExportStatus status = renderer->exportStatus();
+  if (!status.active) return;
+  throw CommandError(errc::state,
+                     spec.name + " has to wait: an audio export is running (" +
+                         std::to_string(static_cast<int>(status.fraction * 100.0)) + "%" +
+                         (status.byName.empty() ? std::string() : ", started by " + status.byName) + ")",
+                     "The project is locked until it ends. render.status shows how far it is; render.cancel stops it.");
+}
+
+}  // namespace
+
 json CommandRegistry::run(CommandContext& context, std::string_view name, const json& params) const {
   const auto it = entries_.find(name);
   if (it == entries_.end()) {
@@ -153,6 +173,10 @@ json CommandRegistry::run(CommandContext& context, std::string_view name, const 
     std::string gestureKey;
     if (given.is_object()) gestureKey = takeGestureKey(given, entry.spec.name);
     const json normalised = schema::validate(entry.spec.params, given, entry.spec.name);
+    // Inside a transaction the outermost call has been let through (runBatch checks its
+    // whole list first): an export that starts meanwhile waits for the message thread.
+    if (entry.spec.thread == CommandThread::Worker || !context.session().inTransaction())
+      requireNotLocked(context, entry.spec);
 
     // Only the outermost call owns the undo step, so only it may name a gesture.
     std::optional<Session::MergeScope> gesture;
@@ -208,6 +232,7 @@ json CommandRegistry::runBatch(CommandContext& context, const json& commands, bo
     if (!spec->allowInBatch)
       throw CommandError(errc::state, position + ": " + commandName + " cannot run inside a batch",
                          "Run it on its own, before or after the batch. Nothing was run.");
+    requireNotLocked(context, *spec);
     commandNames.push_back(commandName);
   }
 

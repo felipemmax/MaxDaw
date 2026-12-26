@@ -31,6 +31,8 @@ class MixerStrip final : public juce::Component {
   const Track* track() const { return shell_.project().findTrack(id_); }
   void setFlag(const char* key, bool value);
   void commitVolume();
+  void commit(const char* command, json params);  // a slider was moved
+  void endGesture();
   void fxRowClicked(int index, const juce::MouseEvent& e);
   void sendRowClicked(int index, const juce::MouseEvent& e);
   void showAddSendMenu();

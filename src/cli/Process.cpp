@@ -14,11 +14,6 @@
 
 namespace maxdaw {
 
-std::filesystem::path executableDirectory() {
-  const juce::File exe = juce::File::getSpecialLocation(juce::File::currentExecutableFile);
-  return files::fromUtf8(exe.getParentDirectory().getFullPathName().toStdString());
-}
-
 #if defined(_WIN32)
 
 namespace {

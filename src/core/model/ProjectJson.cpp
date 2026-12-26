@@ -9,6 +9,8 @@
 #include "core/Version.h"
 #include "core/commands/CommandError.h"
 #include "core/model/JsonWriter.h"
+#include "core/session/MediaFolder.h"
+#include "core/util/Files.h"
 
 namespace maxdaw {
 
@@ -169,6 +171,7 @@ PluginSlot readSlot(const json& value, const std::string& path) {
   slot.plugin = reader.string("plugin");
   slot.bypass = reader.boolean("bypass", false);
   slot.state = reader.string("state");
+  if (!files::staysInside(slot.state)) slot.state.clear();  // it is read from and copied: only ever below the project
   slot.preset = reader.string("preset");
   slot.sidechain = reader.string("sidechain");
   slot.outputs = readArray<OutputRoute>(reader.array("outputs"), reader.child("outputs"),
@@ -539,6 +542,7 @@ ordered_json projectToJson(const Project& project) {
   j["name"] = project.name;
   j["sampleRate"] = project.sampleRate;
   if (!project.key.empty()) j["key"] = project.key;
+  if (!project.media.empty()) j["media"] = project.media;
 
   ordered_json tempo = ordered_json::array();
   for (const auto& point : project.tempo) {
@@ -618,6 +622,9 @@ Project projectFromJson(const json& value) {
   project.name = reader.string("name", "Untitled");
   project.sampleRate = reader.number("sampleRate", 48000);
   project.key = reader.string("key");
+  // It becomes a folder name: anything else in a file from somewhere else is dropped.
+  project.media = reader.string("media");
+  if (!media::isValidId(project.media)) project.media.clear();
 
   if (const json* tempo = reader.array("tempo")) {
     project.tempo = readArray<TempoPoint>(tempo, "tempo", [](const json& element, const std::string& path) {

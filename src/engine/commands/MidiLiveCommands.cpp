@@ -21,6 +21,7 @@ void registerMidiLiveCommands(CommandRegistry& registry, Engine& engine) {
         schema::num("durationMs", "How long the note is held").min(1).max(60000).def(500),
     });
     spec.examples = {"maxdaw midi.send --track t1 --pitch 60", "maxdaw midi.send --track t1 --pitch 67 --durationMs 2000"};
+    spec.lockedByExport = true;
     registry.add(std::move(spec), [&engine](CommandContext&, const json& params) {
       const std::string track = params.at("track").get<std::string>();
       const int pitch = params.at("pitch").get<int>();

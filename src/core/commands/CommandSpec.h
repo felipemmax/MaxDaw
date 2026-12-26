@@ -38,6 +38,12 @@ struct CommandSpec {
   // (project.new/open/save/undo/redo, host.quit, batch itself): `batch` refuses them
   // before running anything.
   bool allowInBatch = true;
+  // Refused (E_STATE) while an export runs (RenderService::exportStatus): the program is
+  // locked then, for the human and for agents alike, so the file is the project everybody
+  // sees and no plugin changes under it. Always true for `mutates`; set it on every other
+  // command that changes the project, what a plugin does, or the devices, that replaces the
+  // project or ends the host. Reading, comments and saving stay possible.
+  bool lockedByExport = false;
   std::vector<std::string> examples;  // CLI lines, e.g. "maxdaw track.add --name Piano"
 };
 

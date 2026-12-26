@@ -50,7 +50,7 @@ void registerAnalyzeCommands(CommandRegistry& registry, Engine& engine) {
   spec.examples = {"maxdaw analyze --file renders/Demo.wav --spectrogram demo.png",
                    "maxdaw analyze --track t2 --start 0 --end 16"};
   registry.add(std::move(spec), [&engine](CommandContext& context, const json& params) {
-    return rendererOf(engine).analyze(params, progressOf(context));
+    return rendererOf(engine).analyze(params, progressOf(context), context.caller());
   });
 }
 

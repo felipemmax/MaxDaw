@@ -6,9 +6,11 @@
 #include "ui/comments/CommentDialog.h"
 #include "ui/dialogs/CommandLogDialog.h"
 #include "ui/dialogs/DeviceSettingsDialog.h"
+#include "ui/dialogs/MediaDialog.h"
 #include "ui/dialogs/PluginBrowserDialog.h"
 #include "ui/dialogs/RenderDialog.h"
 #include "ui/dialogs/SaveInstrumentDialog.h"
+#include "ui/dialogs/VersionsDialog.h"
 #include "ui/util/UiText.h"
 
 namespace maxdaw::ui {
@@ -19,6 +21,8 @@ constexpr int kMenuHeight = 24;
 constexpr int kStatusHeight = 22;
 constexpr int kMinLowerHeight = 150;
 constexpr int kMinArrangeHeight = 150;
+constexpr int kIdentityMs = 400;
+constexpr const char* kSoundsMissing = "Some sounds are missing";
 
 enum CommandIds : juce::CommandID {
   cmdNew = 0x1000,
@@ -64,6 +68,11 @@ enum CommandIds : juce::CommandID {
   cmdShowResolved,
   cmdClearTimeSelection,
   cmdYourName,
+  cmdSaveVersion,
+  cmdVersions,
+  cmdMediaFolder,
+  cmdShowProjectFolder,
+  cmdShowExportsFolder,
 };
 
 const juce::CommandID kAllCommands[] = {
@@ -73,12 +82,40 @@ const juce::CommandID kAllCommands[] = {
     cmdMuteTrack,   cmdToggleMixer, cmdTogglePianoRoll, cmdZoomIn,       cmdZoomOut,         cmdZoomFit,    cmdTracksTaller,
     cmdTracksShorter, cmdPlayStop, cmdRecord,         cmdHome,          cmdLoop,            cmdMetronome,  cmdDeviceSettings,
     cmdPluginBrowser, cmdAbout,    cmdCommandLog,     cmdCommentSelection, cmdToggleComments, cmdShowResolved,
-    cmdClearTimeSelection, cmdYourName,
+    cmdClearTimeSelection, cmdYourName, cmdSaveVersion, cmdVersions, cmdMediaFolder, cmdShowProjectFolder, cmdShowExportsFolder,
 };
 
 bool isClipEditCommand(juce::CommandID id) {
   return id == cmdCut || id == cmdCopy || id == cmdPaste || id == cmdDelete || id == cmdDuplicate || id == cmdSelectAll ||
          id == cmdSplit;
+}
+
+// The names of files, one per line, as many as fit in a message.
+juce::String fileList(const json& paths) {
+  constexpr std::size_t kMaxNamed = 8;
+  juce::StringArray lines;
+  for (std::size_t i = 0; i < paths.size() && i < kMaxNamed; ++i)
+    if (paths[i].is_string()) lines.add(toJuce(paths[i].get<std::string>()));
+  if (paths.size() > kMaxNamed) lines.add("and " + juce::String(static_cast<int>(paths.size() - kMaxNamed)) + " more");
+  return lines.joinIntoString("\n");
+}
+
+// What a result says is wrong ("problems", "warnings"), one after the other.
+juce::String joined(const json& result, const char* key, const char* separator) {
+  juce::StringArray lines;
+  for (const auto& line : result.value(key, json::array()))
+    if (line.is_string()) lines.add(toJuce(line.get<std::string>()));
+  return lines.joinIntoString(separator);
+}
+
+// What the project in a folder is called.
+juce::String nameOfProjectIn(const juce::String& folder) {
+  juce::String name;
+  try {
+    name = textOf(json::parse(files::readText(files::fromUtf8(toStd(folder)) / kProjectFileName), nullptr, /*allow_exceptions=*/false), "name");
+  } catch (const CommandError&) {
+  }
+  return name.isEmpty() ? juce::File(folder).getFileName() : name;
 }
 
 juce::String idList(const std::vector<std::string>& ids) {
@@ -95,12 +132,13 @@ MainComponent::MainComponent(const UiContext& context)
       runner_(context),
       monitor_(context, state_),
       catalog_(context, runner_),
-      shell_{context, runner_, state_, monitor_, catalog_, peaks_, clipboard_, settings_, {}, {}, {}, {}, {}},
+      shell_{context, runner_, state_, monitor_, catalog_, peaks_, clipboard_, settings_, {}, {}, {}, {}, {}, {}},
       menuBar_(this),
       transport_(shell_),
       arrange_(shell_),
       lower_(shell_),
-      status_(shell_) {
+      status_(shell_),
+      export_(shell_) {
   juce::LookAndFeel::setDefaultLookAndFeel(&lookAndFeel_);
   setLookAndFeel(&lookAndFeel_);
   setOpaque(true);
@@ -123,6 +161,7 @@ MainComponent::MainComponent(const UiContext& context)
     openCommentPopover(id, target, area);
   };
   shell_.revealInArrange = [this](double beat, int trackIndex) { arrange_.reveal(beat, trackIndex); };
+  shell_.tellFailure = [this](const juce::String& title, const juce::String& failure) { tellFailure(title, failure); };
   // Comments and undo steps made from this window carry the human's name.
   applyCallerName();
 
@@ -143,17 +182,37 @@ MainComponent::MainComponent(const UiContext& context)
     resized();
   };
   status_.onClicked = [this] { commandManager_.invokeDirectly(cmdCommandLog, true); };
+  addChildComponent(export_);
+  export_.onTitleChanged = [this] {
+    if (onTitleChanged) onTitleChanged();
+  };
+  // Within the first moments of an agent's export nothing is shown yet: now it has to be.
+  runner_.onExportLock = [this] {
+    juce::MessageManager::callAsync([self = juce::Component::SafePointer<MainComponent>(this)] {
+      if (self != nullptr && self->export_.exportRunning()) self->export_.flash();
+    });
+  };
+  export_.onUpChanged = [this](bool up) {
+    placeTools();
+    if (!up)
+      for (const auto& waiting : std::exchange(afterExport_, {})) waiting();
+    // Hiding the dialog that had the focus hands it to whatever window is next.
+    if (auto* window = getTopLevelComponent(); up && !tools_.empty() && juce::Process::isForegroundProcess() && window->isShowing())
+      window->toFront(true);
+  };
 
   state_.setLowerPane(Pane::Mixer);
   state_.addListener(this);
   context_.session.addListener(this);
   lastUndoDepth_ = context_.session.undoLabels().size();
-  if (context_.session.hasDirectory()) settings_.addRecentProject(files::toUtf8(context_.session.directory()));
+  refreshProjectIdentity();
+  identityTimer_.startTimer(kIdentityMs);
   if (!context_.session.project().tracks.empty()) state_.selectTrack(context_.session.project().tracks.front().id);
   setSize(1600, 900);
 }
 
 MainComponent::~MainComponent() {
+  question_.deleteAndZero();
   closeCommentPopover();
   tools_.clear();
   context_.session.removeListener(this);
@@ -165,7 +224,8 @@ MainComponent::~MainComponent() {
 }
 
 juce::String MainComponent::windowTitle() const {
-  juce::String title = "MaxDaw - " + toJuce(context_.session.project().name);
+  const juce::String exporting = export_.titlePrefix();
+  juce::String title = (exporting.isEmpty() ? juce::String("MaxDaw - ") : exporting) + toJuce(context_.session.project().name);
   if (context_.session.isDirty()) title += " *";
   return title;
 }
@@ -174,6 +234,7 @@ void MainComponent::paint(juce::Graphics& g) { g.fillAll(theme::background); }
 
 void MainComponent::resized() {
   auto area = getLocalBounds();
+  export_.setBounds(area);
   menuBar_.setBounds(area.removeFromTop(kMenuHeight));
   transport_.setBounds(area.removeFromTop(theme::transportHeight));
   status_.setBounds(area.removeFromBottom(kStatusHeight));
@@ -197,26 +258,74 @@ void MainComponent::projectChanged(const ChangeSet& changes, const Project& befo
     // Another project: a comment thread or a half-written comment belongs to the old one.
     closeCommentPopover();
     if (tools_.count("comment") != 0) closeTool("comment");
-    if (context_.session.hasDirectory()) {
-      settings_.addRecentProject(files::toUtf8(context_.session.directory()));
-      menuItemsChanged();
-    }
   }
+  // Nothing was edited: the audio files are somewhere else (media.set, media.move), or it
+  // was asked to look for them again.
+  const bool filesMoved = !changes.reset && &before == &context_.session.project();
+  if (changes.reset || filesMoved) peaks_.retryFailed();
   // A change is the agent's when it arrives through the RPC server while the window
-  // is not running a command itself. The window's own background commands (render,
-  // plugin.scan) edit nothing, so they do not hide an agent's edits made meanwhile.
+  // is not running a command itself. The window's own background commands reach the
+  // session the same way, but do only this much: version.restore opens the project
+  // again, media.set and media.move change where its files are. They do not hide what
+  // an agent does meanwhile.
   // Without the hook from the host, anything the window did not start counts.
-  const bool remote = context_.remoteCommandRunning
-                          ? context_.remoteCommandRunning() && !runner_.isRunning()
-                          : !(runner_.isRunning() || runner_.hasActiveWorker());
-  if (remote) {
+  const bool own = (changes.reset && runner_.work("version.restore")) ||
+                   (filesMoved && (runner_.work("media.set") || runner_.work("media.move")));
+  const bool remote = !own && (context_.remoteCommandRunning ? context_.remoteCommandRunning() && !runner_.isRunning()
+                                                             : !(runner_.isRunning() || runner_.hasActiveWorker()));
+  if (changes.reset) {
+    soundsToTell_ = !own;  // the Versions dialog says it with the rest
+    reopenedByAgent_ = remote && context_.session.directory() == shownDirectory_;
+  }
+  if (remote && filesMoved) {
+    runner_.report("this project's audio is now kept in " + toJuce(files::toUtf8(context_.session.mediaDirectory())), false, true);
+  } else if (remote) {
     if (changes.comments && !changes.reset) announceCommentActivity(before);
     // A comment-only change has no undo step to name.
-    if (changes.audible() || changes.transport) announceAgentChange(changes);
+    // Neither has the name it takes from its folder (Session::nameProject).
+    const std::string& name = context_.session.project().name;
+    if (!changes.reset && name != before.name && context_.session.undoLabels().size() == lastUndoDepth_)
+      runner_.report("the project is now called '" + toJuce(name) + "'", false, true);
+    else if (changes.audible() || changes.transport)
+      announceAgentChange(changes);
   }
   lastUndoDepth_ = context_.session.undoLabels().size();
   commandManager_.commandStatusChanged();
+  refreshProjectIdentity();
+}
+
+void MainComponent::refreshProjectIdentity() {
+  const Session& session = context_.session;
+  const bool elsewhere = session.directory() != shownDirectory_;
+  if (!elsewhere && session.project().name == shownName_ && session.isDirty() == shownDirty_) return;
+  shownDirectory_ = session.directory();
+  shownName_ = session.project().name;
+  shownDirty_ = session.isDirty();
+  if (elsewhere) {
+    if (session.hasDirectory()) settings_.addRecentProject(files::toUtf8(session.directory()));
+    menuItemsChanged();
+    commandManager_.commandStatusChanged();
+  }
+  transport_.refreshProjectName();
   if (onTitleChanged) onTitleChanged();
+}
+
+void MainComponent::tellMissingSounds() {
+  if (!soundsToTell_ || !isShowing()) return;
+  soundsToTell_ = false;
+  json found = json::object();
+  found["warnings"] = context_.session.missingSounds();
+  if (!context_.session.heldByHuman() || reopenedByAgent_)
+    showAgentResult(found);
+  else if (const auto missing = joined(found, "warnings", "\n\n"); missing.isNotEmpty())
+    tell(juce::MessageBoxIconType::WarningIcon, kSoundsMissing, missing);
+}
+
+void MainComponent::showAgentResult(const json& result) {
+  if (const auto problems = joined(result, "problems", " "); problems.isNotEmpty())
+    runner_.report("saved, with a problem: " + problems, true, true);
+  if (const auto missing = joined(result, "warnings", " "); missing.isNotEmpty())
+    runner_.report("sounds are missing: " + missing, true, true);
 }
 
 void MainComponent::announceCommentActivity(const Project& before) {
@@ -261,7 +370,11 @@ bool MainComponent::focusIsInPianoRoll() const {
 }
 
 juce::Component* MainComponent::screenshotTarget(const std::string& target, const std::string& clipId) {
-  if (target == "window") return this;
+  if (target == "window") {
+    export_.refresh();
+    refreshProjectIdentity();
+    return this;
+  }
   if (target == "arrange") return &arrange_;
   if (target == "mixer") {
     state_.setLowerPane(Pane::Mixer);
@@ -416,7 +529,7 @@ void MainComponent::getCommandInfo(juce::CommandID id, juce::ApplicationCommandI
       info.addDefaultKeypress('n', ctrl);
       break;
     case cmdOpen:
-      info.setInfo("Open project...", "Open a project folder", "File", 0);
+      info.setInfo("Open project...", "Open a project folder (or double-click \"Open in MaxDaw.exe\" in it)", "File", 0);
       info.addDefaultKeypress('o', ctrl);
       break;
     case cmdSave:
@@ -427,8 +540,26 @@ void MainComponent::getCommandInfo(juce::CommandID id, juce::ApplicationCommandI
       info.setInfo("Save project as...", "Save the project in another folder", "File", 0);
       info.addDefaultKeypress('s', ctrl | shift);
       break;
+    case cmdSaveVersion:
+      info.setInfo("Save version...", "Keep the project as it is now, to come back to it later", "File", 0);
+      info.addDefaultKeypress('s', ctrl | ModifierKeys::altModifier);
+      break;
+    case cmdVersions:
+      info.setInfo("Versions...", "The versions of this project, and going back to one", "File", 0);
+      break;
+    case cmdMediaFolder:
+      info.setInfo("Media folder...", "Where audio and exports are kept, and which drives have room", "File", 0);
+      break;
+    case cmdShowProjectFolder:
+      info.setInfo("Show project folder", "Open the project's folder in Explorer", "File", 0);
+      info.setActive(session.hasDirectory());
+      break;
+    case cmdShowExportsFolder:
+      info.setInfo("Show exports folder", "Open the folder with this project's exported audio in Explorer", "File", 0);
+      info.setActive(session.hasDirectory());
+      break;
     case cmdRender:
-      info.setInfo("Render...", "Render the project to an audio file", "File", 0);
+      info.setInfo("Export audio...", "Write the song to an audio file", "File", 0);
       info.addDefaultKeypress('r', ctrl | ModifierKeys::altModifier);
       break;
     case cmdImportMidi:
@@ -616,6 +747,10 @@ void MainComponent::getCommandInfo(juce::CommandID id, juce::ApplicationCommandI
 }
 
 bool MainComponent::perform(const InvocationInfo& info) {
+  if (export_.isUp()) {
+    export_.flash();
+    return true;
+  }
   // The piano roll edits notes with the same keys; while it has the focus, the
   // arrange view's clip commands stay out of its way.
   if (isClipEditCommand(info.commandID) && info.invocationMethod == InvocationInfo::fromKeyPress && focusIsInPianoRoll())
@@ -627,13 +762,22 @@ bool MainComponent::perform(const InvocationInfo& info) {
     case cmdSave: saveProject(); break;
     case cmdSaveAs: saveProjectAs(); break;
     case cmdRender:
-      openTool("render", "Render", true, [this] { return std::make_unique<RenderDialog>(shell_); });
+      openTool("render", "Export audio", true, [this] { return std::make_unique<RenderDialog>(shell_); });
+      break;
+    case cmdSaveVersion: openVersions(true); break;
+    case cmdVersions: openVersions(false); break;
+    case cmdMediaFolder:
+      openTool("media", "Media folder", true, [this] { return std::make_unique<MediaDialog>(shell_); });
+      break;
+    case cmdShowProjectFolder: showFolder(context_.session.directory(), "It may be on a drive that is not connected."); break;
+    case cmdShowExportsFolder:
+      showFolder(context_.session.mediaDirectory() / Session::kRendersDir, "It is created with the first export (File > Export audio...).");
       break;
     case cmdImportMidi: importMidi(); break;
     case cmdImportAudio: importAudio(); break;
     case cmdReload:
       // Comments are outside undo: what the file does not have would be gone for good.
-      confirmDiscard("reloading from disk", [this] { runner_.run("project.reload"); });
+      confirmDiscard("reloading from disk", [this] { reloadProject(); });
       break;
     case cmdQuit: quit(); break;
     case cmdUndo: runner_.run("project.undo"); break;
@@ -719,7 +863,8 @@ juce::PopupMenu MainComponent::getMenuForIndex(int, const juce::String& name) {
       });
     }
     menu.addSubMenu("Open recent", recent);
-    add({0, cmdSave, cmdSaveAs, cmdReload, 0, cmdImportMidi, cmdImportAudio, cmdRender, 0, cmdQuit});
+    add({0, cmdSave, cmdSaveAs, cmdReload, 0, cmdSaveVersion, cmdVersions, 0, cmdImportMidi, cmdImportAudio, cmdRender, 0, cmdMediaFolder,
+         cmdShowProjectFolder, cmdShowExportsFolder, 0, cmdQuit});
   } else if (name == "Edit") {
     add({cmdUndo, cmdRedo, 0, cmdCut, cmdCopy, cmdPaste, cmdDelete, cmdDuplicate, 0, cmdSplit, cmdSelectAll, 0,
          cmdCommentSelection, cmdClearTimeSelection});
@@ -740,115 +885,235 @@ juce::PopupMenu MainComponent::getMenuForIndex(int, const juce::String& name) {
 
 // --- file operations ------------------------------------------------------------------
 
-void MainComponent::confirmDiscard(const juce::String& action, std::function<void()> proceed) {
-  if (!context_.session.isDirty()) {
-    proceed();
-    return;
+void MainComponent::ask(const juce::String& title, const juce::String& text, const std::vector<Answer>& answers) {
+  if (question_ != nullptr && question_->isCurrentlyModal(false)) {
+    if (questionText_ == text) {
+      question_->toFront(true);
+      return;
+    }
+    question_->exitModalState(0);
   }
-  auto* window = new juce::AlertWindow("Unsaved changes",
-                                       "'" + toJuce(context_.session.project().name) + "' has unsaved changes.\nSave them before " +
-                                           action + "?",
-                                       juce::MessageBoxIconType::QuestionIcon, this);
-  window->addButton("Save", 1, juce::KeyPress(juce::KeyPress::returnKey));
-  window->addButton("Don't save", 2);
-  window->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+  auto* window = new juce::AlertWindow(title, text, juce::MessageBoxIconType::QuestionIcon, this);
+  for (std::size_t i = 0; i < answers.size(); ++i) window->addButton(answers[i].text, static_cast<int>(i) + 1, answers[i].key);
+  question_ = window;
+  questionText_ = text;
   juce::Component::SafePointer<MainComponent> self(this);
-  window->enterModalState(true, juce::ModalCallbackFunction::create([self, proceed](int choice) {
-                            if (self == nullptr) return;
-                            if (choice == 1)
-                              self->saveProject(proceed);
-                            else if (choice == 2)
-                              proceed();
+  window->enterModalState(true, juce::ModalCallbackFunction::create([self, answers](int choice) {
+                            if (self == nullptr || choice < 1 || choice > static_cast<int>(answers.size())) return;
+                            if (const auto& then = answers[static_cast<std::size_t>(choice) - 1].then) then();
                           }),
                           true);
 }
 
+void MainComponent::tell(juce::MessageBoxIconType icon, const juce::String& title, const juce::String& text, std::function<void()> then) {
+  if (export_.isVisible()) {
+    afterExport_.push_back([this, icon, title, text, then] { tell(icon, title, text, then); });
+    return;
+  }
+  juce::Component::SafePointer<MainComponent> self(this);
+  juce::AlertWindow::showMessageBoxAsync(icon, title, text, "OK", this, juce::ModalCallbackFunction::create([self, then](int) {
+                                           if (self != nullptr && then) then();
+                                         }));
+}
+
+void MainComponent::tellFailure(const juce::String& title, const juce::String& failure) {
+  // The card first, if it is not there yet: then this is read when it has gone.
+  if (CommandRunner::isExportLock(failure) && export_.exportRunning()) export_.flash();
+  tell(juce::MessageBoxIconType::WarningIcon, title, CommandRunner::plainFailure(failure));
+}
+
+void MainComponent::choose(const juce::String& title, const juce::File& start, const juce::String& pattern,
+                           std::function<void(const juce::File&)> chosen) {
+  const auto answered = [self = juce::Component::SafePointer<MainComponent>(this), chosen = std::move(chosen)](const juce::File& file) {
+    if (self != nullptr && file != juce::File()) chosen(file);
+  };
+  if (chooserForTests) {
+    chooserForTests(title, answered);
+    return;
+  }
+  chooser_ = std::make_unique<juce::FileChooser>(title, start, pattern);
+  chooser_->launchAsync(juce::FileBrowserComponent::openMode | (pattern.isEmpty() ? juce::FileBrowserComponent::canSelectDirectories
+                                                                                  : juce::FileBrowserComponent::canSelectFiles),
+                        [answered](const juce::FileChooser& chooser) { answered(chooser.getResult()); });
+}
+
+juce::File MainComponent::folderOfProjects() const {
+  if (!context_.session.hasDirectory()) return juce::File::getSpecialLocation(juce::File::userMusicDirectory);
+  return juce::File(toJuce(files::toUtf8(context_.session.directory()))).getParentDirectory();
+}
+
+void MainComponent::confirmDiscard(const juce::String& action, std::function<void()> proceed, const juce::String& without,
+                                   const juce::String& more) {
+  if (!hasUnsavedChanges()) {
+    proceed();
+    return;
+  }
+  ask("Unsaved changes",
+      "'" + toJuce(context_.session.project().name) + "' has unsaved changes.\nSave them before " + action + "?" +
+          (more.isEmpty() ? juce::String() : "\n\n" + more),
+      {{"Save", [this, proceed] { saveProject(proceed); }, juce::KeyPress(juce::KeyPress::returnKey)},
+       {without, proceed, {}},
+       {"Cancel", {}, juce::KeyPress(juce::KeyPress::escapeKey)}});
+}
+
 void MainComponent::newProject() {
-  confirmDiscard("starting a new project", [this] { runner_.run("project.new", json{{"discard", true}}); });
+  confirmDiscard("starting a new project", [this] {
+    juce::String failure;
+    if (!runner_.run("project.new", json{{"discard", true}}, failure)) tellFailure("No new project was started", failure);
+  });
+}
+
+void MainComponent::reloadProject() {
+  juce::String failure;
+  const auto reloaded = runner_.run("project.reload", json::object(), failure);
+  if (!reloaded)
+    tellFailure("The project was not reloaded", failure);
+  else if (const auto missing = joined(*reloaded, "warnings", "\n\n"); missing.isNotEmpty())
+    tell(juce::MessageBoxIconType::WarningIcon, kSoundsMissing, missing);
 }
 
 void MainComponent::openProjectDirectory(const std::string& directory) {
-  runner_.run("project.open", json{{"dir", directory}, {"discard", true}});
+  juce::String failure;
+  const auto opened = runner_.run("project.open", json{{"dir", directory}, {"discard", true}}, failure);
+  if (!opened) {
+    // The hint of this one is for who types commands.
+    if (failure.startsWith(errc::notFound))
+      tell(juce::MessageBoxIconType::WarningIcon, "The project was not opened",
+           CommandRunner::plainFailure(failure).upToFirstOccurrenceOf("\n", false, false) +
+               "\nThe folder of a project has \"Open in MaxDaw.exe\" and project.json in it.");
+    else
+      tellFailure("The project was not opened", failure);
+    return;
+  }
+  soundsToTell_ = false;  // said here, with the rest
+  juce::String text = joined(*opened, "warnings", "\n\n");
+  const bool elsewhere = opened->contains("alsoOpenIn");
+  if (elsewhere)
+    text = "'" + textOf(*opened, "name") + "' is also open in another MaxDaw on this computer. What one of them saves, the other does "
+           "not see: close it in one of them." + (text.isEmpty() ? juce::String() : "\n\n" + text);
+  if (text.isNotEmpty())
+    tell(juce::MessageBoxIconType::WarningIcon, elsewhere ? "Open in another MaxDaw too" : kSoundsMissing, text);
+}
+
+void MainComponent::openVersions(bool writeMessage) {
+  openTool("versions", "Versions", true, [this] {
+    auto dialog = std::make_unique<VersionsDialog>(shell_);
+    dialog->saveProject = [this](std::function<void()> then) { saveProject(std::move(then)); };
+    return dialog;
+  });
+  if (auto* dialog = dynamic_cast<VersionsDialog*>(tools_.at("versions")->getContentComponent())) dialog->focus(writeMessage);
+}
+
+void MainComponent::showFolder(const std::filesystem::path& folder, const juce::String& whenMissing) {
+  const juce::File directory(toJuce(files::toUtf8(folder)));
+  if (directory.isDirectory()) {
+    directory.startAsProcess();
+    return;
+  }
+  tell(juce::MessageBoxIconType::InfoIcon, "There is no such folder now", directory.getFullPathName() + "\n\n" + whenMissing);
 }
 
 void MainComponent::openProject() {
   confirmDiscard("opening another project", [this] {
-    juce::File start = juce::File::getSpecialLocation(juce::File::userMusicDirectory);
-    if (context_.session.hasDirectory())
-      start = juce::File(toJuce(files::toUtf8(context_.session.directory()))).getParentDirectory();
-    chooser_ = std::make_unique<juce::FileChooser>("Open project (choose the folder that holds project.json)", start);
-    juce::Component::SafePointer<MainComponent> self(this);
-    chooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
-                          [self](const juce::FileChooser& chooser) {
-                            const juce::File chosen = chooser.getResult();
-                            if (self == nullptr || chosen == juce::File()) return;
-                            self->openProjectDirectory(toStd(chosen.getFullPathName()));
-                          });
+    choose("Open project: choose its folder (the one with \"Open in MaxDaw.exe\" and project.json)", folderOfProjects(), {},
+           [this](const juce::File& folder) { openProjectDirectory(toStd(folder.getFullPathName())); });
   });
 }
 
 void MainComponent::saveProject(std::function<void()> afterSave) {
-  if (!context_.session.hasDirectory()) {
+  if (context_.session.hasDirectory())
+    save(json::object(), std::move(afterSave));
+  else
     saveProjectAs(std::move(afterSave));
-    return;
-  }
-  if (!runner_.run("project.save")) return;
-  if (onTitleChanged) onTitleChanged();
-  if (afterSave) afterSave();
 }
 
 void MainComponent::saveProjectAs(std::function<void()> afterSave) {
-  juce::File start = juce::File::getSpecialLocation(juce::File::userMusicDirectory);
-  if (context_.session.hasDirectory()) start = juce::File(toJuce(files::toUtf8(context_.session.directory()))).getParentDirectory();
-  chooser_ = std::make_unique<juce::FileChooser>("Save project: choose (or create) its folder", start);
-  juce::Component::SafePointer<MainComponent> self(this);
-  chooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
-                        [self, afterSave](const juce::FileChooser& chooser) {
-                          const juce::File chosen = chooser.getResult();
-                          if (self == nullptr || chosen == juce::File()) return;
-                          if (!self->runner_.run("project.save", json{{"dir", toStd(chosen.getFullPathName())}})) return;
-                          self->settings_.addRecentProject(files::toUtf8(self->context_.session.directory()));
-                          self->menuItemsChanged();
-                          if (self->onTitleChanged) self->onTitleChanged();
-                          if (afterSave) afterSave();
-                        });
+  choose("Save project: choose (or create) its folder", folderOfProjects(), {}, [this, afterSave](const juce::File& folder) {
+    save(json{{"dir", toStd(folder.getFullPathName())}}, afterSave);
+  });
+}
+
+void MainComponent::save(const json& params, std::function<void()> afterSave) {
+  const juce::String folder = textOf(params, "dir");
+  std::error_code ec;
+  const bool elsewhere = folder.isNotEmpty() && !(context_.session.hasDirectory() &&
+                                                  std::filesystem::equivalent(files::fromUtf8(toStd(folder)), context_.session.directory(), ec));
+  juce::String failure;
+  const auto saved = runner_.run("project.save", params, failure);
+  if (saved) {
+    refreshProjectIdentity();
+    const json missing = elsewhere ? saved->value("missing", json::array()) : json::array();
+    json problems = json::array();
+    for (const auto& problem : saved->value("problems", json::array()))
+      if (toldProblems_.addIfNotAlreadyThere(toJuce(problem.get<std::string>()))) problems.push_back(problem);
+    if (!missing.empty() || !problems.empty()) {
+      juce::String text = "The project was saved in\n" + textOf(*saved, "dir") + "\nbut ";
+      if (!missing.empty()) text += "without these audio files, which cannot be found:\n\n" + fileList(missing);
+      if (!problems.empty())
+        text += (missing.empty() ? "" : "\n\nand ") + juce::String("not everything beside it could be written:\n\n") + fileList(problems);
+      tell(juce::MessageBoxIconType::WarningIcon, missing.empty() ? "Saved, with a problem" : "Audio files are missing", text, afterSave);
+      return;
+    }
+    if (afterSave) afterSave();
+    return;
+  }
+
+  const auto anyway = [this, params, afterSave](const char* overruled) {
+    return [this, params, afterSave, overruled] {
+      json again = params;
+      again[overruled] = true;
+      save(again, afterSave);
+    };
+  };
+  const Answer cancel{"Cancel", {}, juce::KeyPress(juce::KeyPress::escapeKey)};
+  if (CommandRunner::isOverruledBy(failure, "overwrite") && elsewhere) {
+    ask("Replace a project?",
+        "Another project is in this folder: '" + nameOfProjectIn(folder) + "'\n" + folder + "\n\nReplace it with '" +
+            toJuce(context_.session.project().name) + "'? The notes and the mix of the other one are then gone.",
+        {{"Replace it", anyway("overwrite"), {}}, cancel});
+  } else if (CommandRunner::isOverruledBy(failure, "overwrite")) {
+    ask("The project on disk has changed",
+        "Something else has changed the project on disk since it was opened or saved here: another program, Git or another MaxDaw.\n\n"
+        "Reload it to go on with what is on disk; Undo brings back what is here now. Replace it to keep what is here and drop what is on disk.",
+        {{"Reload it", [this] { reloadProject(); }, {}}, {"Replace it", anyway("overwrite"), {}}, cancel});
+  } else if (CommandRunner::isOverruledBy(failure, "allowMissing")) {
+    ask("Audio files are missing",
+        CommandRunner::plainFailure(failure).upToFirstOccurrenceOf("\n", false, false) +
+            "\n\nConnect the drive and save again, or save the project without them.",
+        {{"Save without them", anyway("allowMissing"), {}}, cancel});
+  } else {
+    tellFailure("The project was not saved", failure);
+  }
 }
 
 void MainComponent::importMidi() {
-  chooser_ = std::make_unique<juce::FileChooser>("Import MIDI file", juce::File::getSpecialLocation(juce::File::userMusicDirectory),
-                                                 "*.mid;*.midi");
-  juce::Component::SafePointer<MainComponent> self(this);
-  chooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                        [self](const juce::FileChooser& chooser) {
-                          const juce::File chosen = chooser.getResult();
-                          if (self == nullptr || chosen == juce::File()) return;
-                          self->runner_.run("midi.import", json{{"file", toStd(chosen.getFullPathName())},
-                                                                {"start", self->monitor_.positionBeats()}});
-                        });
+  choose("Import MIDI file", juce::File::getSpecialLocation(juce::File::userMusicDirectory), "*.mid;*.midi",
+         [this](const juce::File& file) {
+           juce::String failure;
+           if (!runner_.run("midi.import", json{{"file", toStd(file.getFullPathName())}, {"start", monitor_.positionBeats()}}, failure))
+             tellFailure("'" + file.getFileName() + "' was not imported", failure);
+         });
 }
 
 void MainComponent::importAudio() {
-  chooser_ = std::make_unique<juce::FileChooser>("Import audio file", juce::File::getSpecialLocation(juce::File::userMusicDirectory),
-                                                 "*.wav;*.flac;*.aif;*.aiff;*.mp3;*.ogg");
-  juce::Component::SafePointer<MainComponent> self(this);
-  chooser_->launchAsync(
-      juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [self](const juce::FileChooser& chooser) {
-        const juce::File chosen = chooser.getResult();
-        if (self == nullptr || chosen == juce::File()) return;
-        // The track and the clip it receives are one undo step.
-        const std::string gesture = self->runner_.newGesture();
-        std::string trackId = self->state_.primaryTrack(self->context_.session.project());
-        if (trackId.empty()) {
-          const auto added = self->runner_.run(
-              "track.add", json{{"name", toStd(chosen.getFileNameWithoutExtension())}, {"gesture", gesture}});
-          if (!added || !added->contains("id")) return;
-          trackId = added->at("id").get<std::string>();
-        }
-        self->runner_.run("audio.import", json{{"file", toStd(chosen.getFullPathName())},
-                                               {"track", trackId},
-                                               {"start", self->monitor_.positionBeats()},
-                                               {"gesture", gesture}});
-      });
+  choose("Import audio file", juce::File::getSpecialLocation(juce::File::userMusicDirectory), "*.wav;*.flac;*.aif;*.aiff;*.mp3;*.ogg",
+         [this](const juce::File& file) { importAudioFile(file); });
+}
+
+void MainComponent::importAudioFile(const juce::File& file) {
+  // The track and the clip it receives are one undo step.
+  const std::string gesture = runner_.newGesture();
+  std::string trackId = state_.primaryTrack(context_.session.project());
+  juce::String failure;
+  if (trackId.empty()) {
+    const auto added = runner_.run("track.add", json{{"name", toStd(file.getFileNameWithoutExtension())}, {"gesture", gesture}}, failure);
+    if (added && added->contains("id")) trackId = added->at("id").get<std::string>();
+  }
+  if (!trackId.empty())
+    runner_.run("audio.import",
+                json{{"file", toStd(file.getFullPathName())}, {"track", trackId}, {"start", monitor_.positionBeats()}, {"gesture", gesture}},
+                failure);
+  if (failure.isNotEmpty()) tellFailure("'" + file.getFileName() + "' was not imported", failure);
 }
 
 void MainComponent::quit() {
@@ -856,42 +1121,82 @@ void MainComponent::quit() {
 }
 
 void MainComponent::requestClose() {
-  // Closing the window of a host an agent started only hides it: nothing is lost,
-  // so there is nothing to ask.
-  if (!context_.closeEndsHost) {
-    if (context_.requestClose) context_.requestClose();
+  if (export_.exportRunning()) {
+    export_.flash();
     return;
   }
-  confirmDiscard("closing", [this] {
+  export_.dismiss();
+  const auto close = [this] {
     if (context_.requestClose)
       context_.requestClose();
     else
       juce::JUCEApplicationBase::quit();
-  });
+  };
+  if (context_.closeEndsHost)
+    confirmDiscard("closing", close);
+  else
+    confirmDiscard("closing the window", close, "Close without saving",
+                   "MaxDaw keeps the project open in the background. Changes you do not save stay there, and you see them again when "
+                   "you open the project.");
+}
+
+void MainComponent::askBeforeQuit() {
+  if (export_.exportRunning()) {
+    export_.flash();
+    return;
+  }
+  export_.dismiss();  // it is modal, and would be in front of the question
+  quit();
 }
 
 void MainComponent::showAbout() {
-  juce::AlertWindow::showMessageBoxAsync(
-      juce::MessageBoxIconType::InfoIcon, "About MaxDaw",
-      juce::String("MaxDaw ") + kVersion +
-          "\n\nAn agent-first DAW: every action in this window is a command that an AI agent can run "
-          "too (maxdaw help), and everything an agent does shows up here as it happens.\n\n"
-          "Help > Command log lists the commands this window ran and the changes agents made.",
-      "OK", this);
+  tell(juce::MessageBoxIconType::InfoIcon, "About MaxDaw",
+       juce::String("MaxDaw ") + kVersion +
+           "\n\nAn agent-first DAW: every action in this window is a command that an AI agent can run "
+           "too (maxdaw help), and everything an agent does shows up here as it happens.\n\n"
+           "Help > Command log lists the commands this window ran and the changes agents made.");
 }
 
 // --- tool windows -----------------------------------------------------------------------
 
 void MainComponent::openTool(const juce::String& key, const juce::String& title, bool resizable,
                              const std::function<std::unique_ptr<juce::Component>()>& factory) {
+  lastTool_ = key;
   if (const auto existing = tools_.find(key); existing != tools_.end()) {
-    existing->second->toFront(true);
+    if (auto* content = dynamic_cast<ToolContent*>(existing->second->getContentComponent())) content->refresh();
+    if (existing->second->isVisible()) existing->second->toFront(true);
     return;
   }
   auto window = std::make_unique<ToolWindow>(title, factory(), this, resizable);
   window->onClose = [this, key] { closeTool(key); };
   tools_[key] = std::move(window);
-  lastTool_ = key;
+  placeTools();
+}
+
+void MainComponent::placeTools() {
+  const bool wanted = getTopLevelComponent()->isVisible() && !export_.isVisible();
+  for (const auto& [key, tool] : tools_) {
+    if (tool->isVisible() == wanted) continue;
+    tool->setVisible(wanted);
+    if (wanted) tool->toFront(juce::Process::isForegroundProcess());
+  }
+}
+
+bool MainComponent::showDialog(const std::string& name) {
+  if (export_.isUp()) return false;
+  const auto command = name == "export"     ? cmdRender
+                       : name == "versions" ? cmdVersions
+                       : name == "media"    ? cmdMediaFolder
+                       : name == "devices"  ? cmdDeviceSettings
+                       : name == "plugins"  ? cmdPluginBrowser
+                                            : cmdCommandLog;
+  return commandManager_.invokeDirectly(command, false);
+}
+
+bool MainComponent::isDialogLoading(const std::string& name) const {
+  const auto open = tools_.find(toolKey(name));
+  const auto* content = open == tools_.end() ? nullptr : dynamic_cast<const ToolContent*>(open->second->getContentComponent());
+  return content != nullptr && content->isLoading();
 }
 
 void MainComponent::closeTool(const juce::String& key) {

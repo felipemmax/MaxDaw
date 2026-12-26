@@ -1,18 +1,22 @@
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "core/model/Project.h"
 #include "core/session/ChangeSet.h"
 #include "core/session/CommentFeed.h"
+#include "core/session/MediaFolder.h"
 
 namespace maxdaw {
 
@@ -48,6 +52,11 @@ class Session {
     // is caught and logged and the remaining listeners are still told; report engine
     // failures through engine state or the command's result instead.
     virtual void projectChanged(const ChangeSet& changes, const Project& before) = 0;
+    // A project is about to be read from (or, a new one, made in) `directory` and to
+    // replace the open one; nothing has changed yet. Either projectChanged with
+    // ChangeSet::reset follows, or projectLoadFailed and the session is as it was.
+    virtual void projectWillLoad(const std::filesystem::path& directory) { static_cast<void>(directory); }
+    virtual void projectLoadFailed(const std::filesystem::path& directory) { static_cast<void>(directory); }
   };
 
   // Runs a job on the main thread and returns when it has finished.
@@ -57,6 +66,10 @@ class Session {
   static constexpr const char* kPluginStateDir = "plugin-state";
   static constexpr const char* kAudioDir = "audio";
   static constexpr const char* kRendersDir = "renders";
+  static constexpr const char* kHistoryDir = "history";
+  // Audio of another project is copied on the message thread when the project is saved: more
+  // would stop the window for seconds. media.move copies any amount in the background.
+  static constexpr std::uintmax_t kMaxAdoptedAtSave = 200ull << 20;
 
   Session();
   ~Session();
@@ -152,6 +165,11 @@ class Session {
   CommentFeed& commentFeed() { return commentFeed_; }
   const CommentFeed& commentFeed() const { return commentFeed_; }
 
+  // Gives the project the name of the folder it was saved into, which is no edit of the music:
+  // no undo step, undo and redo stay as they are, and undoing an earlier step does not bring
+  // the old name back. Throws E_STATE inside a transaction.
+  void nameProject(const std::string& name);
+
   // --- undo ------------------------------------------------------------------
   // Snapshot-based: one copy of the Project per step, oldest dropped past the limit.
   // undo/redo return false when there is nothing to do and throw E_STATE when
@@ -183,22 +201,73 @@ class Session {
   // Parses and validates <directory>/project.json without touching the session.
   Project readProjectFile() const;
   // Writes project.json (atomically) and plugin state, creating the directory layout
-  // (plugin-state/, audio/, renders/). With an empty `directory` saves in place;
-  // saving to a new directory also copies the files the project references.
-  void save(const std::filesystem::path& directory = {});
+  // (plugin-state/, and audio/ and renders/ when there is no media root), then the files
+  // that let the folder go into Git and be opened with a double-click (ProjectFolder.h).
+  // With an empty `directory` saves in place; saving to a new directory also copies the
+  // files the project references, into a media folder of its own. Audio that is still
+  // borrowed is copied too, up to kMaxAdoptedAtSave.
+  // Throws E_STATE, with nothing written, when that would replace what somebody else
+  // saved: project.json or a plugin state changed on disk since this session last read or
+  // wrote it, or the new directory holds a project.
+  struct SaveOptions {
+    bool overwrite = false;     // replace it all the same
+    bool allowMissing = false;  // save a copy although audio on a disconnected drive cannot come along
+  };
+  struct SaveReport {
+    std::vector<std::string> missing;   // audio files that a copy (new directory) came out without
+    std::vector<std::string> problems;  // what prepareProjectFolder could not do; the project is saved
+  };
+  SaveReport save(const std::filesystem::path& directory, const SaveOptions& options);
+  SaveReport save(const std::filesystem::path& directory = {}) { return save(directory, SaveOptions{}); }
   // Replaces the model with <directory>/project.json as ONE undoable step (it joins
   // the outer transaction when called inside one). Returns false when the file
   // matched the model already. Outside a transaction the reloaded state counts as
   // saved. Throws like readProjectFile and leaves the session untouched on failure.
   bool reloadFromDisk();
+  // Counts the projects that newProject() and load() put in the place of another. Saving
+  // elsewhere, reloading and restoring go on with the same one.
+  int projectNumber() const { return projectNumber_; }
 
   // True when the project differs from what was last saved or loaded. Tied to the
   // history position, so undoing back to the saved state clears it.
   bool isDirty() const { return revision_ != savedRevision_ || project_.comments != savedComments_; }
+  // The human is working on this project in the window: they opened it, and have not
+  // closed the window since. Kept by the host. An agent's project.new and project.open
+  // then need discard=true, saved or not.
+  bool heldByHuman() const { return heldByHuman_; }
+  void setHeldByHuman(bool held) { heldByHuman_ = held; }
   bool hasDirectory() const { return !directory_.empty(); }
   const std::filesystem::path& directory() const { return directory_; }
-  // Absolute path of a project-relative file ("audio/vox.wav"). Absolute input is
-  // returned unchanged; throws E_STATE when the project has no directory yet.
+  // The folder of a project given by it or by the path of its project.json: absolute, in
+  // one form ("songs/Song/" and "songs/Song" are the same).
+  static std::filesystem::path projectFolder(const std::filesystem::path& given);
+  // Where the project's audio/, renders/ and history/ are, and are looked for. The answer
+  // is found once per project and media root, and again when a drive that was away is back;
+  // `again`: look now. Finding it makes the folder this project's (media::claimHome), so
+  // nobody ever gets the name of a folder that belongs to another project.
+  const media::Home& mediaHome(bool again = false) const;
+  // Its folder: below the media root, or the project's own directory without one
+  // (MediaFolder.h). Empty while the project has no directory. It may not exist yet;
+  // media::requireAvailable tells a missing drive. A project whose media root was taken away
+  // (media.set inProject) goes on using its folder below the former one until media.move has
+  // emptied it.
+  std::filesystem::path mediaDirectory() const { return mediaHome().folder; }
+  // Empty: audio is kept in the project folders.
+  std::filesystem::path mediaRoot() const;
+  // The files audio clips name, as they name them; with `history` also those of the clips
+  // that undo or redo would bring back.
+  std::set<std::string> audioFiles(bool history = false) const;
+  // Those of them (without history), and the files its built-in samplers play, that this
+  // project has only in a borrowed place (media::Home): name below it and where it is.
+  std::vector<std::pair<std::string, std::filesystem::path>> borrowedAudio() const;
+  // Copies an audio file into the project's audio/, unless it is there, and returns what a
+  // clip calls it: "audio/vox.wav"; "audio/vox-3fa2c1.wav" when somebody else could give that
+  // name to another recording (rule 3 in MediaFolder.h); with "-2" when it means another file
+  // here, be it only one on a drive that is not connected. Throws E_STATE without a directory, E_IO.
+  std::string storeAudio(const std::filesystem::path& source);
+  // Absolute path of a project-relative file ("audio/vox.wav"), looked up in the media
+  // folder, then in the project's own. Absolute input is returned unchanged; throws
+  // E_STATE when the project has no directory yet.
   std::filesystem::path resolvePath(std::string_view projectRelative) const;
   // Contents of the slot's state file; nullopt when it has none or it cannot be read.
   std::optional<std::vector<std::uint8_t>> readPluginState(const PluginSlot& slot) const;
@@ -208,6 +277,36 @@ class Session {
   void removeListener(Listener* listener);
   // Not owned; pass nullptr to detach. Must outlive its registration.
   void setPluginStateStore(PluginStateStore* store) { stateStore_ = store; }
+  // Where the media root comes from. It is asked again when the last answer is a second
+  // old (the arrange view resolves files as it paints), so a change made by another host
+  // is noticed. The host passes media::configuredRoot; without a source (tests, tools)
+  // audio stays in the project directory.
+  void setMediaRootSource(std::function<std::filesystem::path()> source);
+  // The project's files are now found elsewhere (media.set, media.move): listeners see
+  // every track with audio as changed and look its files up again. No undo step.
+  // `emptied` is a media folder that is about to go: it is not used any more.
+  void mediaMoved(const std::filesystem::path& emptied = {});
+  // Writes the id of the media folder to project.json when the file has none yet, and
+  // nothing else: edits not saved stay so. From then on copies made with Git find the
+  // audio too. Throws like readProjectFile.
+  void storeMediaId();
+
+  // What built-in samplers play from disk. They keep the full path in their own state. A saved
+  // state also says what a file of the project is called in it ("own": "audio/kick.wav"). That
+  // counts before the path: the project folder may have another name now, or be on another computer.
+  struct SamplerFile {
+    std::string path;
+    bool folder = false;   // every file in it
+    bool removed = false;  // the sampler is gone, but undo can bring it back
+  };
+  std::vector<SamplerFile> samplerFiles() const;
+  // Everything the project should play and that is not there, for whoever opens it: one line
+  // for the recordings, one for files that clips name by their full path, and one for each
+  // built-in sampler.
+  std::vector<std::string> missingSounds() const;
+  // Makes the samplers of the project use the files `newPath` names for theirs ("" = stay),
+  // now and when the project is opened again.
+  void repointSamplers(const std::function<std::string(const std::string& path)>& newPath);
 
   // Worker-thread commands use this to read or edit the session. Without a
   // dispatcher (unit tests, single-threaded tools) the job runs inline.
@@ -239,6 +338,21 @@ class Session {
   void requireNoTransaction(const char* operation) const;
   void replaceProject(Project next, bool reset);
   void notify(const ChangeSet& changes, const Project& before);
+  void tellListeners(const std::function<void(Listener&)>& tell) const;
+  void audioMoved();
+  void adoptBorrowedAudio();
+  bool nameNeedsHash(const media::Home& home) const;
+  std::vector<std::uint8_t> stateToSave(const PluginSlot& slot, std::vector<std::uint8_t> live, bool newFile = false) const;
+  std::string nameInProject(const std::filesystem::path& file) const;
+  std::filesystem::path sampleNamed(const char* key, const std::string& name) const;
+  std::filesystem::path sampleOf(const char* key, const std::string& path, const std::string& name) const;
+  void findSamples();
+  void repointLiveSamplers(const std::function<std::string(const std::string& path)>& newPath);
+  void rewriteSamplerStates(bool copied);
+  // What the project's files on disk held when this session last read or wrote them.
+  void rememberDisk(std::string projectText);
+  void requireDiskUnchanged() const;
+  void takeOverReloaded(std::string projectText) noexcept;
   bool applyHistoryStep(std::vector<Step>& from, std::vector<Step>& to);
   void restore(const Project& state);
   void trimUndoStack();
@@ -260,9 +374,30 @@ class Session {
   std::string mergeKey_;     // key of the open MergeScope, empty = none
   std::string topMergeKey_;  // key the newest undo step was committed with
   std::filesystem::path directory_;
+  int projectNumber_ = 1;
+  bool heldByHuman_ = false;
   std::vector<Listener*> listeners_;
   PluginStateStore* stateStore_ = nullptr;
   MainThreadDispatcher dispatcher_;
+  std::function<std::filesystem::path()> mediaRootSource_;
+  mutable std::filesystem::path mediaRoot_;  // its last answer
+  mutable std::optional<std::chrono::steady_clock::time_point> mediaRootAskedAt_;
+  std::filesystem::path emptiedMedia_;  // see mediaMoved
+  // What the answer of mediaHome() was found for.
+  struct HomeKey {
+    std::filesystem::path directory;
+    std::string song;
+    std::filesystem::path root;
+    std::vector<std::filesystem::path> former;
+    std::filesystem::path emptied;
+    bool operator==(const HomeKey&) const = default;
+  };
+  mutable HomeKey homeKey_;
+  mutable media::Home home_;
+  mutable std::chrono::steady_clock::time_point homeAskedAt_{};
+  std::string diskText_;                           // see rememberDisk
+  std::map<std::string, std::size_t> diskStates_;  // slot id -> hash of its state file
+  std::optional<std::string> reloadedText_;        // read by a reload whose transaction is still open
   std::string actor_;                       // see ActorScope
   std::vector<Comment> savedComments_;      // comments as last saved or loaded
   std::vector<CommentEvent> pendingCommentEvents_;  // published when the transaction commits

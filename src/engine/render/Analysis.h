@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -20,6 +21,9 @@ inline constexpr double kSilenceDb = -150.0;    // what "no signal" reads as, in
 inline constexpr double kSilenceLufs = -70.0;   // the absolute gate of BS.1770: nothing is quieter
 inline constexpr double kSilentPeakDb = -90.0;  // a buffer that never exceeds this is "silent"
 
+// Called every few milliseconds of a long measurement; what it throws ends it.
+using Checkpoint = std::function<void()>;
+
 struct Loudness {
   double integrated = kSilenceLufs;    // LUFS, gated (ITU-R BS.1770-4)
   double maxMomentary = kSilenceLufs;  // loudest 400 ms window
@@ -31,11 +35,11 @@ struct Loudness {
 // for the actual sample rate), 400 ms blocks with 75 % overlap, absolute gate at
 // -70 LUFS and relative gate 10 LU below the ungated level. A signal shorter than one
 // block is measured as a single ungated block.
-Loudness measureLoudness(const juce::AudioBuffer<float>& audio, double sampleRate);
+Loudness measureLoudness(const juce::AudioBuffer<float>& audio, double sampleRate, const Checkpoint& checkpoint = {});
 
 // Inter-sample ("true") peak in dBFS: the signal oversampled four times with a
 // windowed-sinc interpolator, as BS.1770 Annex 2 describes.
-double truePeakDb(const juce::AudioBuffer<float>& audio);
+double truePeakDb(const juce::AudioBuffer<float>& audio, const Checkpoint& checkpoint = {});
 
 inline constexpr double kQuietDb = -60.0;  // silence regions, the render's automatic tail, a track's active part
 
@@ -43,6 +47,7 @@ struct AnalyzeOptions {
   // Step of the loudness curve in seconds (rounded to 0.1 s); 0 = whatever gives at
   // most 64 points. A fixed step is capped at 2000 points (the step grows past that).
   double loudnessStepSec = 0;
+  Checkpoint checkpoint;
 };
 
 // The full report:

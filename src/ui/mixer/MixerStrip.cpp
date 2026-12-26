@@ -55,12 +55,8 @@ MixerStrip::MixerStrip(Shell& shell, std::string id) : shell_(shell), id_(std::m
 
     configurePanSlider(pan_);
     pan_.onDragStart = [this] { gesture_ = shell_.runner.newGesture(); };
-    pan_.onDragEnd = [this] { gesture_.clear(); };
-    pan_.onValueChange = [this] {
-      json params = {{"id", id_}, {"pan", pan_.getValue()}};
-      if (!gesture_.empty()) params["gesture"] = gesture_;
-      shell_.runner.run("track.set", params);
-    };
+    pan_.onDragEnd = [this] { endGesture(); };
+    pan_.onValueChange = [this] { commit("track.set", json{{"id", id_}, {"pan", pan_.getValue()}}); };
     addAndMakeVisible(pan_);
 
     mute_.setTooltip("Mute");
@@ -75,7 +71,7 @@ MixerStrip::MixerStrip(Shell& shell, std::string id) : shell_(shell), id_(std::m
   configureVolumeSlider(fader_, juce::Slider::LinearVertical);
   fader_.setTooltip("Volume (double-click: 0 dB)");
   fader_.onDragStart = [this] { gesture_ = shell_.runner.newGesture(); };
-  fader_.onDragEnd = [this] { gesture_.clear(); };
+  fader_.onDragEnd = [this] { endGesture(); };
   fader_.onValueChange = [this] { commitVolume(); };
   addAndMakeVisible(fader_);
   addAndMakeVisible(meter_);
@@ -89,9 +85,21 @@ void MixerStrip::setFlag(const char* key, bool value) { shell_.runner.run("track
 
 void MixerStrip::commitVolume() {
   const double db = faderToDb(fader_.getValue());
-  json params = isMaster() ? json{{"volumeDb", db}} : json{{"id", id_}, {"volumeDb", db}};
+  if (isMaster())
+    commit("master.set", json{{"volumeDb", db}});
+  else
+    commit("track.set", json{{"id", id_}, {"volumeDb", db}});
+}
+
+void MixerStrip::commit(const char* command, json params) {
   if (!gesture_.empty()) params["gesture"] = gesture_;
-  shell_.runner.run(isMaster() ? "master.set" : "track.set", params);
+  // Refused (an export has just begun): the control goes back to what the project has.
+  if (!shell_.runner.run(command, params)) refresh();
+}
+
+void MixerStrip::endGesture() {
+  gesture_.clear();
+  refresh();  // which leaves a control alone while the mouse holds it
 }
 
 void MixerStrip::rebuildOutputChoices() {

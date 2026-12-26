@@ -20,6 +20,7 @@ namespace {
 constexpr double kTailSilenceDb = analysis::kQuietDb;
 constexpr double kTailSilenceSeconds = 0.25;
 constexpr double kTailKeepSeconds = 0.05;  // of the silence that ended the tail, faded out
+constexpr int kWriteFrames = 1 << 16;      // written at a time, so that a long file can report and stop
 
 struct StemCapture {
   std::vector<float> left, right;
@@ -71,6 +72,13 @@ class ProgressReporter {
 
 std::string seconds(double value) { return text::formatNumber(std::round(value * 10.0) / 10.0); }
 
+// "3:07"
+std::string clock(double value) {
+  const auto total = static_cast<long long>(value);
+  const std::string rest = std::to_string(total % 60);
+  return std::to_string(total / 60) + (rest.size() < 2 ? ":0" : ":") + rest;
+}
+
 juce::File toJuceFile(const std::filesystem::path& path) {
   return juce::File(juce::String::fromUTF8(files::toUtf8(std::filesystem::absolute(path)).c_str()));
 }
@@ -96,6 +104,10 @@ OfflineRenderOutput renderOffline(const OfflineRenderInput& input) {
   args.right = blockRight.data();
   args.tap = &tap;
 
+  const auto checkpoint = [&input] {
+    if (input.checkpoint) input.checkpoint();
+  };
+
   // Shares of the progress bar: waiting dominates a render that has to wait.
   ProgressReporter progress(input.progress);
   const double settleShare = input.settleWaitSec > 0 ? 0.4 : 0.0;
@@ -110,6 +122,7 @@ OfflineRenderOutput renderOffline(const OfflineRenderInput& input) {
     progress(0.0, "waiting for " + what + " to load (" + seconds(input.settleWaitSec) + " s)", true);
     std::int64_t processed = 0;
     for (;;) {
+      checkpoint();
       waited = std::chrono::duration<double>(Clock::now() - began).count();
       if (waited >= input.settleWaitSec) break;
       // At real-time pace: the plugin's loader threads, not this loop, are what is waited for.
@@ -128,6 +141,7 @@ OfflineRenderOutput renderOffline(const OfflineRenderInput& input) {
     }
   }
   for (auto remaining = static_cast<std::int64_t>(input.prerollSec * sampleRate); remaining > 0;) {
+    checkpoint();
     args.numSamples = static_cast<int>(std::min<std::int64_t>(blockSize, remaining));
     args.position = input.start;
     args.playing = false;
@@ -138,10 +152,11 @@ OfflineRenderOutput renderOffline(const OfflineRenderInput& input) {
 
   // --- the range -----------------------------------------------------------------------
   const double rangeSeconds = static_cast<double>(rangeLength) / sampleRate;
-  progress(settleShare, "rendering 0 of " + seconds(rangeSeconds) + " s", true);
+  progress(settleShare, "rendering 0:00 of " + clock(rangeSeconds), true);
   std::int64_t position = input.start;
   bool first = true;
   while (position < input.end) {
+    checkpoint();
     args.numSamples = static_cast<int>(std::min<std::int64_t>(blockSize, input.end - position));
     args.position = position;
     args.playing = true;
@@ -153,7 +168,7 @@ OfflineRenderOutput renderOffline(const OfflineRenderInput& input) {
     position += args.numSamples;
     const double done = static_cast<double>(position - input.start) / sampleRate;
     progress(settleShare + rangeShare * done / std::max(rangeSeconds, 1e-9),
-             "rendering " + seconds(done) + " of " + seconds(rangeSeconds) + " s");
+             "rendering " + clock(done) + " of " + clock(rangeSeconds));
   }
   progress(0.9, "rendering the tail", true);
 
@@ -171,10 +186,12 @@ OfflineRenderOutput renderOffline(const OfflineRenderInput& input) {
   args.releaseNotes = true;
   // `latency` more samples are needed to get the last of the output out of the graph.
   while (rendered < tailLimit + latency) {
+    checkpoint();
     args.numSamples = static_cast<int>(std::min<std::int64_t>(blockSize, tailLimit + latency - rendered));
     args.position = input.end;
     graph.process(args);
     args.releaseNotes = false;
+    progress(0.9 + 0.1 * static_cast<double>(rendered) / static_cast<double>(tailLimit + latency), "rendering the tail");
     mixLeft.insert(mixLeft.end(), blockLeft.begin(), blockLeft.begin() + args.numSamples);
     mixRight.insert(mixRight.end(), blockRight.begin(), blockRight.begin() + args.numSamples);
     rendered += args.numSamples;
@@ -229,25 +246,32 @@ OfflineRenderOutput renderOffline(const OfflineRenderInput& input) {
   return output;
 }
 
+void requireBitDepth(const std::string& format, int bitDepth) {
+  if (format == "wav") {
+    if (bitDepth != 16 && bitDepth != 24 && bitDepth != 32)
+      throw CommandError(errc::invalid, "WAV bit depth must be 16, 24 or 32 (float)", "Use --bitDepth 24.");
+  } else if (format == "flac") {
+    if (bitDepth != 16 && bitDepth != 24)
+      throw CommandError(errc::invalid, "FLAC bit depth must be 16 or 24", "Use --bitDepth 24, or --format wav for float.");
+  } else {
+    throw CommandError(errc::invalid, "Unknown audio format '" + format + "'", "Use wav or flac.");
+  }
+}
+
 void writeAudioFile(const juce::AudioBuffer<float>& audio, double sampleRate, const std::filesystem::path& file,
-                    const std::string& format, int bitDepth) {
+                    const std::string& format, int bitDepth, const std::function<void(double)>& progress) {
   std::unique_ptr<juce::AudioFormat> audioFormat;
   auto options = juce::AudioFormatWriterOptions()
                      .withSampleRate(sampleRate)
                      .withNumChannels(audio.getNumChannels())
                      .withBitsPerSample(bitDepth);
+  requireBitDepth(format, bitDepth);
   if (format == "wav") {
-    if (bitDepth != 16 && bitDepth != 24 && bitDepth != 32)
-      throw CommandError(errc::invalid, "WAV bit depth must be 16, 24 or 32 (float)", "Use --bitDepth 24.");
     audioFormat = std::make_unique<juce::WavAudioFormat>();
     options = options.withSampleFormat(bitDepth == 32 ? juce::AudioFormatWriterOptions::SampleFormat::floatingPoint
                                                       : juce::AudioFormatWriterOptions::SampleFormat::integral);
-  } else if (format == "flac") {
-    if (bitDepth != 16 && bitDepth != 24)
-      throw CommandError(errc::invalid, "FLAC bit depth must be 16 or 24", "Use --bitDepth 24, or --format wav for float.");
-    audioFormat = std::make_unique<juce::FlacAudioFormat>();
   } else {
-    throw CommandError(errc::invalid, "Unknown audio format '" + format + "'", "Use wav or flac.");
+    audioFormat = std::make_unique<juce::FlacAudioFormat>();
   }
 
   const std::filesystem::path absolute = std::filesystem::absolute(file);
@@ -263,15 +287,25 @@ void writeAudioFile(const juce::AudioBuffer<float>& audio, double sampleRate, co
     throw CommandError(errc::io, "Could not write " + format + " at " + text::formatNumber(sampleRate) + " Hz, " +
                                      std::to_string(bitDepth) + " bit",
                        "Try --format wav --bitDepth 24 and a standard sample rate.");
-  const bool written = writer->writeFromAudioSampleBuffer(audio, 0, audio.getNumSamples());
+  bool written = true;
+  const int total = audio.getNumSamples();
+  for (int done = 0; done < total && written; done += kWriteFrames) {
+    if (progress) progress(static_cast<double>(done) / total);
+    written = writer->writeFromAudioSampleBuffer(audio, done, std::min(kWriteFrames, total - done));
+  }
   // The writer finishes the file (headers, FLAC frames) when it is destroyed; flush()
   // is not an indication, most formats do not implement it.
   writer.reset();
-  if (!written || !target.existsAsFile())
+  // What the stream still held when it closed may not have fitted on the drive: only the
+  // size tells. (FLAC compresses, so its size proves nothing.)
+  const std::int64_t expected =
+      format == "wav" ? static_cast<std::int64_t>(total) * audio.getNumChannels() * (bitDepth / 8) : 1;
+  if (!written || target.getSize() < expected)
     throw CommandError(errc::io, "Writing " + files::toUtf8(file) + " failed", "Check the free disk space.");
 }
 
-juce::AudioBuffer<float> readAudioFile(const std::filesystem::path& file, double& sampleRate, double maxSeconds) {
+juce::AudioBuffer<float> readAudioFile(const std::filesystem::path& file, double& sampleRate,
+                                       const std::function<void()>& checkpoint, double maxSeconds) {
   std::error_code ec;
   if (!std::filesystem::is_regular_file(file, ec))
     throw CommandError(errc::notFound, "No such file: " + files::toUtf8(file), "Pass the path of an audio file.");
@@ -289,7 +323,11 @@ juce::AudioBuffer<float> readAudioFile(const std::filesystem::path& file, double
   const int channels = std::clamp(static_cast<int>(reader->numChannels), 1, 2);
   juce::AudioBuffer<float> buffer(channels, static_cast<int>(reader->lengthInSamples));
   buffer.clear();
-  reader->read(&buffer, 0, buffer.getNumSamples(), 0, true, channels > 1);
+  constexpr int kReadSamples = 1 << 18;
+  for (int start = 0; start < buffer.getNumSamples(); start += kReadSamples) {
+    if (checkpoint) checkpoint();
+    reader->read(&buffer, start, std::min(kReadSamples, buffer.getNumSamples() - start), start, true, channels > 1);
+  }
   return buffer;
 }
 

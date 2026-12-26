@@ -5,12 +5,13 @@ Copilot, local-model agents, MCP-only clients. (`CLAUDE.md`, `GEMINI.md`,
 `.github/copilot-instructions.md` and `.cursor/rules/` only point here.) Humans are welcome.
 
 **MaxDaw** is a DAW where AI agents and humans compose **together**. Every capability is a
-**command** in one registry, reached by three front-ends that share it: the `maxdaw` CLI, the
-MCP server (`maxdaw mcp`) and the GUI. `maxdaw-host.exe` owns the project, the audio engine,
-plugins and the window; `maxdaw.exe` is a thin client that talks to it over local JSON-RPC and
-starts it when needed. The human listens and decides; agents write, arrange, mix and measure;
-both see each other's edits live and talk through comments anchored to exact places.
-C++20, JUCE 8, Windows x64.
+**command** in one registry, reached by three front-ends that share it: the `maxdaw` CLI,
+the MCP server (`maxdaw mcp`) and the GUI. `maxdaw-host.exe` owns the project, the audio
+engine, plugins and the window; `maxdaw.exe` is a thin client that talks to it over local
+JSON-RPC and starts it when needed; `maxdaw-open.exe` is what a human double-clicks in a
+project folder. The human listens and decides; agents write, arrange, mix and measure; both
+see each other's edits live and talk through comments anchored to exact places. C++20, JUCE
+8, Windows x64.
 
 ## Pick your role
 
@@ -23,8 +24,8 @@ C++20, JUCE 8, Windows x64.
 
 ## Quick start: using it
 
-Needs `build/bin/maxdaw.exe` (build it below) or `maxdaw.exe` from a release zip. Every command
-starts a headless host when none runs. CLI lines below; over MCP the same commands run through
+Needs `build/bin/maxdaw.exe` (build it below) or `maxdaw.exe` from a release zip. Commands
+start a headless host when none runs. CLI lines below; over MCP the same commands run through
 `maxdaw_run` (see docs/MCP.md).
 
 ```powershell
@@ -34,10 +35,12 @@ maxdaw track.add --name Keys                                           # -> {"id
 maxdaw instrument.list --tag keys                                      # ready-to-play sounds; plugin.list --kind instrument for plugins
 maxdaw track.setInstrument --track t1 --instrument Keys
 maxdaw clip.write --track t1 --notes "[D3 F3 A3]:w | [Bb2 D3 F3] | [C3 E3 G3] | [A2 C#3 E3]"
-maxdaw render --spectrogram C:/Music/Demo/renders/mix.png              # agents cannot hear: read lufs, truePeakDb, perTrack, spectrum, warnings
+maxdaw media.info --text                                               # where audio and exports go: see the rules below
+maxdaw render --spectrogram C:/Temp/mix.png                            # agents cannot hear: read lufs, truePeakDb, perTrack, spectrum, warnings
 maxdaw project.overview --text                                         # the whole project and its open comments, in a few lines
 maxdaw comment.list                                                    # the human's requests; comment.get --id n7, act, comment.resolve --id n7 --resolution "..."
-maxdaw host stop --save                                                # saves; never leave a host you started running
+maxdaw version.save --message "Primeira ideia: acordes no Rhodes"      # saves, and keeps a version in Git
+maxdaw host stop --save                                                # saves and ends the host you started; refused while the human works in its window: it stays
 ```
 
 * stdout is the JSON result only; errors go to stderr as `{"error":{"code","message","hint"}}`
@@ -45,16 +48,39 @@ maxdaw host stop --save                                                # saves; 
 * Time is in beats (quarter notes) from beat 0; bars are 1-based (`--bars 5-6`, `--at 5.3`).
   Ids (`t1`, `c4`, `p2`, `n7`) are never reused, so expect gaps.
 * `maxdaw host start --gui` shows the window on the same host, so the human watches you work.
-  `--instance <name>` / `MAXDAW_INSTANCE` picks a host; the human's is `default`.
+  `--instance <name>` / `MAXDAW_INSTANCE` picks a host (`default` without either);
+  `maxdaw host list` shows the running ones and their projects; over MCP the `instance` of
+  `maxdaw_run` goes to one. What the human opens, edits, saves or plays in the window is theirs until
+  they close it: work in it (`project.open` of it joins them, `alreadyOpen`), but another project in
+  its place, `host.hideWindow` or `host stop` is `E_STATE`, and so is opening it in a second MaxDaw.
 * Subjective choices (sound, voicing, how busy) belong to the human: ask with
   `comment.add --tags question --message "..."` and wait with `comment.wait`.
+
+**Four rules for every project** (how and why: [docs/AGENT-GUIDE.md](docs/AGENT-GUIDE.md)
+sections 2 and 5):
+
+1. **Audio never goes into Git or the project folder.** Recordings, imports, exports and older
+   exports belong in the media folder, best on a separate SSD with free space. When you start on
+   a project run `media.info --text`, tell the human what it recommends and let them choose the
+   drive; then `media.set --root "E:/MaxDaw Media"`, and `media.move` if the project already has
+   audio.
+2. **Versions go into Git with `version.save --message "..."`**, after each meaningful step, in
+   the human's language; `version.list` shows them, `version.restore` goes back. It commits the
+   project's files only, in a repository of its own or in one that holds a collection of songs.
+   Never push unless asked.
+3. **To show a project**, run `maxdaw open C:/Music/Demo` and tell the human they can double-click
+   `Open in MaxDaw.exe` in its folder. Never write `.cmd`, `.bat` or `.ps1` launchers; existing
+   projects get theirs with `project.prepare --dir C:/Music --recursive`.
+4. **While an export runs, everything is locked** (`E_STATE`): wait, follow it with
+   `render.status`, and `render.cancel` only your own. `render --keepPrevious` keeps the mix it
+   replaces in the media folder's `history/`.
 
 ## Quick start: developing it
 
 ```powershell
 scripts/build.ps1 -BuildDir build-me                     # first run fetches JUCE, json, Catch2, FST into .deps/ (~5-10 min)
 scripts/build.ps1 -BuildDir build-me -Target maxdaw_core_tests
-scripts/test.ps1  -BuildDir build-me                     # all tests (CTest); -Filter '^core\.' | '^engine\.' | e2e | docs
+scripts/test.ps1  -BuildDir build-me                     # all tests (CTest); -Filter '^core\.' | '^engine\.' | '^ui\.' | e2e | docs
 scripts/gen-docs.ps1 -BuildDir build-me                  # after ANY command change: regenerates docs/COMMANDS.md
 ```
 
@@ -76,8 +102,9 @@ src/engine/     maxdaw_engine: plugin host + instrument library, playback graph,
                 audio/MIDI devices + transport, offline render + analysis, engine commands
 src/ui/         maxdaw_ui: the JUCE window (arrange, piano roll, mixer, comments) and ui.* commands
 src/host/       maxdaw-host.exe: session + engine + RPC server + window
+src/launcher/   maxdaw-open.exe: copied into every project folder as "Open in MaxDaw.exe"
 src/cli/        maxdaw.exe: the CLI; mcp/ is the MCP server
-tests/          core/, engine/, e2e/ (Catch2; CTest names <suite>.<test case>)
+tests/          core/, engine/, ui/, e2e/ (Catch2; CTest names <suite>.<test case>)
 docs/           ARCHITECTURE (contract), AGENT-GUIDE, COLLABORATION, MCP, DEVELOPING, COMMANDS (generated)
 scripts/        build, test, gen-docs, package, release-notes (PowerShell)
 cmake/, third_party/, examples/demo (a small project), .github/ (CI, release, templates)
@@ -98,9 +125,9 @@ cmake/, third_party/, examples/demo (a small project), .github/ (CI, release, te
 3. **Threads.** The `Session` lives on the message thread. Worker commands read
    `snapshotOnMainThread()`, never mutate, never run in a batch. The audio thread never locks,
    allocates or touches the model. Listeners never throw.
-4. **Tests with every change**, in `tests/core`, `tests/engine` or `tests/e2e`. Tests never need a
-   third-party plugin or an audio device. MSVC: never put a raw string literal inside a Catch2
-   `CHECK`/`REQUIRE`.
+4. **Tests with every change**, in `tests/core`, `tests/engine`, `tests/ui` or `tests/e2e`.
+   Tests never need a third-party plugin or an audio device. MSVC: never put a raw string
+   literal inside a Catch2 `CHECK`/`REQUIRE`.
 5. **Docs stay true.** Changed a command: `scripts/gen-docs.ps1` (a test fails on a stale
    `docs/COMMANDS.md`). Code and `docs/ARCHITECTURE.md` disagree: fix one in the same change.
    User-visible change: a line under `## [Unreleased]` in `CHANGELOG.md`. Examples in docs are
@@ -125,9 +152,10 @@ cmake/, third_party/, examples/demo (a small project), .github/ (CI, release, te
 | Topic | Where |
 |---|---|
 | Every command, params, examples | `maxdaw help <command> --text`, docs/COMMANDS.md |
-| Note notation (full grammar) | `maxdaw help clip.write`; cheat-sheet in docs/AGENT-GUIDE.md section 2 |
-| Instruments, sample players, BBC SO CC1/CC11, `instrument.save` | docs/AGENT-GUIDE.md section 3 |
-| Render/analyze fields and mix targets | docs/AGENT-GUIDE.md section 4, `maxdaw help render` |
+| Note notation (full grammar) | `maxdaw help clip.write`; cheat-sheet in docs/AGENT-GUIDE.md section 3 |
+| Media folder, versions in Git, showing a project | docs/AGENT-GUIDE.md section 2; how it works: docs/ARCHITECTURE.md section 6 |
+| Instruments, sample players, BBC SO CC1/CC11, `instrument.save` | docs/AGENT-GUIDE.md section 4 |
+| Render/analyze fields, mix targets, the export lock | docs/AGENT-GUIDE.md section 5, `maxdaw help render` |
 | Comments, questions, `comment.wait` | docs/COLLABORATION.md, docs/ARCHITECTURE.md section 11 |
 | MCP clients, tools, environment | docs/MCP.md |
 | Processes, RPC, project.json, threading, engine | docs/ARCHITECTURE.md |
@@ -139,6 +167,7 @@ cmake/, third_party/, examples/demo (a small project), .github/ (CI, release, te
 |---|---|
 | `MAXDAW_AUTHOR`, `MAXDAW_AUTHOR_KIND` | who you are (`--author`, `--as agent\|human`); default `cli` / `agent` |
 | `MAXDAW_INSTANCE` | which host (`--instance`); default `default` |
-| `MAXDAW_DATA_DIR` | data root (default `%USERPROFILE%\.maxdaw`: plugin cache, instruments, instances); host and clients must agree |
+| `MAXDAW_DATA_DIR` | data root (default `%USERPROFILE%\.maxdaw`: settings, plugin cache, instruments, instances); host and clients must agree |
+| `MAXDAW_MEDIA_DIR` | the media folder of a host started with it: an existing folder, wins over `media.set` |
 | `MAXDAW_AUDIO=off` | a host started with it opens no audio device (render still works) |
 | `MAXDAW_MCP_TOOLS=all` | the MCP server also lists every command as its own tool |

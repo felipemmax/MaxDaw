@@ -3,15 +3,20 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <iterator>
+#include <map>
 #include <set>
+#include <system_error>
 
 #include "core/commands/CommandError.h"
 #include "core/model/Comments.h"
 #include "core/music/Theory.h"
+#include "core/session/MediaFolder.h"
 #include "core/util/Files.h"
 #include "core/util/Text.h"
 #include "engine/Engine.h"
 #include "engine/io/Transport.h"
+#include "engine/render/ExportFiles.h"
 
 namespace maxdaw {
 
@@ -20,6 +25,8 @@ namespace {
 constexpr double kPrerollSec = 0.5;     // silence after the switch to non-realtime mode
 constexpr double kMaxSettleWaitSec = 60.0;
 constexpr double kMaxRenderSeconds = 3.0 * 3600.0;
+constexpr std::size_t kRememberedExports = 8;  // RenderService::endedExports
+constexpr auto kTurnPoll = std::chrono::milliseconds(50);
 constexpr const char* kBuiltinPrefix = "builtin:";
 
 double round1(double value) { return std::round(value * 10.0) / 10.0; }
@@ -35,16 +42,6 @@ std::optional<std::filesystem::path> optionalPath(const json& options, const cha
   const auto it = options.find(key);
   if (it == options.end() || !it->is_string() || it->get<std::string>().empty()) return std::nullopt;
   return files::fromUtf8(it->get<std::string>());
-}
-
-// A file name made from a project or track name: letters, digits, '-', '_' and '.' only.
-std::string safeName(const std::string& name) {
-  std::string out;
-  for (const char c : name) {
-    const bool keep = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_';
-    out += keep ? c : '_';
-  }
-  return out.empty() ? "render" : out;
 }
 
 // "vst3:BBC Symphony Orchestra" -> "BBC Symphony Orchestra".
@@ -63,15 +60,41 @@ analysis::AnalyzeOptions analyzeOptions(const json& options) {
   return out;
 }
 
+// The images of the audio a caller can ask for, by option and result key.
+struct ImageKind {
+  const char* key;
+  void (*write)(const juce::AudioBuffer<float>&, double, const std::filesystem::path&);
+};
+constexpr ImageKind kImages[] = {{"spectrogram", analysis::writeSpectrogramPng}, {"waveform", analysis::writeWaveformPng}};
+
 void writeImages(const json& options, const juce::AudioBuffer<float>& audio, double sampleRate, json& result) {
-  if (const auto file = optionalPath(options, "spectrogram")) {
-    analysis::writeSpectrogramPng(audio, sampleRate, *file);
-    result["spectrogram"] = files::toUtf8(*file);
+  for (const auto& image : kImages) {
+    const auto file = optionalPath(options, image.key);
+    if (!file) continue;
+    image.write(audio, sampleRate, *file);
+    result[image.key] = files::toUtf8(*file);
   }
-  if (const auto file = optionalPath(options, "waveform")) {
-    analysis::writeWaveformPng(audio, sampleRate, *file);
-    result["waveform"] = files::toUtf8(*file);
-  }
+}
+
+constexpr double kExpectedTailSec = 30.0;  // the longest automatic tail
+
+std::filesystem::path normalPath(const std::filesystem::path& path) { return std::filesystem::absolute(path).lexically_normal(); }
+
+// The file the caller asked for, with the extension of its format; empty when they named none.
+std::filesystem::path askedFile(const json& options, const std::string& format) {
+  auto file = optionalPath(options, "file");
+  if (!file) return {};
+  if (file->extension().empty()) file->replace_extension("." + format);
+  return normalPath(*file);
+}
+
+// "composer's export", for those who wait until it ends.
+std::string workOf(const CallerInfo& caller, const std::string& work) {
+  return (caller.name.empty() ? std::string("another ") : caller.name + "'s ") + work;
+}
+
+CommandError cancelledError() {
+  return CommandError(errc::cancelled, "The export was cancelled", "Nothing was written; an older file of that name is as it was.");
 }
 
 // --- what the tracks played ----------------------------------------------------------------
@@ -222,12 +245,233 @@ void reportTracks(const Project& project, const OfflineRenderOutput& audio, cons
 Renderer::Renderer(Session& session, PluginInstances* instances, Transport* transport)
     : session_(session), instances_(instances), transport_(transport) {}
 
-Renderer::Product Renderer::run(const Setup& setup, const RenderProgress& progress) {
+// One export, from the moment it is asked for: waiting, running, ended. Every export ends
+// with end(): the editors take input again, and the project is unlocked last.
+class Renderer::ExportScope {
+ public:
+  ExportScope(Renderer& renderer, const json& options, const std::string& format, const CallerInfo& caller,
+              const RenderProgress& progress)
+      : renderer_(renderer), progress_(progress), work_(workOf(caller, "export")) {
+    request_.since = std::chrono::steady_clock::now();
+    request_.status.byKind = caller.kind;
+    request_.status.byName = caller.name;
+    request_.status.ref = options.value("ref", std::string());
+    request_.status.file = files::toUtf8(askedFile(options, format));
+    const std::lock_guard<std::mutex> lock(renderer_.statusMutex_);
+    request_.status.id = ++renderer_.lastId_;
+  }
+  ~ExportScope() { end("failed", "The export stopped unexpectedly"); }
+  ExportScope(const ExportScope&) = delete;
+  ExportScope& operator=(const ExportScope&) = delete;
+
+  // Waits until nobody else renders or measures, then makes this the running export. Throws
+  // E_CANCELLED when it was cancelled before that.
+  void takeTurn(std::unique_lock<std::timed_mutex>& turn) {
+    if (!turn.try_lock()) {
+      {
+        const std::lock_guard<std::mutex> lock(renderer_.statusMutex_);
+        renderer_.waiting_.push_back(request_);
+      }
+      report(progress_, 0.0, renderer_.waitingText());
+      while (!turn.try_lock_for(kTurnPoll)) {
+        renderer_.throwIfShuttingDown();
+        const std::lock_guard<std::mutex> lock(renderer_.statusMutex_);
+        throwIfCancelledWaiting();
+      }
+    }
+    const std::lock_guard<std::mutex> lock(renderer_.statusMutex_);
+    throwIfCancelledWaiting();
+    stopWaiting();
+    request_.status.active = true;
+    request_.status.message = "preparing";
+    renderer_.status_ = request_.status;
+    renderer_.startedAt_ = std::chrono::steady_clock::now();
+    renderer_.finishing_ = false;
+    renderer_.cancelRequested_.store(false);
+    renderer_.turnHolder_ = work_;
+    started_ = true;
+  }
+
+  void checkpoint() const {
+    renderer_.throwIfShuttingDown();
+    if (renderer_.cancelRequested_.load(std::memory_order_relaxed)) throw cancelledError();
+  }
+
+  void progress(double fraction, const std::string& message) {
+    {
+      const std::lock_guard<std::mutex> lock(renderer_.statusMutex_);
+      renderer_.status_.fraction = std::clamp(fraction, renderer_.status_.fraction, 1.0);
+      renderer_.status_.message = message;
+    }
+    report(progress_, fraction, message);
+  }
+
+  void setFile(const std::filesystem::path& file) {
+    const std::lock_guard<std::mutex> lock(renderer_.statusMutex_);
+    renderer_.status_.file = files::toUtf8(file);
+  }
+
+  // Message thread: open plugin windows stop taking input.
+  void lockEditors() {
+    if (renderer_.instances_ == nullptr) return;
+    renderer_.instances_->setEditorsEnabled(false);
+    editorsLocked_ = true;
+  }
+
+  // The last moment a cancel is honoured: from here on the files are put in place.
+  void beginFinishing() {
+    const std::lock_guard<std::mutex> lock(renderer_.statusMutex_);
+    checkpoint();
+    renderer_.finishing_ = true;
+  }
+
+  void end(const std::string& outcome, const std::string& error, std::shared_ptr<const json> result = nullptr) {
+    if (ended_) return;
+    ended_ = true;
+    if (editorsLocked_) {
+      try {
+        renderer_.session_.callOnMainThread([&] { renderer_.instances_->setEditorsEnabled(true); });
+      } catch (const std::exception&) {
+        // The host is shutting down, and its plugin windows with it.
+      }
+    }
+    const std::lock_guard<std::mutex> lock(renderer_.statusMutex_);
+    if (!started_) stopWaiting();
+    // One that never ran leaves the status of the one that did.
+    ExportStatus& status = started_ ? renderer_.status_ : request_.status;
+    const auto since = started_ ? renderer_.startedAt_ : request_.since;
+    status.elapsedSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - since).count();
+    status.active = false;
+    status.cancelling = false;
+    status.outcome = outcome;
+    status.error = error;
+    status.result = std::move(result);
+    renderer_.ended_.push_back(status);
+    if (renderer_.ended_.size() > kRememberedExports) renderer_.ended_.pop_front();
+  }
+
+ private:
+  // Both under statusMutex_.
+  auto placeInQueue() const {
+    return std::find_if(renderer_.waiting_.begin(), renderer_.waiting_.end(),
+                        [&](const Waiting& waiting) { return waiting.status.id == request_.status.id; });
+  }
+  void throwIfCancelledWaiting() const {
+    const auto place = placeInQueue();
+    if (place != renderer_.waiting_.end() && place->status.cancelling) throw cancelledError();
+  }
+  void stopWaiting() {
+    if (const auto place = placeInQueue(); place != renderer_.waiting_.end()) renderer_.waiting_.erase(place);
+  }
+
+  Renderer& renderer_;
+  const RenderProgress& progress_;
+  const std::string work_;
+  Waiting request_;
+  bool started_ = false;
+  bool editorsLocked_ = false;
+  bool ended_ = false;
+};
+
+ExportStatus Renderer::exportStatus() const {
+  const std::lock_guard<std::mutex> lock(statusMutex_);
+  ExportStatus status = status_;
+  if (status.active)
+    status.elapsedSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - startedAt_).count();
+  return status;
+}
+
+std::string Renderer::waitingText() const {
+  const std::lock_guard<std::mutex> lock(statusMutex_);
+  return "waiting for " + (turnHolder_.empty() ? std::string("another render") : turnHolder_) + " to end";
+}
+
+std::vector<ExportStatus> Renderer::waitingExports() const {
+  const std::string text = waitingText();
+  const std::lock_guard<std::mutex> lock(statusMutex_);
+  std::vector<ExportStatus> out;
+  for (const auto& waiting : waiting_) {
+    out.push_back(waiting.status);
+    out.back().message = text;
+    out.back().elapsedSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - waiting.since).count();
+  }
+  return out;
+}
+
+std::vector<ExportStatus> Renderer::endedExports(std::uint64_t afterId) const {
+  const std::lock_guard<std::mutex> lock(statusMutex_);
+  const auto known = std::find_if(ended_.begin(), ended_.end(), [&](const ExportStatus& one) { return one.id == afterId; });
+  if (known != ended_.end()) return {std::next(known), ended_.end()};
+  std::vector<ExportStatus> out;  // `afterId` is 0, or it is no longer remembered
+  std::copy_if(ended_.begin(), ended_.end(), std::back_inserter(out), [&](const ExportStatus& one) { return one.id > afterId; });
+  return out;
+}
+
+bool Renderer::cancelRunning() {
+  if (finishing_) return false;
+  status_.cancelling = true;
+  cancelRequested_.store(true);
+  return true;
+}
+
+bool Renderer::cancelExport() {
+  const std::lock_guard<std::mutex> lock(statusMutex_);
+  if (status_.active) return cancelRunning();
+  for (auto& waiting : waiting_) waiting.status.cancelling = true;
+  return !waiting_.empty();
+}
+
+bool Renderer::cancelExport(std::uint64_t id) {
+  const std::lock_guard<std::mutex> lock(statusMutex_);
+  if (status_.active && status_.id == id) return cancelRunning();
+  for (auto& waiting : waiting_)
+    if (waiting.status.id == id) {
+      waiting.status.cancelling = true;
+      return true;
+    }
+  return false;
+}
+
+void Renderer::throwIfShuttingDown() const {
+  if (shuttingDown_.load(std::memory_order_relaxed)) throw CommandError(errc::cancelled, "MaxDaw is closing");
+}
+
+void Renderer::finishRecording() {
+  if (transport_ != nullptr && transport_->isRecording()) transport_->stopAndCommit();
+}
+
+Renderer::Range Renderer::rangeOf(const Setup& setup, const Project& project) {
+  Range range;
+  double endOfClips = 0;
+  for (const auto& track : project.tracks)
+    for (const auto& clip : track.clips) endOfClips = std::max(endOfClips, clip.end());
+  range.startBeat = std::max(0.0, setup.startBeat.value_or(0.0));
+  range.endBeat = setup.endBeat.value_or(endOfClips);
+  if (range.endBeat <= range.startBeat)
+    throw CommandError(errc::state,
+                       setup.endBeat || setup.startBeat ? "The render range is empty" : "The project has no clips to render",
+                       "Add clips first, or pass start and end (in beats) with end > start.");
+  range.sampleRate = setup.sampleRate.value_or(project.sampleRate);
+  const Timebase timebase(project, range.sampleRate);
+  range.seconds = timebase.beatToSeconds(range.endBeat) - timebase.beatToSeconds(range.startBeat);
+  if (range.seconds > kMaxRenderSeconds)
+    throw CommandError(errc::invalid, "The render range is longer than three hours", "Pass a shorter start..end range.");
+  for (const auto& id : setup.stemTracks) {
+    if (id == "*") {
+      for (std::size_t i = 0; i < project.tracks.size(); ++i) range.stems.insert(static_cast<int>(i));
+    } else {
+      project.requireTrack(id);
+      range.stems.insert(project.trackIndex(id));
+    }
+  }
+  return range;
+}
+
+Renderer::Product Renderer::run(const Setup& setup, const RenderProgress& progress, const std::function<void()>& checkpoint) {
   report(progress, 0.0, "preparing plugins");
-  const std::lock_guard<std::mutex> lock(renderMutex_);
   Product product;
   std::shared_ptr<const PlaybackGraph> graph;
-  std::set<int> stemIndices;
+  Range range;
   std::set<std::string> loadedSlots;
   bool thirdParty = false;
   bool offlineBegun = false;
@@ -249,34 +493,20 @@ Renderer::Product Renderer::run(const Setup& setup, const RenderProgress& progre
   } restore{*this, offlineBegun};
 
   session_.callOnMainThread([&] {
-    product.project = std::make_shared<const Project>(session_.project());
+    if (setup.project == nullptr) finishRecording();
+    product.project = setup.project != nullptr ? setup.project : std::make_shared<const Project>(session_.project());
     const Project& project = *product.project;
     if (session_.hasDirectory()) product.projectDir = session_.directory();
-
-    double endBeat = 0;
-    for (const auto& track : project.tracks)
-      for (const auto& clip : track.clips) endBeat = std::max(endBeat, clip.end());
-    product.startBeat = std::max(0.0, setup.startBeat.value_or(0.0));
-    product.endBeat = setup.endBeat.value_or(endBeat);
-    if (product.endBeat <= product.startBeat)
-      throw CommandError(errc::state,
-                         setup.endBeat || setup.startBeat ? "The render range is empty" : "The project has no clips to render",
-                         "Add clips first, or pass start and end (in beats) with end > start.");
-
-    for (const auto& id : setup.stemTracks) {
-      if (id == "*") {
-        for (std::size_t i = 0; i < project.tracks.size(); ++i) stemIndices.insert(static_cast<int>(i));
-      } else {
-        project.requireTrack(id);
-        stemIndices.insert(project.trackIndex(id));
-      }
-    }
+    product.mediaDir = session_.mediaDirectory();
+    range = rangeOf(setup, project);
+    product.startBeat = range.startBeat;
+    product.endBeat = range.endBeat;
     project.forEachSlot([&](const PluginSlot& slot) {
       thirdParty = thirdParty || slot.plugin.rfind(kBuiltinPrefix, 0) != 0;
     });
 
     GraphConfig config;
-    config.sampleRate = setup.sampleRate.value_or(project.sampleRate);
+    config.sampleRate = range.sampleRate;
     config.maxBlockSize = Transport::kBlockSize;
     config.offline = true;
 
@@ -312,17 +542,20 @@ Renderer::Product Renderer::run(const Setup& setup, const RenderProgress& progre
         if (instances_->processorFor(slot.id) != nullptr) loadedSlots.insert(slot.id);
       });
     }
-    PlaybackGraph::CompileInput input{project, product.projectDir, config, instances_, &files, nullptr, nullptr};
+    PlaybackGraph::CompileInput input{project, product.projectDir, config,  instances_,
+                                      &files,  nullptr,            nullptr, product.mediaDir};
     graph = PlaybackGraph::compile(input);
   });
 
+  if (checkpoint) checkpoint();
   const Timebase& timebase = graph->timebase();
   OfflineRenderInput input;
   input.graph = graph;
   input.start = timebase.beatToSample(product.startBeat);
   input.end = timebase.beatToSample(product.endBeat);
   input.tailSec = setup.tailSec;
-  input.stemTracks = stemIndices;
+  input.stemTracks = range.stems;
+  input.checkpoint = checkpoint;
   // Envelopes for the tracks whose notes are checked (reportTracks).
   for (int i = 0; i < graph->trackCount(); ++i)
     if (const Track* track = product.project->findTrack(graph->trackId(i)); track != nullptr && track->instrument)
@@ -332,9 +565,6 @@ Renderer::Product Renderer::run(const Setup& setup, const RenderProgress& progre
   input.prerollSec = thirdParty ? kPrerollSec : 0.0;
   if (progress)
     input.progress = [&progress](double fraction, const std::string& message) { progress(0.02 + 0.88 * fraction, message); };
-  if (static_cast<double>(input.end - input.start) / timebase.sampleRate() > kMaxRenderSeconds)
-    throw CommandError(errc::invalid, "The render range is longer than three hours", "Pass a shorter start..end range.");
-
   product.audio = renderOffline(input);
   product.latencySamples = graph->latencySamples();
   product.warnings = graph->warnings();
@@ -346,8 +576,7 @@ Renderer::Product Renderer::run(const Setup& setup, const RenderProgress& progre
   return product;
 }
 
-json Renderer::render(const json& options, const RenderProgress& progress) {
-  const auto started = std::chrono::steady_clock::now();
+json Renderer::render(const json& options, const RenderProgress& progress, const CallerInfo& caller) {
   Setup setup;
   setup.startBeat = optionalNumber(options, "start");
   setup.endBeat = optionalNumber(options, "end");
@@ -359,32 +588,93 @@ json Renderer::render(const json& options, const RenderProgress& progress) {
       if (id.is_string()) setup.stemTracks.push_back(id.get<std::string>());
 
   // Output format: the param, else the file's extension, else WAV.
-  std::optional<std::filesystem::path> file = optionalPath(options, "file");
   std::string format = options.value("format", std::string());
-  if (format.empty() && file) {
-    const std::string extension = text::toLower(files::toUtf8(file->extension()));
-    if (extension == ".flac") format = "flac";
-  }
+  if (const auto file = optionalPath(options, "file"); format.empty() && file)
+    if (text::toLower(files::toUtf8(file->extension())) == ".flac") format = "flac";
   if (format.empty()) format = "wav";
   const int bitDepth = options.value("bitDepth", 24);
-  if (format != "wav" && format != "flac")
-    throw CommandError(errc::invalid, "Unknown audio format '" + format + "'", "Use wav or flac.");
+  requireBitDepth(format, bitDepth);
 
-  Product product = run(setup, progress);
-  const Project& project = *product.project;
+  std::unique_lock<std::timed_mutex> turn(turn_, std::defer_lock);
+  ExportScope scope(*this, options, format, caller, progress);  // ends before the turn passes on
+  try {
+    scope.takeTurn(turn);
+    json result = exportFiles(options, setup, format, bitDepth, scope);
+    scope.end("done", {}, std::make_shared<const json>(result));
+    return result;
+  } catch (const CommandError& e) {
+    scope.end(e.code == errc::cancelled ? "cancelled" : "failed", e.what());
+    throw;
+  } catch (const std::exception& e) {
+    scope.end("failed", e.what());
+    throw;
+  }
+}
+
+json Renderer::exportFiles(const json& options, const Setup& given, const std::string& format, int bitDepth, ExportScope& scope) {
+  const auto started = std::chrono::steady_clock::now();
+  const RenderProgress progress = [&scope](double fraction, const std::string& message) { scope.progress(fraction, message); };
+  const std::function<void()> checkpoint = [&scope] { scope.checkpoint(); };
+
+  Setup setup = given;
+  Range range;
+  std::filesystem::path mediaDir;  // empty: the project has not been saved
+  session_.callOnMainThread([&] {
+    scope.lockEditors();
+    finishRecording();
+    setup.project = std::make_shared<const Project>(session_.project());
+    range = rangeOf(setup, *setup.project);
+    mediaDir = session_.mediaDirectory();
+  });
+
+  // --- where it goes, checked before anything is rendered ---------------------------------------
+  std::filesystem::path file = askedFile(options, format);
+  const bool keepPrevious = options.value("keepPrevious", false);
+  if (file.empty() || keepPrevious) media::requireAvailable(mediaDir);
+  if (file.empty()) {
+    // An unsaved project has no folder yet.
+    const std::filesystem::path directory =
+        !mediaDir.empty() ? mediaDir / Session::kRendersDir : std::filesystem::temp_directory_path() / "maxdaw-renders";
+    file = normalPath(directory / files::fromUtf8(exportFileName(setup.project->name) + "." + format));
+  }
+  scope.setFile(file);
+
+  struct Output {
+    std::filesystem::path target;
+    std::filesystem::path part;
+  };
+  std::filesystem::path history;
+  if (keepPrevious) history = (mediaDir.empty() ? file.parent_path() : mediaDir) / Session::kHistoryDir;
+  ExportFiles output(history);
+  const auto announce = [&output](const std::filesystem::path& target, bool audio) {
+    return Output{target, output.add(target, audio)};
+  };
+  const Output mixOutput = announce(file, true);
+  std::map<int, Output> stemOutputs;
+  for (const int index : range.stems) {
+    std::filesystem::path stem = file;
+    stem.replace_extension();
+    stem += files::fromUtf8("." + setup.project->tracks[static_cast<std::size_t>(index)].id + "." + format);
+    stemOutputs.emplace(index, announce(stem, true));
+  }
+  std::map<std::string, Output> imageOutputs;
+  for (const auto& image : kImages)
+    if (const auto target = optionalPath(options, image.key))
+      imageOutputs.emplace(image.key, announce(normalPath(*target), false));
+  // Stereo files, as if nothing compressed them.
+  requireFreeSpace(file.parent_path(),
+                   (range.seconds + setup.tailSec.value_or(kExpectedTailSec)) * range.sampleRate * 2.0 * (bitDepth / 8.0) *
+                       static_cast<double>(1 + stemOutputs.size()),
+                   "the export",
+                   "Free some space, or export to another drive: pass file, or choose the folder for exports with "
+                   "media.set (media.info lists the drives).");
+
+  // --- the audio ----------------------------------------------------------------------------------
+  Product product = run(setup, progress, checkpoint);
   juce::AudioBuffer<float>& mix = product.audio.mix;
   const double sampleRate = product.audio.sampleRate;
 
-  if (!file) {
-    // No file given: next to the project when it has a directory, else a temp folder.
-    const std::filesystem::path directory =
-        !product.projectDir.empty() ? product.projectDir / Session::kRendersDir
-                                    : std::filesystem::temp_directory_path() / "maxdaw-renders";
-    file = directory / files::fromUtf8(safeName(project.name));
-  }
-  if (file->extension().empty()) file->replace_extension("." + format);
-
-  json result = {{"file", files::toUtf8(*file)},
+  json result = {{"file", files::toUtf8(file)},
                  {"format", format},
                  {"sampleRate", sampleRate},
                  {"bitDepth", bitDepth},
@@ -408,8 +698,10 @@ json Renderer::render(const json& options, const RenderProgress& progress) {
   }
 
   if (options.value("analyze", true)) {
-    report(progress, 0.9, "analysing");
-    result.update(analysis::analyze(mix, sampleRate, analyzeOptions(options)));
+    progress(0.9, "analysing");
+    analysis::AnalyzeOptions analyzing = analyzeOptions(options);
+    analyzing.checkpoint = checkpoint;
+    result.update(analysis::analyze(mix, sampleRate, analyzing));
     result["sampleRate"] = sampleRate;
   } else {
     result["durationSec"] = round3(mix.getNumSamples() / sampleRate);
@@ -424,31 +716,50 @@ json Renderer::render(const json& options, const RenderProgress& progress) {
   }
   result["perTrack"] = perTrack;
 
-  report(progress, 0.95, "writing " + files::toUtf8(file->filename()));
-  writeAudioFile(mix, sampleRate, *file, format, bitDepth);
-  if (!product.audio.stems.empty()) {
+  // --- the files, all of them beside their targets first ----------------------------------------------
+  const double share = 0.05 / static_cast<double>(1 + stemOutputs.size());  // of the progress, per file
+  double written = 0.94;
+  const auto write = [&](const juce::AudioBuffer<float>& audio, const Output& target) {
+    const std::string message = "writing " + files::toUtf8(target.target.filename());
+    writeAudioFile(audio, sampleRate, target.part, format, bitDepth, [&](double fraction) {
+      checkpoint();
+      progress(written + share * fraction, message);
+    });
+    written += share;
+  };
+  write(mix, mixOutput);
+  if (!stemOutputs.empty()) {
     json stems = json::object();
-    for (const auto& [index, audio] : product.audio.stems) {
-      const std::string& id = product.trackIds[static_cast<std::size_t>(index)];
-      std::filesystem::path stemFile = *file;
-      stemFile.replace_extension();
-      stemFile += files::fromUtf8("." + id + "." + format);
-      writeAudioFile(audio, sampleRate, stemFile, format, bitDepth);
-      stems[id] = files::toUtf8(stemFile);
+    for (const auto& [index, target] : stemOutputs) {
+      write(product.audio.stems.at(index), target);
+      stems[setup.project->tracks[static_cast<std::size_t>(index)].id] = files::toUtf8(target.target);
     }
     result["stems"] = stems;
   }
-  writeImages(options, mix, sampleRate, result);
+  for (const auto& image : kImages) {
+    const auto target = imageOutputs.find(image.key);
+    if (target == imageOutputs.end()) continue;
+    checkpoint();
+    image.write(mix, sampleRate, target->second.part);
+    result[image.key] = files::toUtf8(target->second.target);
+  }
+
+  scope.beginFinishing();
+  output.commit();
+  if (const auto previous = output.previousOf(file); !previous.empty()) result["previous"] = files::toUtf8(previous);
 
   if (product.latencySamples > 0) result["latencyCompensatedSamples"] = product.latencySamples;
   if (!product.warnings.empty()) result["warnings"] = product.warnings;
   result["waitedSec"] = round1(product.audio.waitedSec);
   result["renderSec"] = round3(std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count());
-  report(progress, 1.0, "done");
+  progress(1.0, "done");
   return result;
 }
 
-json Renderer::analyze(const json& options, const RenderProgress& progress) {
+json Renderer::analyze(const json& options, const RenderProgress& progress, const CallerInfo& caller) {
+  const std::function<void()> checkpoint = [this] { throwIfShuttingDown(); };
+  analysis::AnalyzeOptions analyzing = analyzeOptions(options);
+  analyzing.checkpoint = checkpoint;
   const auto file = optionalPath(options, "file");
   const std::string track = options.value("track", std::string());
   if (file.has_value() == !track.empty())
@@ -459,9 +770,9 @@ json Renderer::analyze(const json& options, const RenderProgress& progress) {
   if (file) {
     double sampleRate = 0;
     report(progress, 0.0, "reading " + files::toUtf8(file->filename()));
-    const juce::AudioBuffer<float> audio = readAudioFile(*file, sampleRate);
+    const juce::AudioBuffer<float> audio = readAudioFile(*file, sampleRate, checkpoint);
     report(progress, 0.5, "analysing");
-    result = analysis::analyze(audio, sampleRate, analyzeOptions(options));
+    result = analysis::analyze(audio, sampleRate, analyzing);
     result["file"] = files::toUtf8(*file);
     writeImages(options, audio, sampleRate, result);
     report(progress, 1.0, "done");
@@ -474,11 +785,20 @@ json Renderer::analyze(const json& options, const RenderProgress& progress) {
   setup.tailSec = optionalNumber(options, "tailSec");
   setup.settleSec = optionalNumber(options, "settleSec");
   setup.stemTracks = {track};
-  Product product = run(setup, progress);
+  std::unique_lock<std::timed_mutex> turn(turn_, std::try_to_lock);
+  if (!turn.owns_lock()) {
+    report(progress, 0.0, waitingText());
+    while (!turn.try_lock_for(kTurnPoll)) checkpoint();
+  }
+  {
+    const std::lock_guard<std::mutex> lock(statusMutex_);
+    turnHolder_ = workOf(caller, "analysis of " + track);
+  }
+  Product product = run(setup, progress, checkpoint);
   const int index = product.project->trackIndex(track);
   const juce::AudioBuffer<float>& audio = product.audio.stems.at(index);
   report(progress, 0.9, "analysing");
-  result = analysis::analyze(audio, product.audio.sampleRate, analyzeOptions(options));
+  result = analysis::analyze(audio, product.audio.sampleRate, analyzing);
   result["track"] = track;
   result["startBeat"] = product.startBeat;
   result["endBeat"] = product.endBeat;

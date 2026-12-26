@@ -53,6 +53,8 @@ struct OfflineRenderInput {
   double prerollSec = 0;
   // Optional; called on the rendering thread at most every 100 ms or so.
   RenderProgress progress;
+  // Optional; called for every block and while waiting. What it throws ends the render.
+  std::function<void()> checkpoint;
 };
 
 struct OfflineRenderOutput {
@@ -73,13 +75,18 @@ OfflineRenderOutput renderOffline(const OfflineRenderInput& input);
 
 // Writes `audio` as WAV (16/24-bit PCM, 32-bit float) or FLAC (16/24-bit). The file
 // is replaced when it exists. Nothing variable (dates, host names) goes into it, so
-// equal audio gives byte-identical files. Throws CommandError E_INVALID / E_IO.
+// equal audio gives byte-identical files. `progress` gets the fraction written (0..1) a few
+// times per second of work; what it throws leaves half a file behind. Throws CommandError
+// E_INVALID / E_IO.
 void writeAudioFile(const juce::AudioBuffer<float>& audio, double sampleRate, const std::filesystem::path& file,
-                    const std::string& format, int bitDepth);
+                    const std::string& format, int bitDepth, const std::function<void(double)>& progress = {});
+// Throws E_INVALID when `format` ("wav", "flac") cannot hold `bitDepth`.
+void requireBitDepth(const std::string& format, int bitDepth);
 
 // Reads a whole audio file (first two channels). Throws CommandError E_NOT_FOUND /
-// E_INVALID; files longer than `maxSeconds` are refused.
+// E_INVALID; files longer than `maxSeconds` are refused. `checkpoint` is called every few
+// seconds of audio; what it throws ends the reading.
 juce::AudioBuffer<float> readAudioFile(const std::filesystem::path& file, double& sampleRate,
-                                       double maxSeconds = 3600.0);
+                                       const std::function<void()>& checkpoint = {}, double maxSeconds = 3600.0);
 
 }  // namespace maxdaw

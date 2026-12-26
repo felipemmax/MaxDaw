@@ -2,166 +2,22 @@
 // comment.wait while the other comments), identity from flags and environment, host
 // shutdown releasing a waiter, and the MCP maxdaw_comments tool over stdio.
 //
-// Like CliEndToEndTests.cpp, every test case gets a private MAXDAW_DATA_DIR and its
-// own instance name, and always stops (or kills) the host it started.
+// Every test case has a Sandbox of its own (Sandbox.h).
 
-#include <atomic>
-#include <chrono>
-#include <cstdlib>
-#include <filesystem>
 #include <fstream>
 #include <map>
-#include <memory>
 #include <sstream>
-#include <thread>
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
-#include <juce_core/juce_core.h>
 
-#include "core/Json.h"
-#include "core/rpc/InstanceDiscovery.h"
-#include "core/util/Files.h"
-
-#if defined(_WIN32)
-#include <windows.h>
-#else
-#include <signal.h>
-#endif
+#include "Sandbox.h"
 
 using namespace maxdaw;
+using namespace maxdaw::test;
 using Catch::Matchers::ContainsSubstring;
 
 namespace {
-
-#if defined(_WIN32)
-constexpr const char* kExeSuffix = ".exe";
-#else
-constexpr const char* kExeSuffix = "";
-#endif
-
-void setEnv(const std::string& name, const std::string& value) {
-#if defined(_WIN32)
-  _putenv_s(name.c_str(), value.c_str());
-#else
-  setenv(name.c_str(), value.c_str(), 1);
-#endif
-}
-
-void killPid(long long pid) {
-#if defined(_WIN32)
-  if (const HANDLE process = OpenProcess(PROCESS_TERMINATE, FALSE, static_cast<DWORD>(pid))) {
-    TerminateProcess(process, 1);
-    CloseHandle(process);
-  }
-#else
-  kill(static_cast<pid_t>(pid), SIGKILL);
-#endif
-}
-
-// Quotes an argument so the C runtime's argv parser gives it back unchanged.
-std::string quoted(const std::string& arg) {
-  std::string out = "\"";
-  std::size_t backslashes = 0;
-  for (const char c : arg) {
-    if (c == '\\') {
-      ++backslashes;
-      continue;
-    }
-    out.append(c == '"' ? backslashes * 2 + 1 : backslashes, '\\');
-    backslashes = 0;
-    out += c;
-  }
-  out.append(backslashes * 2, '\\');
-  return out + "\"";
-}
-
-struct Output {
-  int exitCode = -1;
-  std::string text;
-  json parsed() const { return json::parse(text); }
-};
-
-Output finish(juce::ChildProcess& process) {
-  Output out;
-  out.text = process.readAllProcessOutput().toStdString();
-  process.waitForProcessToFinish(30000);
-  out.exitCode = static_cast<int>(process.getExitCode());
-  return out;
-}
-
-class CommentSandbox {
- public:
-  CommentSandbox() {
-    static std::atomic<int> counter{0};
-    const std::string unique = std::to_string(currentProcessId()) + "-c" + std::to_string(counter++);
-    instance_ = "e2e-" + unique;
-    root_ = std::filesystem::temp_directory_path() / ("maxdaw-e2e-" + unique);
-    std::filesystem::create_directories(root_);
-    setEnv("MAXDAW_DATA_DIR", files::toUtf8(root_ / "data"));
-    setEnv("MAXDAW_INSTANCE", "");
-    setEnv("MAXDAW_AUTHOR", "");
-    setEnv("MAXDAW_AUTHOR_KIND", "");
-  }
-
-  ~CommentSandbox() {
-    setEnv("MAXDAW_AUTHOR", "");
-    setEnv("MAXDAW_AUTHOR_KIND", "");
-    if (const auto info = readInstanceFile(instance_, root_ / "data" / "instances")) {
-      run({"host", "stop", "--discard"});
-      const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-      while (isProcessAlive(info->pid) && std::chrono::steady_clock::now() < deadline)
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-      if (isProcessAlive(info->pid)) killPid(info->pid);
-    }
-    std::error_code ec;
-    std::filesystem::remove_all(root_, ec);
-  }
-
-  std::string commandLine(const std::vector<std::string>& args) const {
-    std::string line = quoted(std::string(MAXDAW_BIN_DIR) + "/maxdaw" + kExeSuffix) + " --instance " + quoted(instance_);
-    for (const auto& arg : args) line += " " + quoted(arg);
-    return line;
-  }
-
-  Output run(const std::vector<std::string>& args) const {
-    juce::ChildProcess process;
-    if (!process.start(juce::String::fromUTF8(commandLine(args).c_str()), juce::ChildProcess::wantStdOut)) return {};
-    return finish(process);
-  }
-
-  json ok(const std::vector<std::string>& args) const {
-    const Output out = run(args);
-    INFO(out.text);
-    REQUIRE(out.exitCode == 0);
-    return out.parsed();
-  }
-
-  std::unique_ptr<juce::ChildProcess> launch(const std::vector<std::string>& args) const {
-    auto process = std::make_unique<juce::ChildProcess>();
-    process->start(juce::String::fromUTF8(commandLine(args).c_str()), juce::ChildProcess::wantStdOut);
-    return process;
-  }
-
-  // `maxdaw mcp` with the content of `inputFile` on its standard input.
-  Output mcp(const std::filesystem::path& inputFile) const {
-    const std::string redirected = commandLine({"mcp"}) + " < " + quoted(files::toUtf8(inputFile));
-#if defined(_WIN32)
-    const std::string line = "cmd.exe /d /s /c \"" + redirected + "\"";
-#else
-    const std::string line = "/bin/sh -c " + quoted(redirected);
-#endif
-    juce::ChildProcess process;
-    if (!process.start(juce::String::fromUTF8(line.c_str()), juce::ChildProcess::wantStdOut)) return {};
-    return finish(process);
-  }
-
-  const std::filesystem::path& root() const { return root_; }
-
- private:
-  std::string instance_;
-  std::filesystem::path root_;
-};
 
 const std::vector<std::string> kHuman = {"--author", "Felipe", "--as", "human"};
 const std::vector<std::string> kAgent = {"--author", "claude"};
@@ -174,7 +30,7 @@ std::vector<std::string> with(const std::vector<std::string>& identity, std::vec
 }  // namespace
 
 TEST_CASE("two CLI identities: an agent waits while the human comments", "[e2e][comments]") {
-  CommentSandbox s;
+  const Sandbox s;
   s.ok({"project.new", "--name", "Canção"});
   s.ok({"track.add", "--name", "Bateria"});
 
@@ -199,8 +55,8 @@ TEST_CASE("two CLI identities: an agent waits while the human comments", "[e2e][
   std::this_thread::sleep_for(std::chrono::milliseconds(300));
   CHECK(waiter->isRunning());
   s.ok(with(kHuman, {"comment.reply", "--id", id, "--message", "Sim, até o 7.1"}));
-  const Output woke = finish(*waiter);
-  INFO(woke.text);
+  const CliResult woke = Sandbox::finish(*waiter);
+  INFO(woke.output);
   REQUIRE(woke.exitCode == 0);
   const json changes = woke.parsed()["changes"];
   REQUIRE(changes.size() == 1);
@@ -220,11 +76,11 @@ TEST_CASE("two CLI identities: an agent waits while the human comments", "[e2e][
   CHECK(s.ok({"project.history", "--limit", "1"})["undo"][0] == json{{"label", "track.set"}, {"by", "Felipe"}});
 
   // Identity from the environment; the default is "cli", an agent.
-  setEnv("MAXDAW_AUTHOR", "Ana");
-  setEnv("MAXDAW_AUTHOR_KIND", "human");
+  setEnvironment("MAXDAW_AUTHOR", "Ana");
+  setEnvironment("MAXDAW_AUTHOR_KIND", "human");
   const json fromEnv = s.ok({"comment.add", "--message", "Gostei da introdução"});
-  setEnv("MAXDAW_AUTHOR", "");
-  setEnv("MAXDAW_AUTHOR_KIND", "");
+  setEnvironment("MAXDAW_AUTHOR", "");
+  setEnvironment("MAXDAW_AUTHOR_KIND", "");
   CHECK(fromEnv["assignee"] == "agent");
   CHECK(s.ok({"comment.get", "--id", fromEnv["id"].get<std::string>(), "--no-context"})["author"] == "Ana");
   const json plain = s.ok({"comment.add", "--message", "nota"});
@@ -243,8 +99,8 @@ TEST_CASE("two CLI identities: an agent waits while the human comments", "[e2e][
   auto plainWaiter = s.launch({"comment.wait", "--since", now, "--timeoutSec", "60"});
   std::this_thread::sleep_for(std::chrono::milliseconds(500));
   s.ok({"comment.add", "--track", "t1", "--bars", "3", "--message", "segundo agente pede revisão"});
-  const Output plainWoke = finish(*plainWaiter);
-  INFO(plainWoke.text);
+  const CliResult plainWoke = Sandbox::finish(*plainWaiter);
+  INFO(plainWoke.output);
   REQUIRE(plainWoke.exitCode == 0);
   REQUIRE(plainWoke.parsed()["changes"].size() == 1);
   CHECK(plainWoke.parsed()["changes"][0]["by"] == "cli");
@@ -253,7 +109,7 @@ TEST_CASE("two CLI identities: an agent waits while the human comments", "[e2e][
 }
 
 TEST_CASE("stopping the host releases a pending comment.wait", "[e2e][comments]") {
-  CommentSandbox s;
+  const Sandbox s;
   s.ok({"project.new"});
   const std::string cursor = std::to_string(s.ok({"comment.wait"})["cursor"].get<long long>());
   auto waiter = s.launch(with(kAgent, {"comment.wait", "--since", cursor, "--timeoutSec", "600"}));
@@ -268,7 +124,7 @@ TEST_CASE("stopping the host releases a pending comment.wait", "[e2e][comments]"
 }
 
 TEST_CASE("MCP maxdaw_comments: the agent's queue over stdio", "[e2e][mcp][comments]") {
-  CommentSandbox s;
+  const Sandbox s;
   s.ok({"project.new", "--name", "Via MCP"});
   s.ok({"track.add", "--name", "Piano"});
   s.ok({"clip.add", "--track", "t1", "--length", "8", "--notes", "C4:q E4 G4 C5 D5 E5 F5 G5"});
@@ -300,12 +156,12 @@ TEST_CASE("MCP maxdaw_comments: the agent's queue over stdio", "[e2e][mcp][comme
         << call(8, {{"action", "frobnicate"}})
         << call(9, {{"action", "list"}, {"status", "all"}, {"assignee", "any"}, {"at", 2.1}});
   }
-  const Output result = s.mcp(input);
-  INFO(result.text);
+  const CliResult result = s.runWithInput({"mcp"}, input);
+  INFO(result.output);
   REQUIRE(result.exitCode == 0);
 
   std::map<int, json> replies;
-  std::istringstream lines(result.text);
+  std::istringstream lines(result.output);
   std::string line;
   while (std::getline(lines, line))
     if (!line.empty()) {

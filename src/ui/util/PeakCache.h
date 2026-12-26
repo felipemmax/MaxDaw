@@ -31,6 +31,9 @@ class PeakCache {
   ~PeakCache();
 
   std::shared_ptr<const Peaks> get(const juce::File& file);
+  // Files that could not be read are tried again: their drive may be back, or they were
+  // moved to where they are looked for.
+  void retryFailed();
 
   std::function<void()> onReady;
 

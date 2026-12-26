@@ -1,5 +1,8 @@
 #include "ui/util/Widgets.h"
 
+#include <cmath>
+#include <utility>
+
 #include "ui/Theme.h"
 #include "ui/util/UiText.h"
 
@@ -125,6 +128,57 @@ void LevelMeter::paint(juce::Graphics& g) {
       else
         g.fillRect(bar.getX() + juce::roundToInt(mark * static_cast<float>(bar.getWidth())), bar.getY(), 1, bar.getHeight());
     }
+  }
+}
+
+juce::AttributedString wrappedText(const juce::String& text, const juce::Font& font, juce::Colour colour) {
+  juce::AttributedString out;
+  out.setWordWrap(juce::AttributedString::byWord);
+  out.setLineSpacing(2.0f);
+  out.append(text, font, colour);
+  return out;
+}
+
+int wrappedHeight(const juce::String& text, const juce::Font& font, int width) {
+  if (text.isEmpty() || width <= 0) return 0;
+  juce::TextLayout layout;
+  layout.createLayout(wrappedText(text, font, theme::text), static_cast<float>(width));
+  return static_cast<int>(std::ceil(layout.getHeight()));
+}
+
+namespace {
+constexpr int kParagraphGap = 5;
+}
+
+TextBlock::TextBlock() { setInterceptsMouseClicks(false, false); }
+
+bool TextBlock::set(std::vector<Paragraph> paragraphs) {
+  if (paragraphs == paragraphs_) return false;
+  paragraphs_ = std::move(paragraphs);
+  setTitle(text());  // screen readers
+  repaint();
+  return true;
+}
+
+juce::String TextBlock::text() const {
+  juce::StringArray lines;
+  for (const auto& paragraph : paragraphs_) lines.add(paragraph.text);
+  return lines.joinIntoString("\n");
+}
+
+int TextBlock::heightFor(int width) const {
+  int height = 0;
+  for (const auto& paragraph : paragraphs_)
+    height += (height > 0 ? kParagraphGap : 0) + wrappedHeight(paragraph.text, theme::font(13.0f), width);
+  return height;
+}
+
+void TextBlock::paint(juce::Graphics& g) {
+  auto area = getLocalBounds();
+  for (const auto& paragraph : paragraphs_) {
+    const int height = wrappedHeight(paragraph.text, theme::font(13.0f), area.getWidth());
+    wrappedText(paragraph.text, theme::font(13.0f), paragraph.colour).draw(g, area.removeFromTop(height).toFloat());
+    area.removeFromTop(kParagraphGap);
   }
 }
 

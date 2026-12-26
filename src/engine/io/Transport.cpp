@@ -76,7 +76,8 @@ void Transport::rebuild(const std::set<std::string>* dirtyTracks, bool syncInsta
                                     instances_,
                                     &files_,
                                     previous.get(),
-                                    dirtyTracks};
+                                    dirtyTracks,
+                                    session_.mediaDirectory()};
   graphSampleRate_ = config.sampleRate;
   player_.setGraph(PlaybackGraph::compile(input));
 }

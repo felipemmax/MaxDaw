@@ -8,8 +8,22 @@ Start
   Windows may show "Windows protected your PC" because the program is not signed:
   click "More info" -> "Run anyway".
 
+Open a project
+  Every project you save has "Open in MaxDaw.exe" in its folder: double-click it.
+  You can also drop a project folder on MaxDaw-App.exe, or use File -> Open project...
+  A project that is open already, also by your AI agent, comes up in the same window.
+  "Open in MaxDaw.exe" looks for the MaxDaw of this computer. If it does not find it
+  (new computer, MaxDaw moved), open MaxDaw-App.exe once and try again.
+
+Audio and versions
+  File -> Media folder... chooses where recordings and exports are kept: best a separate
+  SSD with free space. Without one they stay in the project folder.
+  File -> Save version... keeps the project under a message, Versions... goes back to it.
+  Versions need Git (https://git-scm.com); audio never goes into them.
+  While audio is exported nothing can be edited; Cancel leaves the older file as it was.
+
 Try the demo
-  File -> Open project..., and pick the folder examples\demo.
+  Open MaxDaw-App.exe once, then double-click "Open in MaxDaw.exe" in examples\demo.
 
 Use it with an AI agent (MCP)
   Point your MCP client at maxdaw.exe with the argument "mcp", for example:
@@ -19,19 +33,24 @@ Use it with an AI agent (MCP)
 
 Command line
   maxdaw help                 list the commands (docs\COMMANDS.md has all of them)
-  maxdaw host start --gui     open the window on the project the agent is using
+  maxdaw open <folder>        show a project in a window, as a double-click does
+  maxdaw host list            which MaxDaws are running, and with which projects
+  maxdaw project.prepare --dir <folder> --recursive
+                              give older projects their "Open in MaxDaw.exe"
 
 Files
   MaxDaw-App.exe    the app (same program as maxdaw-host.exe)
   maxdaw-host.exe   the app under the name the command line starts - keep it here
   maxdaw.exe        command line and MCP server
+  maxdaw-open.exe   what is copied into project folders as "Open in MaxDaw.exe" - keep it here
   CHANGELOG.md      what changed in each version
 
 Updates
   New versions: https://github.com/felipemmax/MaxDaw/releases
   To be told about them, click "Watch -> Custom -> Releases" on the GitHub page.
   To update, replace this folder with the new one; your projects and settings live
-  elsewhere (%USERPROFILE%\.maxdaw and your project folders).
+  elsewhere (%USERPROFILE%\.maxdaw and your project folders). If you keep the old folder,
+  open the new MaxDaw-App.exe once: "Open in MaxDaw.exe" starts the MaxDaw you opened last.
 
 License: GNU AGPL-3.0 (LICENSE.txt). Built with JUCE.
 
@@ -42,8 +61,24 @@ Abrir
   O Windows pode mostrar "O Windows protegeu o computador" porque o programa nao e
   assinado: clique em "Mais informacoes" -> "Executar assim mesmo".
 
+Abrir um projeto
+  Todo projeto salvo tem "Open in MaxDaw.exe" na pasta dele: de dois cliques nele.
+  Voce tambem pode arrastar a pasta do projeto e soltar em MaxDaw-App.exe, ou usar
+  File -> Open project...
+  Um projeto que ja esta aberto, mesmo pelo seu agente de IA, aparece na mesma janela.
+  O "Open in MaxDaw.exe" procura o MaxDaw deste computador. Se ele nao achar (computador
+  novo, MaxDaw em outra pasta), abra o MaxDaw-App.exe uma vez e tente de novo.
+
+Audio e versoes
+  File -> Media folder... escolhe onde ficam as gravacoes e as exportacoes: de preferencia
+  um SSD separado e com espaco livre. Sem ela, ficam na pasta do projeto.
+  File -> Save version... guarda o projeto com uma mensagem, Versions... volta para ele.
+  As versoes precisam do Git (https://git-scm.com); o audio nunca entra nelas.
+  Durante a exportacao nada pode ser editado; Cancel deixa o arquivo anterior como estava.
+
 Experimente o demo
-  File -> Open project... e escolha a pasta examples\demo.
+  Abra o MaxDaw-App.exe uma vez e de dois cliques em "Open in MaxDaw.exe", na pasta
+  examples\demo.
 
 Usar com um agente de IA (MCP)
   Configure o cliente MCP para rodar maxdaw.exe com o argumento "mcp", por exemplo:
@@ -53,4 +88,6 @@ Atualizacoes
   Novas versoes: https://github.com/felipemmax/MaxDaw/releases
   Para ser avisado, clique em "Watch -> Custom -> Releases" na pagina do GitHub.
   Para atualizar, troque esta pasta pela nova; seus projetos e configuracoes ficam
-  em outro lugar (%USERPROFILE%\.maxdaw e as pastas dos seus projetos).
+  em outro lugar (%USERPROFILE%\.maxdaw e as pastas dos seus projetos). Se guardar a pasta
+  antiga, abra uma vez o MaxDaw-App.exe novo: o "Open in MaxDaw.exe" usa o ultimo MaxDaw
+  que voce abriu.

@@ -136,6 +136,9 @@ class PlaybackGraph {
     const PlaybackGraph* previous = nullptr;
     // Tracks whose clips may differ from `previous`; nullptr = all of them.
     const std::set<std::string>* dirtyTracks = nullptr;
+    // Session::mediaDirectory(): where relative audio files are looked up before
+    // `projectDir`; empty = only there.
+    std::filesystem::path mediaDir = {};
   };
 
   // Message thread. Processors must already be prepared for `config`.

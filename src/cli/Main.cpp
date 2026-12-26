@@ -49,6 +49,8 @@ constexpr int kExitHostUnreachable = 3;
 
 // The window's first start can take many seconds (graphics initialisation).
 constexpr int kShowWindowTimeoutMs = 60000;
+// 'maxdaw open' waits for the window, and so for every plugin of the project.
+constexpr int kOpenTimeoutMs = 180000;
 constexpr double kMaxTimeoutSeconds = 86400.0;
 
 constexpr const char* kUsage = R"(maxdaw - agent-first DAW, command-line client
@@ -56,18 +58,21 @@ constexpr const char* kUsage = R"(maxdaw - agent-first DAW, command-line client
   maxdaw <command> [--param value ...] [--json '{...}']   run one command
   maxdaw batch [--file cmds.jsonl] [--no-atomic]           many commands, one undo step (stdin by default)
   maxdaw help [group|command]                              list commands / show params and examples
+  maxdaw open <folder|project.json>                        show a project to the human, in a window
   maxdaw host start [--gui] [--project <dir>]              start the host (or show its window: --gui)
   maxdaw host stop [--save|--discard]                      stop it; unsaved changes need one of the two
   maxdaw host status                                       is it running, which project is open
+  maxdaw host list                                         every running host and its project
   maxdaw mcp                                               stdio MCP server (tools: maxdaw_run, maxdaw_help, ...)
 
 Commands are group.verb (track.add); 'maxdaw track add' means the same. Params come from
 each command's schema: --volumeDb -6, booleans as --mute / --no-mute, arrays and objects
 as JSON. Relative paths are resolved against the current directory.
 A headless host is started automatically when none is running, by every command (help
-too: the host owns the command list) except 'host status' and 'host stop', which never
-start one; 'maxdaw host start --gui' opens the window on it so a human can watch and edit
-the same project.
+too: the host owns the command list) except 'host status', 'host list' and 'host stop',
+which never start one; 'maxdaw host start --gui' opens the window on it so a human can watch
+and edit the same project. The human needs none of this: every saved project folder has an
+"Open in MaxDaw.exe" to double-click.
 
 Options (anywhere on the line):
   --instance <name>   talk to this host instance (default: $MAXDAW_INSTANCE or "default")
@@ -97,11 +102,29 @@ constexpr const char* kHostUsage = R"(maxdaw host - start, stop or inspect the h
 
   maxdaw host start [--gui] [--project <dir>]   start a host (headless unless --gui); when one is
                                                 already running, --gui opens its window
-  maxdaw host stop [--save|--discard]           stop it; unsaved changes need one of the two
+  maxdaw host stop [--save|--discard]           stop it; unsaved changes need one of the two.
+                                                --save --overwrite also replaces a project.json
+                                                that another program changed meanwhile. For an agent
+                                                it is E_STATE while a human works in its window
   maxdaw host status                            is it running, which project is open
+  maxdaw host list                              every running host: [{"instance","pid","project",
+                                                "dir","version"}]
 
-'host status' and 'host stop' never start a host. Global options (--instance, --pretty, ...)
+'host status', 'host list' and 'host stop' never start a host. Global options (--instance, --pretty, ...)
 apply as usual; see 'maxdaw --help'.
+)";
+
+constexpr const char* kOpenUsage = R"(maxdaw open - show a project to the human, in a MaxDaw window
+
+  maxdaw open <folder|project.json>
+
+Does what a double-click on "Open in MaxDaw.exe" in the project folder does, and waits until
+the window is up: a host that has the project open shows its window; otherwise the instance
+opens it (--instance, default "default") when it is not running or not in use yet; otherwise
+a new instance named after the project does. Nobody's open work is replaced and a project is
+never open twice. Prints {"instance","pid","project","window","started"}: pass that instance
+to the next commands (--instance) to work in the window the human sees. "started" is false
+when the host was running already. --timeout <sec> changes how long to wait (default 180).
 )";
 
 constexpr const char* kBatchUsage = R"(maxdaw batch - run many commands as one undo step
@@ -119,7 +142,8 @@ constexpr const char* kMcpUsage = R"(maxdaw mcp - Model Context Protocol server 
   maxdaw mcp [--instance <name>] [--author <name>]
 
 Speaks MCP (JSON-RPC 2.0, one message per line) on stdin/stdout and drives the host of the
-instance, starting it when needed. Register it with an MCP client as the command
+instance, starting it when needed. The client can go to another one with the "instance" of
+the tool maxdaw_run. Register it with an MCP client as the command
 'maxdaw mcp'; docs/MCP.md has the tools and the setup for common clients.
 )";
 
@@ -379,11 +403,15 @@ int runCommand(std::string command, std::vector<std::string> args, const GlobalO
   connectToHost(client, options.host);
   SchemaCache schemas(client);
   // `maxdaw project open --dir ...` is `maxdaw project.open --dir ...`: a group name
-  // followed by a bare word, when the group itself is not a command.
+  // followed by a bare word. Some names are both (`render`, `render status`); no command
+  // takes a bare word itself, so there the longer name wins when it exists.
   if (command.find('.') == std::string::npos && command != "help" && !args.empty() && !args.front().empty() &&
-      args.front().rfind("-", 0) != 0 && schemas.paramsSchema(command).empty()) {
-    command += "." + args.front();
-    args.erase(args.begin());
+      args.front().rfind("-", 0) != 0) {
+    const std::string joined = command + "." + args.front();
+    if (schemas.paramsSchema(command).empty() || !schemas.paramsSchema(joined).empty()) {
+      command = joined;
+      args.erase(args.begin());
+    }
   }
   // `maxdaw track.add --help` == `maxdaw help track.add`, unless "--help" is the
   // value of a param (`--text --help`).
@@ -476,12 +504,42 @@ int runBatch(const std::vector<std::string>& args, const GlobalOptions& options)
   return kExitOk;
 }
 
+int runOpen(const std::vector<std::string>& args, const GlobalOptions& options) {
+  constexpr const char* usage = "Usage: maxdaw open <folder|project.json>";
+  if (args.empty()) usageError("open needs a project folder", usage);
+  if (args.size() > 1 || args.front().rfind("--", 0) == 0)
+    usageError("Unexpected argument '" + (args.size() > 1 ? args[1] : args.front()) + "' for open", usage);
+
+  std::error_code ec;
+  const std::filesystem::path given = std::filesystem::absolute(files::fromUtf8(args.front()), ec).lexically_normal();
+  // "Song/" and "Song/project.json" are the folder "Song".
+  const std::filesystem::path directory =
+      given.filename() == kProjectFileName || !given.has_filename() ? given.parent_path() : given;
+  if (!std::filesystem::is_regular_file(directory / kProjectFileName, ec))
+    throw CommandError(errc::notFound, "No project at " + files::toUtf8(directory),
+                       "A project is a directory containing project.json. Create one with project.new --dir <path>.");
+  if (!options.host.autoStart && instancesWithProject(directory, instancesDirectory()).empty())
+    throw CommandError(errc::connection, "No running host has " + files::toUtf8(directory) + " open",
+                       "Leave out --no-autostart to start one.");
+
+  const json shown = openForHuman(options.host, directory, options.timeoutMs > 0 ? options.timeoutMs : kOpenTimeoutMs);
+  printResult(json{{"instance", shown.at("instance")},
+                   {"pid", shown.at("pid")},
+                   {"project", files::toUtf8(directory)},
+                   {"window", true},
+                   {"started", shown.at("started")}},
+              options);
+  return kExitOk;
+}
+
 int runHost(const std::vector<std::string>& args, GlobalOptions options) {
-  constexpr const char* usage = "Usage: maxdaw host start [--gui] [--project <dir>] | stop [--save|--discard] | status";
+  constexpr const char* usage =
+      "Usage: maxdaw host start [--gui] [--project <dir>] | stop [--save|--discard] | status | list";
   if (args.empty()) usageError("host needs an action", usage);
   const std::string action = args.front();
   bool save = false;
   bool discard = false;
+  bool overwrite = false;
   for (std::size_t i = 1; i < args.size(); ++i) {
     if (args[i] == "--gui" && action == "start") {
       options.host.gui = true;
@@ -496,6 +554,8 @@ int runHost(const std::vector<std::string>& args, GlobalOptions options) {
       save = true;
     } else if (args[i] == "--discard" && action == "stop") {
       discard = true;
+    } else if (args[i] == "--overwrite" && action == "stop") {
+      overwrite = true;
     } else {
       usageError("Unexpected argument '" + args[i] + "' for host " + action, usage);
     }
@@ -529,7 +589,9 @@ int runHost(const std::vector<std::string>& args, GlobalOptions options) {
       printResult(json{{"instance", instance}, {"running", false}, {"stopped", false}}, options);
       return kExitOk;
     }
-    const json reply = client.call("host.quit", json{{"save", save}, {"discard", discard}}, 10000);
+    json quit = {{"save", save}, {"discard", discard}};
+    if (overwrite) quit["overwrite"] = true;  // hosts up to 0.3.0 do not know it
+    const json reply = client.call("host.quit", quit, 10000);
     client.close();
     if (!waitForExit(running->pid, 15000))
       throw CommandError(errc::state, "The host (pid " + std::to_string(running->pid) + ") did not exit within 15 s",
@@ -548,6 +610,11 @@ int runHost(const std::vector<std::string>& args, GlobalOptions options) {
     json status = client.call("host.status", json::object(), 10000);
     status["running"] = true;
     printResult(status, options);
+    return kExitOk;
+  }
+
+  if (action == "list") {
+    printResult(describeInstances(instancesDirectory()), options);
     return kExitOk;
   }
 
@@ -585,6 +652,7 @@ int run(const std::vector<std::string>& rawArgs) {
   };
   const char* localUsage = nullptr;
   if (command == "host" && wantsLocalHelp({"--project"})) localUsage = kHostUsage;
+  if (command == "open" && wantsLocalHelp({})) localUsage = kOpenUsage;
   if (command == "batch" && wantsLocalHelp({"--file"})) localUsage = kBatchUsage;
   if (command == "mcp" && wantsLocalHelp({})) localUsage = kMcpUsage;
   if (localUsage != nullptr) {
@@ -594,6 +662,7 @@ int run(const std::vector<std::string>& rawArgs) {
 
   if (command == "mcp") return runMcpServer(options.host);
   if (command == "host") return runHost(args, options);
+  if (command == "open") return runOpen(args, options);
   if (command == "batch") return runBatch(args, options);
   return runCommand(command, std::move(args), options);
 }

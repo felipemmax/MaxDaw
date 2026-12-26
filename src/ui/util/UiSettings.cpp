@@ -1,6 +1,7 @@
 #include "ui/util/UiSettings.h"
 
 #include <algorithm>
+#include <utility>
 
 #include <juce_core/juce_core.h>
 
@@ -32,6 +33,7 @@ UiSettings::UiSettings() : userName_(defaultUserName()) {
       userName_ = it->get<std::string>();
       userNameSet_ = true;
     }
+    if (const auto it = stored.find("keepPreviousExport"); it != stored.end() && it->is_boolean()) keepPreviousExport_ = it->get<bool>();
   } catch (const std::exception&) {
     // No settings yet, or an unreadable file: start with defaults.
   }
@@ -58,11 +60,16 @@ void UiSettings::setUserName(const std::string& name) {
   save();
 }
 
+void UiSettings::setKeepsPreviousExport(bool keep) {
+  if (std::exchange(keepPreviousExport_, keep) != keep) save();
+}
+
 void UiSettings::save() const {
   try {
     files::createDirectories(appDataDirectory());
     json stored = {{"recentProjects", recent_}};
     if (userNameSet_) stored["userName"] = userName_;
+    if (keepPreviousExport_) stored["keepPreviousExport"] = true;
     files::writeTextAtomic(settingsFile(), stored.dump(2) + "\n");
   } catch (const std::exception&) {
     // Losing these conveniences is not worth interrupting the user for.

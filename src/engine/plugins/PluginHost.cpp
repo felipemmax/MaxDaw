@@ -726,6 +726,7 @@ json PluginHost::showEditor(std::string_view slotId) {
   instance.window->setVisible(true);
   instance.window->setMinimised(false);
   instance.window->toFront(false);
+  if (!editorsEnabled_) instance.window->setInputEnabled(false);
   json result = {{"slot", std::string(slotId)},
                  {"title", utf8(instance.window->getName())},
                  {"width", instance.window->getWidth()},
@@ -745,6 +746,12 @@ bool PluginHost::closeEditor(std::string_view slotId) {
 bool PluginHost::isEditorOpen(std::string_view slotId) const {
   const Instance* instance = find(slotId);
   return instance != nullptr && instance->window != nullptr;
+}
+
+void PluginHost::setEditorsEnabled(bool enabled) {
+  editorsEnabled_ = enabled;
+  for (auto& [id, instance] : instances_)
+    if (instance->window != nullptr) instance->window->setInputEnabled(enabled);
 }
 
 json PluginHost::screenshotEditor(std::string_view slotId, const std::filesystem::path& file) {

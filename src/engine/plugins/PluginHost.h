@@ -137,6 +137,7 @@ class PluginHost final : public PluginService,
   bool isEditorOpen(std::string_view slotId) const;
   // PNG of the open editor window. Throws E_STATE when it is not open.
   json screenshotEditor(std::string_view slotId, const std::filesystem::path& file);
+  void setEditorsEnabled(bool enabled) override;
 
   InstrumentLibrary& instruments() { return instruments_; }
   Session& session() { return session_; }
@@ -173,6 +174,7 @@ class PluginHost final : public PluginService,
   std::map<std::string, std::unique_ptr<Parked>, std::less<>> parked_;
   std::deque<std::string> parkedOrder_;  // oldest first
   std::atomic<int> catalogRevision_{0};
+  bool editorsEnabled_ = true;
   std::shared_ptr<int> alive_ = std::make_shared<int>(0);  // expires with the host (callAsync guard)
 };
 

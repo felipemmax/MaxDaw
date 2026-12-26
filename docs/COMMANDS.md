@@ -37,7 +37,7 @@ maxdaw analyze --track t2 --start 0 --end 16
 
 Copy an audio file into the project and place it as an audio clip. *(undoable)*
 
-The file is copied to <project>/audio (the project must have been saved once). The clip is as long as the file at the project tempo; it plays at its original speed and pitch, resampled to the engine rate when needed. Trim, fade and gain with clip.set.
+The file is copied to the project's audio folder: in its media folder when one is set (media.info), else <project>/audio (the project must have been saved once). 'file' in the result is its name there, with a short hash of its content when somebody else could give the name to another recording (audio/vox-3fa2c1.wav): in a Git repository, or next to a copy of the project. The clip is as long as the file at the project tempo; it plays at its original speed and pitch, resampled to the engine rate when needed. Trim, fade and gain with clip.set.
 
 | Param | Type | Default | Description |
 |---|---|---|---|
@@ -141,7 +141,7 @@ Clips may overlap on a track. A MIDI clip without 'length' is one bar long, or a
 | Param | Type | Default | Description |
 |---|---|---|---|
 | `track` | string | required | Track id, e.g. t1 |
-| `file` | path |  | Audio only: the audio file |
+| `file` | path |  | Audio only: the audio file; an export of this project is copied to its audio/ |
 | `length` | number |  | Length in beats |
 | `name` | string |  | Display name (default: the track name) |
 | `notes` | string |  | MIDI only: notes in notation, e.g. 'C4:q E4 G4 [C4 E4 G4]:h' |
@@ -806,7 +806,7 @@ maxdaw fx.setSidechain --slot p4 --none
 
 List commands, or show the params and examples of one command.
 
-Without a topic: all command names grouped by prefix. With a group or prefix ("track"): the matching commands with one-line summaries. With a full command name: its spec, including the JSON Schema of its params (an "aliases" object lists other names a param answers to, e.g. track.set takes --track for --id). format=text returns {text}: the same as plain text, one line per param ("--name* type = default (min..max): description"); the CLI asks for it when given --text.
+Without a topic: all command names grouped by prefix. With a group or prefix ("track"): the matching commands with one-line summaries. With a full command name: its spec, including the JSON Schema of its params (an "aliases" object lists other names a param answers to, e.g. track.set takes --track for --id); seeAlso lists the commands below it, as render.status below render. format=text returns {text}: the same as plain text, one line per param ("--name* type = default (min..max): description"); the CLI asks for it when given --text.
 
 | Param | Type | Default | Description |
 |---|---|---|---|
@@ -828,19 +828,32 @@ maxdaw help --markdown --text
 
 Hide the MaxDaw window; the host keeps running.
 
+E_STATE for an agent while the human works on the project in it: they close it themselves.
+
 ```
 maxdaw host.hideWindow
+```
+
+### host.list
+
+Every running host of this data directory and the project it has open.
+
+Returns [{instance, pid, project, dir, version}]; project and dir are null while that host's project has never been saved. 'maxdaw host list' gives the same without starting a host.
+
+```
+maxdaw host list
 ```
 
 ### host.quit
 
 Shut the host down; a modified project needs save=true or discard=true. *(not allowed in batch)*
 
-'maxdaw host stop [--save|--discard]' calls this and waits for the process to end.
+'maxdaw host stop [--save [--overwrite]|--discard]' calls this and waits for the process to end. E_STATE for an agent while the human works on the project in this host's window, which would close: leave it running, and save with project.save. Also while an export of the human's waits for its turn (render.status).
 
 | Param | Type | Default | Description |
 |---|---|---|---|
-| `discard` | boolean | `false` | Drop unsaved changes |
+| `discard` | boolean | `false` | Drop unsaved changes, and close the window a human works in |
+| `overwrite` | boolean | `false` | With save: replace a project.json that another program has changed meanwhile |
 | `save` | boolean | `false` | Save the project first (it must have a directory) |
 
 ```
@@ -853,7 +866,7 @@ maxdaw host.quit --discard
 
 Open the MaxDaw window on this host (also if it was started headless).
 
-Lets a human see and fine-tune the project an agent is working on, live. Closing that window hides it again; the host keeps running. 'maxdaw host start --gui' does this when the host is up.
+Lets a human see and fine-tune the project an agent is working on, live. Closing that window asks about unsaved changes and hides it again; the host keeps running. 'maxdaw host start --gui' does this when the host is up. Once a human asked for it (a double-click on 'Open in MaxDaw.exe', 'maxdaw open'), or edited, saved, played or recorded the project in it, the project is theirs until they close it: agents work in it, but opening another one in its place, hiding the window or stopping this host is E_STATE.
 
 ```
 maxdaw host.showWindow
@@ -1021,6 +1034,49 @@ Set the master fader level. *(undoable)*
 
 ```
 maxdaw master.set --volumeDb -3
+```
+
+## media
+
+### media.info
+
+Where audio and exports are kept, how much, and which drives have room. *(long-running, not allowed in batch)*
+
+The media folder is where the big files live, away from the project folder that goes into Git: one folder per project below 'root' (null: none is set, audio stays in the project folders), with audio/, renders/ (exports) and history/ (older exports kept by render keepPrevious). Returns {root, source (env|settings), dir (this project's), available, audioMb, rendersMb, historyMb, inProjectMb (still inside the project folder), toMoveMb (what media.move would move), drive, drives: [{root, label, freeGb, totalGb, ssd (null = the disk does not say), bus, external?}], recommended (a drive root: a separate SSD with room), warnings, text}; --text prints it readably. A project folder that is a copy of another one (made in Explorer, saved from it with project.save --dir, or a second Git clone or worktree) has a media folder of its own; copyOf is then the other project's folder. Files that only another copy of the song has, or the same folder in another worktree of the Git repository, are played from there, also those that came with a merge: borrowedFiles counts them. They are only read; media.move copies them, and so does project.save when they are not more than 200 MB. Do that before the other one is deleted. Clones without a media folder do not find each other's audio: copy it.
+
+```
+maxdaw media.info --text
+```
+
+### media.move
+
+Move the open project's audio and exports to its media folder, safely. *(long-running, not allowed in batch)*
+
+Takes audio/, renders/ and history/ from the project folder, and from its folder below an earlier media folder, to where media.set says. Each file is copied, compared byte for byte, and only when all copies are good are the originals deleted; stopped at any moment nothing is lost, and running it again goes on. Links are not followed. Built-in samplers that play a moved file play the copy from then on; third-party samplers keep the full path of their samples where MaxDaw cannot see it, so do not move files they play from audio/. Returns {movedFiles, movedMb, copiedFiles?, kept: [{file, reason}]}: 'kept' files stay where they are, for example audio whose name another file has there, a file still in use, or what a project that is gone left in the media folder and this copy of it does not use (all of it, on the way back into the project folder); copiedFiles counts what is at both places afterwards, such as audio of another project that this one, a copy of it, plays. dryRun=true only tells what would be moved. Needs free space for the copies.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `dryRun` | boolean | `false` | Change nothing, only tell what would be moved |
+
+```
+maxdaw media.move --dryRun
+maxdaw media.move
+```
+
+### media.set
+
+Choose the folder where audio and exports are kept, best on another SSD. *(long-running, not allowed in batch)*
+
+For every project on this computer; other computers have their own. Creates the folder and checks that it can be written. Nothing is moved: audio that is elsewhere is still found, new recordings, imports and exports go to the new folder, and media.move takes one project's files there. inProject=true goes back to keeping audio in each project's folder. Returns {root, dir, toMoveMb, freeGb, ssd, warnings}. E_STATE when the environment variable MAXDAW_MEDIA_DIR is set: it wins.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `inProject` | boolean | `false` | Instead of root: keep audio in the project folders |
+| `root` | path |  | The folder, e.g. E:/MaxDaw Media; created when missing |
+
+```
+maxdaw media.set --root "E:/MaxDaw Media"
+maxdaw media.set --inProject
 ```
 
 ## metronome
@@ -1535,7 +1591,7 @@ maxdaw project.info
 
 Start a new empty project (optionally saved to a directory right away). *(not allowed in batch)*
 
-Replaces the open project and clears the undo history.
+Replaces the open project and clears the undo history. Without a name it is called like its folder, from the first save on. Returns {name, dir?, discardedUnsavedChanges?}. E_STATE for an agent while the human works on a project in this MaxDaw's window: use one of your own (--instance <name>; over MCP the `instance` of maxdaw_run), ask them to save and close the window, or pass discard=true to replace theirs.
 
 | Param | Type | Default | Description |
 |---|---|---|---|
@@ -1557,10 +1613,12 @@ maxdaw project.new --name Waltz --bpm 96 --timeSig 3/4 --dir C:/Music/Waltz
 
 Open the project stored in a directory. *(not allowed in batch)*
 
+Returns {name, dir, tracks, clips, alreadyOpen?, discardedUnsavedChanges?, alsoOpenIn?, warnings?}. warnings names recordings and samples that are not there, which play as silence. A built-in sampler whose file is gone from a folder of this song plays the one of that name from where the project keeps its audio now. For an agent, a project that another running MaxDaw has open is E_STATE, naming the instance: work there (--instance <name>; over MCP the `instance` of maxdaw_run). With discard=true it opens here too: alsoOpenIn then names the others, and the second one to save gets E_STATE. While the human works on a project in this MaxDaw's window, an agent that opens the same one gets alreadyOpen: true: nothing is loaded again, and what is not saved yet stays. Another one is E_STATE for an agent then: use a MaxDaw of your own, show it to them with 'maxdaw open <folder>', ask them to save and close the window, or pass discard=true to replace theirs.
+
 | Param | Type | Default | Description |
 |---|---|---|---|
 | `dir` | path | required | Project directory (contains project.json) |
-| `discard` | boolean | `false` | Drop unsaved changes of the current project |
+| `discard` | boolean | `false` | Drop unsaved changes of the current project; also: open it although another MaxDaw has it |
 
 ```
 maxdaw project.open --dir C:/Music/Demo
@@ -1574,6 +1632,21 @@ Returns {"text": ...}; the CLI prints it raw with --text. First line: project fa
 
 ```
 maxdaw project.overview --text
+```
+
+### project.prepare
+
+Give project folders their launcher and .gitignore without opening them. *(long-running, not allowed in batch)*
+
+Writes what is missing: .gitignore and .gitattributes (never changed once they exist), 'Open in MaxDaw.exe' (a double-click opens the project) and .maxdaw/open.ini for it. Saving does the same for the open project; this is for collections made before. Returns {prepared, folders, problems?}. Skips links and hidden folders.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `dir` | path |  | Project folder, or with recursive a folder of projects; default: the open project |
+| `recursive` | boolean | `false` | Every MaxDaw project in dir and the folders below it |
+
+```
+maxdaw project.prepare --dir C:/Music --recursive
 ```
 
 ### project.redo
@@ -1592,7 +1665,7 @@ maxdaw project.redo
 
 Re-read project.json from disk after editing it by hand (undoable).
 
-Afterwards the project counts as saved (dirty=false), since it equals the file.
+Returns {changed, tracks, clips, warnings?}; warnings names recordings and samples that are not there. Afterwards the project counts as saved (dirty=false), since it equals the file. Plugins keep their present sound unless their file in plugin-state/ changed on disk too: then they take that one over, which undo does not take back.
 
 ```
 maxdaw project.reload
@@ -1602,11 +1675,13 @@ maxdaw project.reload
 
 Save the project (pass dir the first time, or to save a copy elsewhere). *(not allowed in batch)*
 
-Writes project.json and plugin state. Saving to a new dir also copies referenced audio.
+Writes project.json and plugin state, and once .gitignore, .gitattributes and 'Open in MaxDaw.exe' (a double-click opens the project), so the folder can go into Git: version.save does that. Saving to a new dir makes a copy with the audio it uses, which is the open project from then on: for an agent that is E_STATE while the human works on the project in this MaxDaw's window. A project without a name takes that of its folder. Returns {dir, file, media?, missing?, problems?}: media is the project's folder for audio and exports when a media folder is set (media.info); missing lists audio the copy names but that was nowhere to be found; problems what could not be written next to the project. E_IO, with nothing written, when the audio of a copy is on a drive that is not connected (allowMissing=true saves it all the same). E_STATE, with nothing written, when project.json or a plugin's sound was changed on disk since it was opened or saved here (by Git, another MaxDaw, an editor): project.reload takes over what is there, overwrite=true replaces it; and when dir holds another project, unless overwrite=true.
 
 | Param | Type | Default | Description |
 |---|---|---|---|
+| `allowMissing` | boolean | `false` | Save a copy although the drive with its audio is not connected |
 | `dir` | path |  | Target directory; default: where the project lives |
+| `overwrite` | boolean | `false` | Replace a project.json changed on disk meanwhile, or the other project in dir |
 
 ```
 maxdaw project.save
@@ -1632,8 +1707,10 @@ maxdaw project.undo --steps 3
 
 Bounce the project to an audio file, offline, and measure the result. *(long-running, not allowed in batch)*
 
-Faster than realtime, deterministic, no audio device needed; realtime playback stops while it runs. Default range: project start to the end of the last clip, plus a tail that ends once the mix has stayed below -60 dBFS for 0.25 s (the level the silence analysis uses; 0.05 s of it is kept, faded out), at most 30 s: tailTruncated=true and a warning naming the tracks still sounding when it hit 30 s. tailSec fixes the tail instead. Plugin latency is compensated. Default file: <project>/renders/<name>.wav (a temp folder for an unsaved project); it is overwritten.
-Result: file, durationSec, peakDb, truePeakDb, rmsDb, crestDb, lufs (integrated, BS.1770), dcOffset, clipping, silent, silence{leadingSec,trailingSec,regions}, loudness{stepSec,lufs[]}, spectrum{subDb..highDb: share of the energy per band, bandRmsDb{sub..high}: absolute band levels, centroidHz}, stereo{correlation,width,balanceDb}, perTrack{id:{peakDb, rmsDb (over the whole render), activeSec, activeRmsDb (over the part where the track sounds, above -60 dBFS), silent, notes? (MIDI notes in the range), silentNotes?, tailSec? (how long it sounded after the range), soundingAtEnd?}} (post-fader), stems{id:file}, warnings, waitedSec.
+Faster than realtime, deterministic, no audio device needed; realtime playback stops while it runs. Default range: project start to the end of the last clip, plus a tail that ends once the mix has stayed below -60 dBFS for 0.25 s (the level the silence analysis uses; 0.05 s of it is kept, faded out), at most 30 s: tailTruncated=true and a warning naming the tracks still sounding when it hit 30 s. tailSec fixes the tail instead. Plugin latency is compensated.
+Default file: renders/<project name>.wav in the project's media folder (media.info; <project>/renders without one; a temp folder for an unsaved project). A file of that name is replaced once the new one is complete; keepPrevious moves it to history/<name> <date it was written>.wav in the media folder first (stems too) and returns it as previous.
+While it runs the project is locked for everybody: commands that change the project, a plugin or the transport fail with E_STATE; reads, comments and saving work, and a second render waits. render.status tells how far it is, render.cancel stops it (this command then fails with E_CANCELLED and no file is written). A recording in progress is stopped first and its take kept, so the file has it.
+Result: file, durationSec, peakDb, truePeakDb, rmsDb, crestDb, lufs (integrated, BS.1770), dcOffset, clipping, silent, silence{leadingSec,trailingSec,regions}, loudness{stepSec,lufs[]}, spectrum{subDb..highDb: share of the energy per band, bandRmsDb{sub..high}: absolute band levels, centroidHz}, stereo{correlation,width,balanceDb}, perTrack{id:{peakDb, rmsDb (over the whole render), activeSec, activeRmsDb (over the part where the track sounds, above -60 dBFS), silent, notes? (MIDI notes in the range), silentNotes?, tailSec? (how long it sounded after the range), soundingAtEnd?}} (post-fader), stems{id:file}, previous?, warnings, waitedSec.
 warnings name what could not be played: plugins that did not load, a track with notes that rendered silent (no patch loaded, samples still loading), notes played alone that made no sound (outside the loaded patch's range, CC1/CC11 at 0), a tail cut at 30 s.
 Sample players (BBC Symphony Orchestra, Kontakt, ...) stream their samples in for a while after loading: the render first processes silence until every third-party instrument has been loaded for its settle time (12 s by default, 0 for built-in devices and effects; an instrument.save settleSec overrides it) and reports that wait as waitedSec. plugin.slots shows settlingSec for instruments still settling. Progress (waiting, rendering, writing) goes to the caller as it happens.
 
@@ -1642,11 +1719,13 @@ Sample players (BBC Symphony Orchestra, Kontakt, ...) stream their samples in fo
 | `analyze` | boolean | `true` | Include the measurements (false: just durationSec, peakDb, perTrack) |
 | `bitDepth` | integer | `24` | 16 or 24; 32 = float (WAV only); min 16; max 32 |
 | `end` | number |  | End beat of the range (default: end of the last clip) |
-| `file` | path |  | Output file (default: <project>/renders/<name>.<format>) |
+| `file` | path |  | Output file (default: renders/<project name>.<format> in the media folder) |
 | `format` | wav \| flac |  | File format (default: from the file extension, else wav) |
+| `keepPrevious` | boolean | `false` | Move the file this export replaces to the media folder's history/ first |
 | `loudnessStepSec` | number |  | Fixed step of the loudness curve in seconds, e.g. 1 (default: at most 64 points); min 0.1; max 60 |
 | `normalize` | boolean | `false` | Scale the mix (and stems, by the same gain) to peak at normalizePeakDb |
 | `normalizePeakDb` | number | `-1` | Peak level for normalize, in dBFS; min -60; max 0 |
+| `ref` | string |  | Your own name for this export, so that render.cancel --ref stops this one and no other |
 | `sampleRate` | number |  | Render sample rate in Hz (default: the project's); min 8000; max 384000 |
 | `settleSec` | number |  | Seconds every third-party instrument must have been loaded before the range is rendered, replacing each one's own settle time for this call (0 = do not wait); min 0; max 60 |
 | `spectrogram` | path |  | Also write a spectrogram of the mix to this PNG file (1200x400) |
@@ -1659,6 +1738,36 @@ Sample players (BBC Symphony Orchestra, Kontakt, ...) stream their samples in fo
 maxdaw render
 maxdaw render --file mix.wav --start 0 --end 32 --spectrogram mix.png
 maxdaw render --tracks '["*"]' --format flac --normalize
+maxdaw render --keepPrevious
+```
+
+## render
+
+### render.cancel
+
+Stop an export that runs or waits; nothing is written.
+
+Returns {cancelling, id, by} at once; the export stops within moments (render.status shows it), its render command fails with E_CANCELLED, and the file it would have replaced stays as it was. Without params it is your own export (the one started under your name), else the one that runs, else the only one that waits for its turn. E_STATE when there is none.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `id` | integer |  | The export to stop: an id from render.status; min 1 |
+| `ref` | string |  | The export to stop: the ref its render was given |
+
+```
+maxdaw render.cancel
+maxdaw render.cancel --id 3
+```
+
+### render.status
+
+How far the running export is, or how the last one ended.
+
+Answers at once, also while an export runs: {active, id, percent, message, file, by, byKind, elapsedSec, text}, text being all of it in readable lines. Once it has ended: active=false, outcome (done, cancelled, failed), durationSec of the audio when done, error when failed. Without an id, nothing has been exported since this host started. waiting lists the exports that wait for another render or an analysis to end: {id, by, byKind, message, elapsedSec}; they do not lock the project yet.
+
+```
+maxdaw render.status
+maxdaw render.status --text
 ```
 
 ## selftest
@@ -2053,7 +2162,7 @@ maxdaw ui.pianoroll.snapshot --clip c1 --file roll.png --width 900 --height 300 
 
 Write a PNG of the MaxDaw window (or one pane) so an agent can see it.
 
-Works on a headless host too: the window is then created off screen (default 1600x900; width and height apply only while it is hidden). target=mixer, target=pianoroll and target=comments switch the lower pane to that view first; 'clip' opens a MIDI clip in the piano roll; target=dialog captures the dialog window opened last. fit=true zooms the arrange view to the whole song and bars="9-16" to those bars, both with track rows as low as needed to show every track, down to their minimum height (this changes the window's zoom and scroll, as View > Zoom to fit does); the result then lists 'tracksInView' and says 'allTracksInView' (false with more tracks than fit: some 14 in the default 1600x900 window with the mixer open; a taller window shows more). Read the PNG to check the result of your edits the way the human sees them.
+Works on a headless host too: the window is then created off screen (default 1600x900; width and height apply only while it is hidden). target=mixer, target=pianoroll and target=comments switch the lower pane to that view first; 'clip' opens a MIDI clip in the piano roll; target=dialog captures the dialog window opened last (ui.showDialog opens one). fit=true zooms the arrange view to the whole song and bars="9-16" to those bars, both with track rows as low as needed to show every track, down to their minimum height (this changes the window's zoom and scroll, as View > Zoom to fit does); the result then lists 'tracksInView' and says 'allTracksInView' (false with more tracks than fit: some 14 in the default 1600x900 window with the mixer open; a taller window shows more). Read the PNG to check the result of your edits the way the human sees them. 'exportCard' (waiting, running, finished or failed) in the result says that an export's card covers the window; the other targets show their part of it uncovered.
 
 | Param | Type | Default | Description |
 |---|---|---|---|
@@ -2089,6 +2198,22 @@ maxdaw ui.showComment --id n12
 maxdaw ui.showComment --id n12 --thread false
 ```
 
+### ui.showDialog
+
+Open one of the window's dialogs for the human (or for a screenshot). *(long-running, not allowed in batch)*
+
+export: Export audio; versions: the project's versions, saving one and going back to one; media: the media folder, where audio and exports are kept, and the drives; devices: audio and MIDI devices; plugins: the plugin browser; log: the command log. Point the human there when the choice is theirs, such as a media folder on another SSD. Returns once the dialog shows its data, so ui.screenshot target=dialog can follow at once; windowVisible=false means that nobody sees the window (host.showWindow shows it, with the dialog). close=true closes the dialog.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `dialog` | export \| versions \| media \| devices \| plugins \| log | required | Which one |
+| `close` | boolean | `false` | Close it instead |
+
+```
+maxdaw ui.showDialog --dialog media
+maxdaw ui.showDialog --dialog versions --close
+```
+
 ### ui.timeSelection
 
 Highlight a range in the window (the selection a new comment is anchored to).
@@ -2118,4 +2243,50 @@ Version of the running host and of the project format.
 
 ```
 maxdaw version
+```
+
+## version
+
+### version.list
+
+The versions of the project, newest first. *(long-running, not allowed in batch)*
+
+Returns {repo, branch, unsaved, versions: [{commit, date, by, message}], text, formerFolder?}; --text prints one line per version. Only commits that changed this project count, whatever else the repository holds. unsaved: the project is not the same as its last version. repo is null before the first version.save. formerFolder: the project's folder had this name in the repository before, and its older versions are there; to restore one, give the folder that name again.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `limit` | integer | `20` | Maximum number of versions; min 1; max 1000 |
+
+```
+maxdaw version.list --text
+```
+
+### version.restore
+
+Go back to a version of the project; the present state is kept as one. *(long-running, not allowed in batch)*
+
+First keeps the present state as a version ("Before restoring <commit>") when it differs from the last one, then puts project.json (comments included) and plugin-state/ back as they were, opens them (fresh undo history) and keeps the result as the newest version ("Restore <commit>: ..."). Nothing is lost, so a restore can itself be undone by restoring 'backup'. Audio files are not versioned: one deleted from the media folder since stays missing. Built-in samplers play their samples from where the project keeps them now. Returns {commit, restored, message, backup?, warning?}; warning also names recordings and samples that are not there. changed: false when the project already was like that. E_STATE like version.save. Repository hooks do not run.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `commit` | string | required | The version: a commit from version.list |
+| `overwrite` | boolean | `false` | Keep the project as it is here, although its files changed on disk meanwhile |
+
+```
+maxdaw version.restore --commit 3fa2c1d
+```
+
+### version.save
+
+Save the project and keep it as a version (a Git commit). *(long-running, not allowed in batch)*
+
+Saves the project, then commits project.json, plugin-state/, .gitignore and .gitattributes of the project folder, and nothing else: other work in the same repository stays as it is, staged or not. Without a repository around the folder one is created in it (created: true). Audio and exports are never committed; they live in the media folder (media.info). An agent's version carries its own name, a human's the git identity of this computer. Never pushes and never changes branches; commits are not signed. Programs that a repository names do not run: hooks (not the user's global ones either), filters other than Git LFS, external diffs; when such a filter is meant for one of the project's files (git-crypt, say) this is E_STATE and nothing is written. Returns {commit, message, files, repo, branch, created?, problems?}, or {changed: false, commit, problems?} when nothing changed since the last version; problems as in project.save. E_STATE while a merge or rebase is unfinished, with no branch checked out, or when the project's files were changed on disk since it was opened or saved here (after a git pull, say): project.reload takes over what is there.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `message` | string | required | What is new, in a few words |
+| `overwrite` | boolean | `false` | Keep the project as it is here, although its files changed on disk meanwhile |
+
+```
+maxdaw version.save --message "Bridge with strings"
 ```

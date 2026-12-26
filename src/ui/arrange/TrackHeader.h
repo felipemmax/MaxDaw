@@ -42,6 +42,8 @@ class TrackHeader final : public juce::Component {
 
   const Track* track() const { return shell_.project().findTrack(trackId_); }
   void setFlag(const char* key, bool value);
+  void commit(const char* key, double value);  // a slider was moved
+  void endGesture();
   void showContextMenu();
   void addCommentItems(juce::PopupMenu& menu);
   void showTrackComments();

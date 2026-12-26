@@ -1,7 +1,17 @@
 #include "core/util/Files.h"
 
+#include <algorithm>
+#include <cstdint>
+#include <cstdio>
 #include <fstream>
 #include <system_error>
+
+#if defined(_WIN32)
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 #include "core/commands/CommandError.h"
 
@@ -25,7 +35,7 @@ Container readAll(const std::filesystem::path& path) {
   return data;
 }
 
-void writeAtomic(const std::filesystem::path& path, const char* data, std::size_t size) {
+void writeAtomic(const std::filesystem::path& path, const char* data, std::size_t size, Flush flush) {
   std::filesystem::path temp = path;
   temp += ".tmp";
   {
@@ -35,12 +45,15 @@ void writeAtomic(const std::filesystem::path& path, const char* data, std::size_
     out.flush();
     if (!out) throw CommandError(errc::io, "Failed writing file: " + toUtf8(path));
   }
-  std::error_code ec;
-  std::filesystem::rename(temp, path, ec);
-  if (ec) {
+  try {
+    if (flush == Flush::ToDisk) flushToDisk(temp);
+    std::error_code ec;
+    std::filesystem::rename(temp, path, ec);
+    if (ec) throw CommandError(errc::io, "Cannot replace file " + toUtf8(path) + ": " + ec.message());
+  } catch (const CommandError&) {
     std::error_code ignored;
     std::filesystem::remove(temp, ignored);
-    throw CommandError(errc::io, "Cannot replace file " + toUtf8(path) + ": " + ec.message());
+    throw;
   }
 }
 
@@ -61,12 +74,95 @@ std::vector<std::uint8_t> readBytes(const std::filesystem::path& path) {
   return readAll<std::vector<std::uint8_t>>(path);
 }
 
-void writeTextAtomic(const std::filesystem::path& path, std::string_view text) {
-  writeAtomic(path, text.data(), text.size());
+void writeTextAtomic(const std::filesystem::path& path, std::string_view text, Flush flush) {
+  writeAtomic(path, text.data(), text.size(), flush);
 }
 
-void writeBytesAtomic(const std::filesystem::path& path, const std::vector<std::uint8_t>& bytes) {
-  writeAtomic(path, reinterpret_cast<const char*>(bytes.data()), bytes.size());
+void writeBytesAtomic(const std::filesystem::path& path, const std::vector<std::uint8_t>& bytes, Flush flush) {
+  writeAtomic(path, reinterpret_cast<const char*>(bytes.data()), bytes.size(), flush);
+}
+
+void copyFile(const std::filesystem::path& from, const std::filesystem::path& to) {
+  // Not just ".part": an export may be writing that one for a file of the same name.
+  std::filesystem::path temp = to;
+  temp += ".copy.part";
+  std::error_code ec;
+  createDirectories(to.parent_path());
+  std::filesystem::copy_file(from, temp, std::filesystem::copy_options::overwrite_existing, ec);
+  try {
+    if (ec) throw CommandError(errc::io, "Cannot copy " + toUtf8(from) + " to " + toUtf8(to) + ": " + ec.message());
+    // The copy of a write-protected file is one too, and could not be flushed or replaced.
+    std::filesystem::permissions(temp, std::filesystem::perms::owner_write, std::filesystem::perm_options::add, ec);
+    flushToDisk(temp);
+    if (!renameNoReplace(temp, to)) throw CommandError(errc::io, "Cannot create " + toUtf8(to) + "; does it exist already?");
+  } catch (const CommandError&) {
+    std::filesystem::remove(temp, ec);
+    throw;
+  }
+}
+
+std::string contentHash(const std::filesystem::path& file) {
+  std::ifstream in(file, std::ios::binary);
+  if (!in) throw CommandError(errc::io, "Cannot open file for reading: " + toUtf8(file));
+  std::uint64_t hash = 14695981039346656037ull;  // FNV-1a
+  std::vector<char> block(std::size_t{1} << 20);
+  while (in) {
+    in.read(block.data(), static_cast<std::streamsize>(block.size()));
+    for (std::streamsize i = 0; i < in.gcount(); ++i) hash = (hash ^ static_cast<unsigned char>(block[static_cast<std::size_t>(i)])) * 1099511628211ull;
+  }
+  if (in.bad()) throw CommandError(errc::io, "Failed reading file: " + toUtf8(file));
+  char digits[8];
+  std::snprintf(digits, sizeof digits, "%06x", static_cast<unsigned>((hash ^ (hash >> 24) ^ (hash >> 48)) & 0xffffffu));
+  return digits;
+}
+
+bool renameNoReplace(const std::filesystem::path& from, const std::filesystem::path& to) {
+#if defined(_WIN32)
+  return MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_WRITE_THROUGH) != 0;
+#else
+  if (::link(from.c_str(), to.c_str()) != 0) return false;
+  ::unlink(from.c_str());
+  return true;
+#endif
+}
+
+void flushToDisk(const std::filesystem::path& file) {
+#if defined(_WIN32)
+  const HANDLE handle = CreateFileW(file.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+  const bool flushed = handle != INVALID_HANDLE_VALUE && FlushFileBuffers(handle) != 0;
+  if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle);
+#else
+  const int handle = ::open(file.c_str(), O_RDWR);
+  const bool flushed = handle >= 0 && ::fsync(handle) == 0;
+  if (handle >= 0) ::close(handle);
+#endif
+  if (!flushed) throw CommandError(errc::io, "Cannot finish writing " + toUtf8(file));
+}
+
+std::string nameKey(const std::filesystem::path& path) {
+  std::filesystem::path normal = path.lexically_normal();
+#if defined(_WIN32)
+  std::wstring name = normal.generic_wstring();
+  if (!name.empty()) {
+    const int size = static_cast<int>(name.size());
+    std::wstring lower(name.size(), L'\0');
+    if (LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_LOWERCASE, name.data(), size, lower.data(), size, nullptr, nullptr, 0) == size)
+      name = std::move(lower);
+  }
+  return toUtf8(std::filesystem::path(name));
+#else
+  return toUtf8(normal);
+#endif
+}
+
+bool staysInside(std::string_view relative) {
+  const std::filesystem::path path = fromUtf8(relative);
+  if (path.empty() || path.has_root_name() || path.has_root_directory()) return false;
+  return std::none_of(path.begin(), path.end(), [](const std::filesystem::path& part) {
+    // Windows ignores spaces and dots at the end of a name: ".. " may be "..".
+    const std::string name = toUtf8(part);
+    return name != "." && !name.empty() && name.find_last_not_of(" .") == std::string::npos;
+  });
 }
 
 void createDirectories(const std::filesystem::path& path) {

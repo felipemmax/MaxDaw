@@ -32,6 +32,7 @@ void registerDeviceCommands(CommandRegistry& registry, Engine& engine) {
     });
     spec.examples = {"maxdaw device.audio.set --output \"Speakers (Realtek(R) Audio)\" --bufferSize 256",
                      "maxdaw device.audio.set --output none"};
+    spec.lockedByExport = true;
     registry.add(std::move(spec), [&engine](CommandContext&, const json& params) {
       if (params.empty())
         throw CommandError(errc::invalid, "device.audio.set: nothing to change",
@@ -81,6 +82,7 @@ void registerDeviceCommands(CommandRegistry& registry, Engine& engine) {
         schema::boolean("enabled", "Whether the input feeds armed tracks").required(),
     });
     spec.examples = {"maxdaw device.midi.set --input \"MPK mini Plus\" --no-enabled"};
+    spec.lockedByExport = true;
     registry.add(std::move(spec), [&engine](CommandContext&, const json& params) {
       return deviceHub(engine).setMidiInputEnabled(params.at("input").get<std::string>(),
                                                    params.at("enabled").get<bool>());

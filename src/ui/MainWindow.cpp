@@ -38,14 +38,46 @@ class MainWindow final : public juce::DocumentWindow {
 
   void closeButtonPressed() override { content_->requestClose(); }
 
+  ui::MainComponent& content() { return *content_; }
+
+  bool deferQuit() {
+    if (!everShown_ || !content_->hasSomethingToLose()) return false;
+    setVisible(true);
+    setMinimised(false);
+    toFront(true);
+    content_->askBeforeQuit();
+    return true;
+  }
+
+  void visibilityChanged() override {
+    juce::DocumentWindow::visibilityChanged();
+    // ui.screenshot makes a window that nobody sees.
+    if (isVisible()) everShown_ = true;
+    // Afterwards: who shows the window brings it to the front next, and its dialogs belong
+    // in front of it.
+    juce::MessageManager::callAsync([content = juce::Component::SafePointer<ui::MainComponent>(content_)] {
+      if (content != nullptr) content->placeTools();
+    });
+  }
+
  private:
   ui::MainComponent* content_ = nullptr;
+  bool everShown_ = false;
 };
 
 }  // namespace
 
 std::unique_ptr<juce::DocumentWindow> createMainWindow(const UiContext& context) {
   return std::make_unique<MainWindow>(context);
+}
+
+bool deferQuit(juce::DocumentWindow& window) {
+  auto* main = dynamic_cast<MainWindow*>(&window);
+  return main != nullptr && main->deferQuit();
+}
+
+void showAgentResult(juce::DocumentWindow& window, const json& result) {
+  if (auto* main = dynamic_cast<MainWindow*>(&window)) main->content().showAgentResult(result);
 }
 
 }  // namespace maxdaw

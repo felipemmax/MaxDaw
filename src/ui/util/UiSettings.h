@@ -24,11 +24,17 @@ class UiSettings {
   void setUserName(const std::string& name);
   static std::string defaultUserName();
 
+  // Whether the export dialog comes up with "Keep the previous version" ticked: as it was
+  // left. Setting it saves.
+  bool keepsPreviousExport() const { return keepPreviousExport_; }
+  void setKeepsPreviousExport(bool keep);
+
  private:
   void save() const;
   std::vector<std::string> recent_;
   std::string userName_;
   bool userNameSet_ = false;  // false: userName_ is the OS default and is not written
+  bool keepPreviousExport_ = false;
 };
 
 }  // namespace maxdaw::ui

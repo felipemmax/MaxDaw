@@ -26,6 +26,7 @@ void registerTransportCommands(CommandRegistry& registry, Engine& engine) {
         schema::boolean("loop", "Loop the bars given (or switch the existing loop region on)").def(false),
     });
     spec.examples = {"maxdaw transport.play", "maxdaw transport.play --from 16", "maxdaw transport.play --bars 12-13 --loop"};
+    spec.lockedByExport = true;
     registry.add(std::move(spec), [&engine](CommandContext& context, const json& params) {
       Transport& transport = transportOf(engine);
       std::optional<double> from;
@@ -72,6 +73,7 @@ void registerTransportCommands(CommandRegistry& registry, Engine& engine) {
     spec.params = schema::object({schema::num("beat", "Quarter-note beat from project start").min(0),
                                   schema::integer("bar", "Bar number, 1-based").min(1).max(100000)});
     spec.examples = {"maxdaw transport.seek --beat 8", "maxdaw transport.seek --bar 5"};
+    spec.lockedByExport = true;
     registry.add(std::move(spec), [&engine](CommandContext& context, const json& params) {
       if (params.contains("beat") == params.contains("bar"))
         throw CommandError(errc::invalid, "transport.seek needs exactly one of 'beat' and 'bar'",
@@ -108,6 +110,7 @@ void registerTransportCommands(CommandRegistry& registry, Engine& engine) {
         schema::integer("countInBars", "Bars of count-in before 'from' (default: the metronome.set value)").min(0).max(8),
     });
     spec.examples = {"maxdaw transport.record --from 0 --countInBars 1"};
+    spec.lockedByExport = true;
     registry.add(std::move(spec), [&engine](CommandContext&, const json& params) {
       Transport& transport = transportOf(engine);
       transport.recordFrom(

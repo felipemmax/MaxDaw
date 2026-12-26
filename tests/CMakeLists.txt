@@ -16,7 +16,13 @@ function(maxdaw_add_tests target dir prefix)
 endfunction()
 
 maxdaw_add_tests(maxdaw_core_tests core core maxdaw_core maxdaw_juce_base)
+if(TARGET maxdaw-open)
+  add_dependencies(maxdaw_core_tests maxdaw-open)  # the tests of saving look for the launcher next to them
+endif()
 maxdaw_add_tests(maxdaw_engine_tests engine engine maxdaw_engine)
+# ui clicks through the real window, which is never shown.
+maxdaw_add_tests(maxdaw_ui_tests ui ui maxdaw_ui)
+target_sources(maxdaw_ui_tests PRIVATE core/TestEnvironment.cpp)  # away from the user's data and git configuration
 
 # e2e drives the real binaries, so they must be built first. Every test case uses
 # its own instance name and data directory, so they can run in parallel.

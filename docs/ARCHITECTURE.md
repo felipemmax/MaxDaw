@@ -14,8 +14,9 @@ the same change.
 2. **Token-efficient I/O.** Short stable ids (`t1`, `c4`, `p2`), compact note notation,
    terse results, errors that carry a `hint`. Never make an agent read what it did not
    ask for.
-3. **Text project format.** A project is a directory with a diffable `project.json`.
-   Agents may edit it directly and call `project.reload`.
+3. **Text project format.** A project is a directory with a diffable `project.json`, made for
+   Git; audio lives outside it (section 6). Agents may edit it directly and call
+   `project.reload`.
 4. **Agents cannot hear.** Rendering returns measurements (peak, RMS, LUFS, silence,
    clipping, per-track levels) and can emit ASCII piano rolls and PNG spectrograms.
 5. **Deterministic and headless.** Everything works with no window and no audio
@@ -27,8 +28,9 @@ the same change.
 
 | Binary | Subsystem | Role |
 |---|---|---|
-| `maxdaw-host.exe` | GUI | Owns the session, audio engine, plugins, RPC server, and the (optional) window. `--headless` starts without a window; `host.showWindow` opens it later on the same host and project. |
+| `maxdaw-host.exe` | GUI | Owns the session, audio engine, plugins, RPC server, and the (optional) window. Started by a client with `[--headless] [--instance <name>] [--project <dir>]` (`host.showWindow` opens the window later on the same host and project), or by a human with a project folder, its `project.json` or nothing ("Opening a project for the human" below). Ships as `MaxDaw-App.exe` too. |
 | `maxdaw.exe` | console | Thin client. CLI front-end and `maxdaw mcp` stdio MCP server. Links only `maxdaw_core`. Starts fast. Auto-starts the host when none is running. |
+| `maxdaw-open.exe` | GUI | The launcher: every save copies it into the project folder as `Open in MaxDaw.exe`, so it must sit next to `maxdaw-host.exe`. Plain Win32, about 240 KB, links nothing of MaxDaw or JUCE. |
 
 One host = one open project. The host writes a discovery file
 `<data>/instances/<instance>.json` = `{ "pid", "port", "token", "version", "startedAt" }`
@@ -47,9 +49,20 @@ after taking the lock and removes it once its discovery file is out (or it fails
 that marker names a live process, a client whose host lost the race waits for it as long as
 for its own (`startTimeoutMs`, 30 s), so loading a big project does not fail the race;
 without it the client retries for 5 s only.
+A host also writes `<data>/instances/<instance>.project` = `{ "pid", "startedAt", "dir",
+"name", "opened" }`, the project it has open, before it begins to load it. `opened` counts the
+projects that took each other's place in it (`Session::projectNumber`): the MCP server compares it
+between two calls and refuses to go on in another one. The file of a saved project stays when the host
+ends, to say where it was saved last; without its process it counts for nothing else. `maxdaw host list` and
+`host.list` read these files (`[{instance, pid, project, dir, version}]`), so nobody has to ask
+every host. An agent's `project.open` of a project that another host has open, or is starting with,
+is `E_STATE` and names that instance. A host that does not answer does not count. `discard=true`
+opens it all the same; the result then names the others (`alsoOpenIn`).
 
 `<data>` is the per-user data root `<home>/.maxdaw` (`%USERPROFILE%\.maxdaw` on Windows):
-`instances/`, `plugin-cache.json`, `instruments/`. It is deliberately not under
+`instances/`, `plugin-cache.json`, `instruments/`, `settings.json` (`mediaRoot` and
+`formerMediaRoots`, section 6) and `apps.txt` (the MaxDaw programs that ran on this computer;
+the launcher starts the first that is still there). It is deliberately not under
 `%APPDATA%`, which Windows redirects per packaged (MSIX) app, so an agent running inside
 such an app and a host started from a normal shell would never find each other.
 `MAXDAW_DATA_DIR` replaces the data root (tests use it to stay away from the user's hosts
@@ -60,6 +73,49 @@ host (`exportAbsoluteDataDirectory`), since the host runs in another directory.
 The CLI starts the host detached with the data root as its working directory: the host
 outlives the client and must not sit in (and on Windows lock) the caller's directory.
 Consequently **paths sent to the host must be absolute** (see `schema::path` in section 5).
+
+### Opening a project for the human
+
+A double-click on `Open in MaxDaw.exe`, a folder dropped on `MaxDaw-App.exe` and `maxdaw open
+<folder>` all end in `openForHuman` (`host/OpenRequest.h`). Nobody's open work is replaced and
+a project is never open twice:
+
+1. a host of this data root has the project open: its window comes to the front;
+2. else the instance asked for (`default`) is not running: this process becomes it;
+3. else it runs but is unused (never saved, no change, no track): it opens the project;
+4. else this process becomes a new instance named after the project (`Song-63474b`, always the
+   same for the same folder).
+
+A per-project lock (`projectLockName`) lets one process at a time look, and hosts that are
+starting or loading are waited for, so impatient double-clicks end in one window. Errors reach
+the human as message boxes, and `maxdaw open` as JSON.
+
+**Whose project is open.** While the window is on screen, the project in it is the human's from
+the moment they did something there: started or showed the window (also from outside, as above),
+opened or created a project in it, or edited, saved, played or recorded it. It ends when the window
+is closed. An
+untouched empty project (no folder, no track, no change) is nobody's: an agent may put another one
+in its place, which is then the human's to go on with. The host keeps this in
+`Session::heldByHuman` (`HostApplication::humanActed`).
+
+While it is the human's, agents work in it freely (edit, save, render), but do not take it away.
+For them `project.new`, `project.open` of another folder and `host.quit` are `E_STATE` unless
+`discard=true`, saved or not; the error says when there are unsaved changes, and a result that
+dropped some has `discardedUnsavedChanges: true`. `host.hideWindow` always is `E_STATE`, and so is
+`project.save --dir` to another folder: the copy would take its place. `project.open` of the project
+that is open joins the human instead of loading it again (`alreadyOpen: true`). No hint of these
+errors may lead to a second host on the same project. The ways out they name are an instance of
+one's own (over MCP the `instance` of `maxdaw_run`) and asking the human to save and close the
+window (`core/commands/HumansProject.h`).
+
+**The launcher trusts nothing in the project folder**, which may be a clone of a stranger's
+repository. It starts the first program that exists of: `apps.txt` of the data root, `apps.txt`
+of the default data root (unless `MAXDAW_DATA_DIR` is set), and `app=` in the project's
+`.maxdaw/open.ini`. That file (`app=`, `data=`, `seal=`) counts only when its seal, made with
+the user's own Windows key (DPAPI), opens on this computer: a hand-written one has no effect.
+Only `maxdaw-host.exe` and `MaxDaw-App.exe` outside the project folder are ever started, and
+DLLs load from System32 only. A host the human opened goes first in `apps.txt`; one an agent
+started is only appended, so agents do not decide which MaxDaw opens the human's projects.
 
 ### RPC
 
@@ -97,7 +153,8 @@ skips them. `RpcClient::call(..., onProgress)` hands them to a callback. The CLI
 them on stderr, as one line rewritten in place when stderr is a terminal, or as JSON
 lines `{"progress","message"}` (at most one a second) with `--progress` (stdout stays the result alone); the
 MCP server turns them into `notifications/progress` when the `tools/call` carried
-`_meta.progressToken`; the GUI's render dialog moves its progress bar.
+`_meta.progressToken`. The window does not depend on them: it polls
+`RenderService::exportStatus`, so it shows every export, whoever started it (section 8).
 
 ## 3. Source layout
 
@@ -109,15 +166,17 @@ scripts/test.ps1          run the tests through CTest
 scripts/gen-docs.ps1      regenerate docs/COMMANDS.md from the built host
 scripts/package.ps1, release-notes.ps1   release zip and notes (see CONTRIBUTING.md)
 src/core/                 lib maxdaw_core   (juce_core, juce_audio_basics, juce_events, nlohmann_json)
-  util/                   text, file and app-data-path helpers
+  util/                   text, files, app data paths and settings, drives, Git, child processes,
+                          verified file moves
   model/                  Project structs, JSON (de)serialisation, validation
   notation/               compact note notation parser/printer
   music/                  music theory and the clip/note operations shared by commands
-  session/                Session: project + undo + change broadcast + load/save + comment feed
+  session/                Session: project + undo + change broadcast + load/save + comment feed;
+                          MediaFolder (where audio lives), ProjectFolder and OpenInfo (.gitignore, launcher)
   commands/               CommandRegistry + all model-only commands (<Family>Commands.cpp)
     services/             one header per engine-facing interface (PluginService.h, ...)
   midi/                   Standard MIDI File import/export
-  rpc/                    protocol, RpcServer, RpcClient, instance discovery
+  rpc/                    protocol, RpcServer, RpcClient, instance discovery, RunningHost
 src/engine/               lib maxdaw_engine (juce_audio_processors, _devices, _formats, _utils, _dsp)
   Engine.h, EngineModules.h   the frame: owns one object per module, built by its factory
   plugins/                PluginHost: scan, cache, instantiate, state, params, editors,
@@ -125,15 +184,18 @@ src/engine/               lib maxdaw_engine (juce_audio_processors, _devices, _f
   graph/                  PlaybackGraph: immutable compiled snapshot of the project
   devices/                built-in instruments and effects (no third-party needed)
   io/                     DeviceHub, Transport, Recorder  (DeviceModule.cpp, TransportModule.cpp)
-  render/                 offline renderer + analysis (levels, LUFS, spectrogram)  (RenderModule.cpp)
+  render/                 offline renderer + analysis (levels, LUFS, spectrogram) and the export's
+                          files (ExportFiles)  (RenderModule.cpp)
   commands/               engine commands (<Family>Commands.cpp: plugin.*, transport.*, render, device.*, ...)
 src/ui/                   lib maxdaw_ui     (juce_gui_basics, juce_gui_extra)
   arrange/, pianoroll/, mixer/, transport/, comments/, dialogs/   the window's parts
-  util/                   Shell, CommandRunner, EngineMonitor, UiState, look and feel
+  ExportOverlay           the card that covers the window while an export runs
+  util/                   Shell, CommandRunner, EngineMonitor, UiState, TaskbarProgress, look and feel
   commands/               ui.* commands (registerUiCommands, called by the host)
-src/host/                 exe maxdaw-host
+src/host/                 exe maxdaw-host (OpenRequest: which host shows a project; Splash)
+src/launcher/             exe maxdaw-open ("Open in MaxDaw.exe")
 src/cli/                  exe maxdaw (CLI; mcp/ is the MCP server)
-tests/                    Catch2 tests: tests/core, tests/engine, tests/e2e
+tests/                    Catch2 tests: tests/core, tests/engine, tests/ui, tests/e2e
 docs/                     ARCHITECTURE.md (this contract), COMMANDS.md (generated), AGENT-GUIDE.md,
                           COLLABORATION.md, MCP.md, DEVELOPING.md
 AGENTS.md                 the entry point for every agent (CLAUDE.md, GEMINI.md, ... point to it)
@@ -166,16 +228,16 @@ Headers are included from the `src` root: `#include "core/model/Project.h"`.
 JUCE modules are compiled once per build directory into two static libraries:
 `maxdaw_juce_base` (juce_core, juce_audio_basics, juce_events — linked by `maxdaw.exe`
 and the core tests) and `maxdaw_juce_full` (those plus all audio and GUI modules —
-linked through `maxdaw_engine`). An executable links exactly one of them; `maxdaw_core`
-itself only uses the base modules' headers.
+linked through `maxdaw_engine`). An executable links exactly one of them (`maxdaw-open`: none);
+`maxdaw_core` itself only uses the base modules' headers.
 
 ## 4. Threading
 
 * **Main (message) thread**: owns the `Session`. Every command runs here unless its
   spec says `thread = Worker`. The RPC server reads on its own threads and marshals.
-* **Worker commands** (`render`, `analyze`, `plugin.scan`, `plugin.screenshot`, `selftest.plugins`,
-  `comment.wait`): over RPC
-  they run on the connection's thread so the UI stays live, and may report progress
+* **Worker commands** (`render`, `analyze`, `plugin.scan`, `plugin.screenshot`,
+  `selftest.plugins`, `comment.wait`, `media.*`, `version.*`, `project.prepare`,
+  `ui.showDialog`): over RPC they run on the connection's thread so the UI stays live, and may report progress
   (`CommandContext::progress`, section 2) from any thread. Rules, enforced where possible:
   * they read the model only through `Session::snapshotOnMainThread()` (a consistent copy);
   * they can never be `mutates` (`CommandRegistry::add` throws). To change the project, a
@@ -184,7 +246,12 @@ itself only uses the base modules' headers.
   * they cannot run inside `batch` (`E_STATE`): a batch is one transaction on the main thread;
   * called through `CommandRegistry::run` directly they run on the caller's thread, so the
     GUI starts them from a background thread, never from a mouse handler
-    (`CommandRunner::runAsync`, which also posts their progress to the message thread).
+    (`CommandRunner::runAsync` and `queryAsync`; `CommandRunner::work` tells how far one is).
+* **Exports** take turns on their own threads. `RenderService::exportStatus`, `waitingExports`,
+  `endedExports` and `cancelExport` may be called from any thread at any rate; `render.status`
+  and `render.cancel` answer while a render runs. A host that ends calls `RenderService::shutDown`
+  first: exports and analyses, running or waiting, then stop within moments with `E_CANCELLED`, since
+  joining the RPC threads they run on would wait for them.
 * **Audio thread**: reads only a `PlaybackGraph` snapshot, swapped in atomically by
   the main thread after each edit. It never locks, allocates or touches the model.
   Plugin instances outlive snapshots; they are owned by `PluginHost`.
@@ -197,7 +264,8 @@ using json = nlohmann::json;
 struct CommandError : std::runtime_error {      // thrown by handlers
   std::string code;   // "E_NOT_FOUND", "E_INVALID", "E_STATE", "E_IO", "E_PLUGIN", "E_UNSUPPORTED",
                       // plus "E_INTERNAL" (bug), and client-side "E_USAGE", "E_CONNECTION", "E_UNAUTHORIZED",
-                      // "E_TIMEOUT" (the client stopped waiting; the host may still finish)
+                      // "E_TIMEOUT" (the client stopped waiting; the host may still finish),
+                      // and "E_CANCELLED" (stopped on request: render.cancel)
   std::string hint;   // one actionable sentence, may be empty
 };
 
@@ -210,7 +278,8 @@ struct CommandSpec {
   json params;             // JSON Schema (type: object) — also drives CLI flags + MCP
   bool mutates = false;    // changes the project (creates an undo step)
   CommandThread thread = CommandThread::Main;
-  bool allowInBatch = true;  // false: project.new/open/save/undo/redo, host.quit, batch
+  bool allowInBatch = true;     // false: project.new/open/save/reload/undo/redo, host.quit, batch, ...
+  bool lockedByExport = false;  // refused while an export runs; always true for `mutates` (section 8)
   std::vector<std::string> examples;  // CLI lines
 };
 
@@ -227,12 +296,13 @@ class CommandRegistry {
 };
 ```
 
-`CommandRegistry::run` validates `params` against the schema (required keys, types,
-enums, unknown keys rejected with a "did you mean" hint) before calling the handler,
-wraps a mutating command in one `Session` transaction, and converts exceptions to
-`CommandError`. `CommandRegistry::add` throws `std::logic_error` (at startup, and in the
-tests) for a malformed spec, a duplicate name, a spec that is both `Worker` and `mutates`,
-and a top-level param with a reserved name (below).
+`CommandRegistry::run` validates `params` against the schema (required keys, types, enums,
+unknown keys rejected with a "did you mean" hint) before calling the handler, refuses a
+`lockedByExport` command while an export runs, wraps a mutating command in one `Session`
+transaction, and converts exceptions to `CommandError`. `CommandRegistry::add` throws
+`std::logic_error` (at startup, and in the tests) for a malformed spec, a duplicate name, a
+spec that is both `Worker` and `mutates`, and a top-level param with a reserved name
+(below).
 
 Schema rules every command follows (`core/commands/Schema.h`):
 
@@ -272,9 +342,14 @@ class Session {
   bool undo(); bool redo();
   class MergeScope;        // gesture coalescing: same key as the top undo step = same step
   class NoSavepointScope;  // nested transactions without savepoints (atomic batch)
-  // load/save/reloadFromDisk, isDirty, project directory
+  // newProject/load/save/reloadFromDisk, isDirty, heldByHuman, project directory
+  // save(dir, {overwrite, allowMissing}); mediaHome(), mediaDirectory(), resolvePath(), storeAudio()
   std::shared_ptr<const Project> snapshotOnMainThread() const;  // for Worker commands
-  struct Listener { virtual void projectChanged(const ChangeSet&, const Project& before) = 0; };
+  struct Listener {
+    virtual void projectChanged(const ChangeSet&, const Project& before) = 0;
+    virtual void projectWillLoad(const std::filesystem::path& directory) {}    // before anything changes
+    virtual void projectLoadFailed(const std::filesystem::path& directory) {}  // the session is as it was
+  };
   void addListener(Listener*); void removeListener(Listener*);
 };
 ```
@@ -305,6 +380,11 @@ Session guarantees:
 * **`dirty` means "differs from disk".** It is tied to the history position: undoing back
   to the saved state clears it, and `project.reload` leaves the project clean. Comments
   count too: the project is dirty while its comments differ from the saved ones.
+* **Nobody's work on disk is overwritten.** The session remembers what it last read or wrote;
+  when `project.json` or a plugin's state file was changed since by something else (Git,
+  another host, an editor), saving fails with `E_STATE` and writes nothing. `project.reload`
+  takes over what is there, plugin sounds included (undo does not bring those back);
+  `overwrite=true` replaces it. Saving into a folder that holds another project needs it too.
 
 Engine services are reached through an abstract interface declared in **core**
 (`core/commands/Services.h`) and implemented in **engine**, so core never includes
@@ -326,17 +406,35 @@ the playhead), a `Listener { transportChanged() }` for state changes and jumps, 
 `meterLevels()` for polled peak/RMS meters. Loop on/off, the loop region and the tempo are
 project state changed through commands; the transport has no setters for them.
 
+`RenderService` describes exports (`ExportStatus`: `id`, `active`, `fraction`, `message`,
+`file`, who asked, `ref`, `outcome`, `result`): `exportStatus()` is the one that runs, else
+the last; `waitingExports()` those queued; `endedExports(afterId)` the last few that ended, so
+a poller misses none; `cancelExport(id)` stops one, running or waiting.
+
 ## 6. Project model
 
-A project is a directory:
+A project is a directory made to be a Git repository, or to be inside one. The big files are
+in the **media folder**, on whatever drive the human chose for this computer:
 
 ```
-MySong/
+MySong/                         in Git:
   project.json
-  plugin-state/<slotId>.bin     opaque plugin state, referenced from project.json
-  audio/                        imported / recorded audio
-  renders/                      default render output
+  plugin-state/<slotId>.bin       opaque plugin state, referenced from project.json
+  .gitignore, .gitattributes      written once when missing, never touched again
+                                ignored by Git, of this computer:
+  Open in MaxDaw.exe              the launcher (section 2), refreshed when it differs
+  .maxdaw/                        open.ini for the launcher, media.json (below); hidden
+
+<media root>/<media id>/
+  audio/                        imported and recorded audio
+  renders/                      exports
+  history/                      older exports (render keepPrevious)
+  maxdaw-media.json             the project folder this one belongs to
 ```
+
+Without a media root, `audio/`, `renders/` and `history/` are in the project folder, where
+`.gitignore` keeps them (and stray `*.wav`, `*.flac`, ...) out of Git. `project.prepare` writes
+what a folder made before is missing, without opening the project.
 
 `project.json` (version 1). The writer pretty-prints objects but keeps arrays of
 numbers on one line, so each note is one diffable line.
@@ -347,6 +445,7 @@ numbers on one line, so each note is one diffable line.
   "name": "My Song",
   "sampleRate": 48000,
   "key": "D minor",                         // free-text hint for agents, optional
+  "media": "MySong-3fa2c1",                 // name of its folder below the media root, there or not; from the first save on
   "tempo":   [{"beat": 0, "bpm": 120}],
   "timeSig": [{"beat": 0, "num": 4, "den": 4}],
   "loop": {"start": 0, "end": 16, "enabled": false},
@@ -394,6 +493,91 @@ MIDI and audio clips and can act as a bus (`output` routing must be acyclic). Un
 JSON keys are preserved on load/save round-trips where practical and never fatal.
 Plugin ids are `builtin:<name>`, `vst3:<name>` or `vst2:<name>`; `<name>` is the scan
 name, disambiguated with `#<uid>` only when two plugins share a name.
+
+### The media folder
+
+`core/session/MediaFolder.h` has the full reasoning. The **root** is one setting for every
+project on a computer: `MAXDAW_MEDIA_DIR` (an existing folder; wins), else `mediaRoot` in
+`<data>/settings.json` (`media.set`). `project.json` holds only the **media id** and paths such
+as `audio/vox.wav`, so the same file works on every computer. The id is drawn at the first save,
+also without a root: two computers that choose one later then agree on it. For a song that is in Git
+from before there were ids it is made from the commit that brought it, so every clone draws the same.
+
+* **Whose folder.** The id (folder name + random suffix) is the song's identity and travels in
+  Git, so one computer can have several folders with it: an Explorer copy, a second clone or
+  worktree. The marker `maxdaw-media.json` names the owner: its path, and the number NTFS gave
+  its folder, which stays through a rename or a move on the drive and is new in a copy. A project
+  that finds another live owner there is a copy: it gets `<id>-2`, remembered in its
+  `.maxdaw/media.json`; its `project.json` goes on saying `<id>`. When the owner is nowhere, the
+  next project that opens the song takes the folder over, and the marker says from whom and when
+  (`from`, `takenOver`), since that project may only have moved to another drive: of the files
+  that were there by then, `media.move` copies what this project does not use and leaves it there
+  too, and on the way back into the project folder, where the other one would find nothing, all
+  of them. Later files are the new owner's. An id that a merge brings replaces the earlier one,
+  whose folder stays the project's own. A project without an id takes the one of the same folder in
+  another worktree of its repository, so that a merge finds the same line on both sides.
+* **Lookup**: the project's own places first (its media folder, the project folder, its folders
+  below former roots and under earlier ids), then borrowed ones, which are only read: the
+  projects it was copied from (`project.save --dir` counts), then every other folder of the song
+  (`<id>`, `<id>-N`) below the present and former roots, then the same project folder in the other
+  worktrees of its repository (`otherWorkTrees` in `core/util/Git.h` reads them from `.git`),
+  because a Git merge brings the clips of a worktree and not their audio. `project.save` (up to
+  200 MB: it runs on the message thread) or `media.move` copies what is used. Changing the root
+  therefore silences nothing, and a project never plays another one's file while it has one of
+  that name. Clones that keep their audio in the project folders do not know each other: there it
+  has to be copied by hand.
+* **Names.** `audio/vox.wav` has to mean one recording for everybody who gets the `project.json`.
+  When somebody else could use the name (the project is in a Git repository, the song has other
+  folders here, a former root is not connected), `Session::storeAudio` adds a content hash:
+  `audio/vox-3fa2c1.wav`.
+* **Samplers** keep full paths. In the saved state of a built-in one, `own` also has the name that
+  a file or folder in one of the project's places has there (`audio/kick.wav`); the sampler does
+  not know that key, the `Session` adds it when it saves. That name is looked up in the project's places
+  before the path is used, as with clips: in a renamed project folder (another song may be in the old
+  one by now), in a copy, after `version.restore`, on another computer. Only a path into one of the
+  project's own places counts before it, and no name is saved that is another file by now: the
+  sampler plays the very file that was chosen, or none. A state without it, whose path
+  leads nowhere, plays the file of the same name from `audio/`, `renders/` or `history/` on, but only
+  when its path led into a folder of this
+  song (one of the places, or one named `<id>`, `<id>-N`, an earlier id, or like the project
+  folder): any other path may come back with its drive, and stays. Opening writes nothing, nor
+  does a save while only the path is another one here; a state without `own` gets it and keeps its
+  path, so that all clones write the same bytes. In a linked worktree a sampler goes on playing the file of the main one, from its
+  media folder too, and its state file stays as it is until somebody changes the sound: Git cannot
+  merge two of them.
+* **What is not there** plays as silence. `Session::missingSounds` names it, in one line for the
+  recordings, one for files that clips name by their full path and one per built-in sampler: `project.open`, `project.reload` (`warnings`) and
+  `version.restore` (`warning`) return it.
+* **`media.move`** copies, compares byte for byte, renames into place, switches the engine over,
+  and only then deletes the originals; interrupted at any point nothing is lost, and running
+  it again goes on. Built-in samplers follow a moved file; third-party samplers keep full paths
+  MaxDaw cannot see.
+* **A root that is not there** (drive unplugged): the project opens and saves, its audio is
+  silent, and whatever writes audio fails with `E_IO` instead of falling back to another disk.
+* **Recommendation** (`media.info`): an SSD on another physical disk than the project with at
+  least 20 GB free, else the SSD with most room, else a hard disk. It only recommends; the
+  human chooses.
+
+### Versions
+
+`version.save` saves the project, then commits `project.json`, `plugin-state/`, `.gitignore`
+and `.gitattributes` of the project folder and nothing else, on the branch that is checked out.
+A repository is created in the folder when none is around it, or when the one around it ignores
+it; in a larger repository (a collection of songs) other work stays as it is, staged or not,
+and `version.list` shows only commits that changed this project folder; when it was renamed in the
+repository, `formerFolder` names where the older ones are (the folder there is gone from the disk, has the
+same media id, and was not there together with this one, as a deleted copy was). One version at a time per repository: hosts that save songs of one take turns. An agent's commit has the
+author `<name> <name@maxdaw.local>`, a human's the Git identity of the computer. Nothing is
+ever pushed. `version.restore` first commits the present state when it differs, puts the files
+back, opens them with a fresh undo history and commits the result; it keeps the present media
+id and never lowers the id counter.
+
+**A repository may come from a stranger** (`core/util/Git.h`): no hooks run, not even the
+user's global ones, no filters but Git LFS, no external diffs, and commits are not signed. A
+file of the project that the attributes give such a filter (git-crypt, say) is never committed or
+restored without it: `version.save` and `version.restore` fail with `E_STATE` before anything is
+written, unless the user has set the filter up for all repositories. When the configuration names a program that cannot be kept from running, or Git is missing or too
+old, the command fails instead (`E_STATE`, `E_UNSUPPORTED`).
 
 ## 7. Note notation (agent I/O format, not the storage format)
 
@@ -510,6 +694,23 @@ The full grammar (EBNF and rules) is `maxdaw help clip.write`, generated from
   not opened the device yet (`DeviceHub` opens it on the first `transport.play`/`record`,
   `midi.send`, `device.audio.set` or visible window), so there the offline policy is what
   lets them load.
+* **Exports** (`render`): the default file is `renders/<project name>.<format>` in the media
+  folder (a temporary folder for a project never saved); accents and spaces are kept. The
+  folder, its permissions and the free space are checked before anything is rendered. Files are
+  written as `.part` and put in place together at the end, or not at all: a cancelled
+  (`E_CANCELLED`) or failed export leaves the old file as it was. `keepPrevious` moves the
+  replaced file to `history/<name> YYYY-MM-DD HH-MM-SS.<ext>`, the time it was written. One export runs
+  at a time and the others wait their turn; `analyze` takes a turn too but is no export.
+* **The export lock.** While an export runs the project is locked for the human and for agents
+  alike, so the file is exactly the project everybody sees and no plugin changes under it.
+  `CommandRegistry::run` refuses every `mutates` command and every other `lockedByExport` one
+  with `E_STATE`: replacing the project (`project.new/open/reload/undo/redo`,
+  `version.restore`), `media.set/move`, what a plugin does or shows (`plugin.setParam/
+  setProgram/loadState/showEditor/scan`), devices, `transport.play/seek/record`, `midi.send` and
+  `host.quit`. Reading, comments, saving (`project.save`, `version.save`), `transport.stop`,
+  `midi.panic`, the metronome and `ui.*` stay possible. Waiting locks nothing. A recording in
+  progress when the export starts is stopped and its take kept; plugin windows take no input
+  until it ends (`PluginInstances::setEditorsEnabled`).
 * **Render reports**: the automatic tail ends once the mix stays below -60 dBFS
   (`analysis::kQuietDb`, the level the silence analysis uses too) for 0.25 s; 50 ms of
   that is kept and faded out. At `maxTailSec` (30 s) it is cut and `tailTruncated` is set,
@@ -565,9 +766,11 @@ maxdaw <group> <verb> [--key value ...]                the same: "project open" 
 maxdaw batch [--file cmds.jsonl] [--no-atomic]         many commands, one undo step (stdin by default)
 maxdaw help [prefix|command] [--text]                  terse listing / full help with schema + examples
 maxdaw mcp                                             stdio MCP server
+maxdaw open <folder|project.json>                      show a project to the human, in a window (section 2)
 maxdaw host start [--gui] [--project dir]              start the host; on a running host --gui opens its window
-maxdaw host stop [--save|--discard]                    a modified project needs one of the two
+maxdaw host stop [--save [--overwrite]|--discard]      a modified project needs one of the two
 maxdaw host status
+maxdaw host list                                       every running host and its project
 ```
 
 Flags are derived from the JSON schema (`--volumeDb -6`, booleans as `--mute` /
@@ -583,11 +786,13 @@ command may still complete in the host. `host start --gui` waits up to 60 s for 
 Long commands report progress on stderr (section 2): on a terminal as one line rewritten
 in place and wiped at the end, otherwise only with `--progress`, as JSON lines (at most
 one a second, plus the first and the last).
-`maxdaw <group> <verb>` is accepted when `<group>` is not itself a command and the next
-argument is not a flag. `help <command> --text` prints the compact text form (`help
---format text`: one line per param, `--name* type = default (min..max): description`).
-Every command except `host status` / `host stop` starts a headless host when none runs;
-`--no-autostart` (or `--noAutostart`) fails with exit 3 instead.
+`maxdaw <group> <verb>` is accepted when the next argument is not a flag; where `<group>` is
+a command too, the longer name wins when it exists (`maxdaw render status`). `help <command>
+--text` prints the compact text form (`help --format text`: one line per param, `--name*
+type = default (min..max): description`). Every command except `host status`, `host list`
+and `host stop` starts a headless host when none runs; `--no-autostart` (or `--noAutostart`)
+fails with exit 3 instead. `maxdaw open` waits until the window is up (`--timeout`, default
+180 s) and prints `{instance, pid, project, window, started}`.
 The client's own flags (`--json --pretty --text --instance --timeout --help
 --no-autostart --as --progress`, and `--author`) are taken wherever they appear, which is why no
 command may declare a param with one of those names (`author` is the exception: the
@@ -599,8 +804,17 @@ steps, and `comment.wait` ignores the caller's own changes.
 
 A human and an agent share one host: the agent's commands auto-start it headless, and
 `maxdaw host start --gui` (or `host.showWindow`) opens the window on that same host.
-Closing that window only hides it; a host started with a window quits when it is closed.
-`host.quit` refuses to drop unsaved changes without `save` or `discard`.
+Closing that window stops playback and hides it, and the host goes on for the agent; a host
+started with a window quits when it is closed. Both ask first when there are unsaved changes, and
+neither closes while an export runs. Logging off or shutting down Windows waits for the same
+question when the human was ever shown the window (`deferQuit`). `host.quit` refuses to drop
+unsaved changes without `save` or `discard`, and an agent's also to close the window the human
+works in ("Whose project is open", section 2): that host stays. An agent's `host.hideWindow` is
+refused there too.
+
+What a save could not write next to the project (`problems`) and sounds that are not there when a
+project is opened (`warnings`) are shown in a message when the human saved or opened, once for each
+problem and window, and in the status line when an agent did.
 
 ### MCP (`maxdaw mcp`)
 
@@ -633,29 +847,50 @@ are resolved against the MCP server's working directory. A `tools/call` whose pa
 `_meta.progressToken` gets the host's progress for it as `notifications/progress`
 (`progress` 0..1, always increasing, `total` 1, `message`) before its result.
 
+`maxdaw_run` takes an `instance`: this call and all later ones of the connection, of every tool, go
+to that host, which is started when it does not run, as with `--instance`. The switch is made when
+the call has its turn, and a `render.status` read after it waits for it too. The answer of a call
+that switched has a second text item that says so; the first stays the command's JSON.
+
+**While a tool call runs** the server keeps reading: `ping`, `render.status` and `render.cancel`
+are answered at once, over a second connection to the host; other calls wait their turn.
+`notifications/cancelled` for a running render stops that export (and no answer follows); for
+any other call only the answer is dropped. The server gives each render a `ref` of its own, so
+`render.cancel` without params never stops somebody else's.
+
 `maxdaw_comments` forwards `{action, ...}` to `comment.<action>` with the other arguments as
 its params (`text` is accepted for `message`, a numeric `at` is turned into text; `list`
 defaults to `status: open, assignee: agent`; `wait` to `timeoutSec: 45`, under the usual
 client tool-call timeout). The MCP server identifies itself to the host with the client's
 `clientInfo.name` from `initialize` (`MAXDAW_AUTHOR` / `MAXDAW_AUTHOR_KIND` override it).
-The `initialize` instructions tell the agent to start a session by reading its open
-comments, to call `get` before acting, to resolve with one sentence, and to ask the human
-with a `question` comment instead of guessing a subjective decision.
+The `initialize` instructions (`kInstructions`) are all that many agents ever read: the comment
+workflow, the media folder, versions in Git, how a human opens a project, and the export lock.
+Keep them under 2,048 characters: clients cut longer ones (Claude Code at 4,096, at 2,048
+before 2.1.296).
 
 ### GUI
 
 JUCE components in `src/ui`: transport bar, track headers, arrange timeline, piano
-roll, mixer, comments panel, status bar, and tool windows (plugin browser, device settings,
-render, save instrument, command log). The UI listens to `Session` changes and
+roll, mixer, comments panel, status bar, and tool windows (export audio, versions, media folder,
+plugin browser, device settings, save instrument, command log; `ui.showDialog` opens most of them
+for an agent). The UI listens to `Session` changes and
 repaints; every edit gesture calls a command through the registry (so it is undoable,
 logged and reproducible). The UI holds no project state of its own. The GUI's
 `CommandContext` carries the caller `{human, <"Your name">}`, so comments made in the
 window are the human's.
 
+`ExportOverlay` covers the window while an export runs, whoever started it: a card with the
+progress and *Cancel*, on top of a window that takes no other input. An export of the human's
+has it from the moment it is asked for, also while it waits, and the card stays with the result
+until it is closed; an agent's appears after 0.6 s and leaves a line in the status bar. The
+window title (`Exporting 42% - Song`) and the taskbar button show the progress too.
+
 ## 10. Testing
 
 * `tests/core` — model round-trip, notation, every model command, undo, comments, RPC.
 * `tests/engine` — sample-accurate render with built-in devices, routing, automation.
+* `tests/ui` — the real window over a session and an engine of its own, on a private Windows
+  desktop: dialogs, menus, the export card, the questions before work is lost.
 * `tests/e2e` — start a headless host, drive it through `maxdaw.exe` and through MCP.
 * Tests never require third-party plugins or an audio device. Checks against the real
   plugins on a machine are run with `maxdaw selftest plugins`.

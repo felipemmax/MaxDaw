@@ -29,6 +29,11 @@ std::filesystem::path appDataDirectory() {
   return files::fromUtf8(home.getChildFile(".maxdaw").getFullPathName().toStdString());
 }
 
+std::filesystem::path executableDirectory() {
+  const juce::File exe = juce::File::getSpecialLocation(juce::File::currentExecutableFile);
+  return files::fromUtf8(exe.getParentDirectory().getFullPathName().toStdString());
+}
+
 void exportAbsoluteDataDirectory() {
   const std::string overridden = environmentVariable("MAXDAW_DATA_DIR");
   if (overridden.empty() || files::fromUtf8(overridden).is_absolute()) return;

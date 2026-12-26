@@ -40,6 +40,11 @@ std::shared_ptr<const PeakCache::Peaks> PeakCache::get(const juce::File& file) {
   return nullptr;
 }
 
+void PeakCache::retryFailed() {
+  const std::lock_guard<std::mutex> lock(mutex_);
+  std::erase_if(ready_, [](const auto& entry) { return entry.second->failed; });
+}
+
 std::shared_ptr<const PeakCache::Peaks> PeakCache::compute(const juce::File& file) {
   auto peaks = std::make_shared<Peaks>();
   peaks->samplesPerPeak = kSamplesPerPeak;

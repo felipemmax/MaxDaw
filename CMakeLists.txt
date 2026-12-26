@@ -49,6 +49,7 @@ add_subdirectory(src/core)
 add_subdirectory(src/engine)
 add_subdirectory(src/ui)
 add_subdirectory(src/host)
+add_subdirectory(src/launcher)
 add_subdirectory(src/cli)
 
 if(MAXDAW_BUILD_TESTS)

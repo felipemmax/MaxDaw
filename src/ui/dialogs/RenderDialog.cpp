@@ -50,9 +50,16 @@ RenderDialog::RenderDialog(Shell& shell) : shell_(shell) {
   depth_.addItem("24", 24);
   depth_.addItem("32", 32);
   depth_.setSelectedId(24, juce::dontSendNotification);
+  format_.onChange = [this] {
+    const bool flac = format_.getSelectedId() == 2;  // it has no 32 bit float
+    depth_.setItemEnabled(32, !flac);
+    if (flac && depth_.getSelectedId() == 32) depth_.setSelectedId(24, juce::dontSendNotification);
+  };
   tail_.setText("2", juce::dontSendNotification);
-  file_.setTextToShowWhenEmpty("default: <project>/renders/", theme::textDim);
   file_.setTooltip("Output file (for stems: the name each track's file is derived from)");
+  keepPrevious_.setToggleState(shell_.settings.keepsPreviousExport(), juce::dontSendNotification);
+  keepPrevious_.onClick = [this] { shell_.settings.setKeepsPreviousExport(keepPrevious_.getToggleState()); };
+  keepPrevious_.setTooltip("Move the file this export replaces to the history folder, named after the time it was written");
   browse_.onClick = [this] { browse(); };
   render_.onClick = [this] { render(); };
 
@@ -60,9 +67,8 @@ RenderDialog::RenderDialog(Shell& shell) : shell_(shell) {
   results_.setReadOnly(true);
   results_.setScrollbarsShown(true);
   results_.setFont(juce::Font(juce::FontOptions(juce::Font::getDefaultMonospacedFontName(), 13.0f, juce::Font::plain)));
-  results_.setText("Measurements appear here after the render: peak, RMS, loudness, clipping, silence, per-track levels.",
+  results_.setText("Measurements appear here after the export: peak, RMS, loudness, clipping, silence, per-track levels.",
                    juce::dontSendNotification);
-  progress_.setPercentageDisplay(false);
 
   for (juce::Component* c :
        {static_cast<juce::Component*>(&rangeCaption_), static_cast<juce::Component*>(&startCaption_),
@@ -73,13 +79,15 @@ RenderDialog::RenderDialog(Shell& shell) : shell_(shell) {
         static_cast<juce::Component*>(&start_), static_cast<juce::Component*>(&end_),
         static_cast<juce::Component*>(&tail_), static_cast<juce::Component*>(&file_),
         static_cast<juce::Component*>(&stems_), static_cast<juce::Component*>(&normalize_),
+        static_cast<juce::Component*>(&keepPrevious_),
         static_cast<juce::Component*>(&browse_), static_cast<juce::Component*>(&render_),
         static_cast<juce::Component*>(&results_)})
     addAndMakeVisible(c);
-  addChildComponent(progress_);
 
-  setSize(600, 520);
+  setSize(600, 540);
   rangeChanged();
+  showDefaultFolder();
+  startTimer(1000);
 }
 
 void RenderDialog::paint(juce::Graphics& g) { g.fillAll(theme::panel); }
@@ -112,6 +120,10 @@ void RenderDialog::resized() {
   row.removeFromLeft(70);
   stems_.setBounds(row.removeFromLeft(220));
   normalize_.setBounds(row.removeFromLeft(120));
+  area.removeFromTop(4);
+  row = area.removeFromTop(24);
+  row.removeFromLeft(70);
+  keepPrevious_.setBounds(row.removeFromLeft(260));
   area.removeFromTop(8);
 
   row = area.removeFromTop(26);
@@ -123,8 +135,6 @@ void RenderDialog::resized() {
 
   row = area.removeFromBottom(28);
   render_.setBounds(row.removeFromRight(110));
-  row.removeFromRight(12);
-  progress_.setBounds(row.removeFromRight(200).reduced(0, 5));
   area.removeFromBottom(10);
   results_.setBounds(area);
 }
@@ -146,11 +156,33 @@ void RenderDialog::rangeChanged() {
   end_.setEnabled(choice == 3);
 }
 
+juce::File RenderDialog::defaultFolder() const {
+  const std::filesystem::path media = shell_.session().mediaDirectory();
+  return media.empty() ? juce::File() : juce::File(toJuce(files::toUtf8(media / Session::kRendersDir)));
+}
+
+void RenderDialog::showDefaultFolder() {
+  const juce::File folder = defaultFolder();
+  const juce::String label = "default: ";
+  const juce::Font font = file_.getFont();
+  const int room = file_.getWidth() - 16 - juce::GlyphArrangement::getStringWidthInt(font, label);
+  const juce::String text = label + (folder == juce::File() ? juce::String("a temporary folder, until the project is saved")
+                                                            : shortenPath(folder.getFullPathName(), font, room));
+  if (text == shownFolder_) return;
+  shownFolder_ = text;
+  file_.setTextToShowWhenEmpty(text, theme::textDim);
+  file_.repaint();
+}
+
 void RenderDialog::browse() {
-  const juce::String extension = format_.getSelectedId() == 2 ? "*.flac" : "*.wav";
-  juce::File start = juce::File::getSpecialLocation(juce::File::userMusicDirectory);
-  if (shell_.session().hasDirectory()) start = juce::File(toJuce(files::toUtf8(shell_.session().directory()))).getChildFile("renders");
-  chooser_ = std::make_unique<juce::FileChooser>("Render to", start, extension);
+  const juce::String extension = format_.getSelectedId() == 2 ? ".flac" : ".wav";
+  juce::File start = defaultFolder();
+  // The folder is made by the first export; until then the chooser starts above it.
+  while (start != juce::File() && !start.isDirectory() && start != start.getParentDirectory()) start = start.getParentDirectory();
+  if (!start.isDirectory()) start = juce::File::getSpecialLocation(juce::File::userMusicDirectory);
+  const juce::String name = juce::File::createLegalFileName(toJuce(shell_.project().name)).trim();
+  chooser_ = std::make_unique<juce::FileChooser>("Export audio to", start.getChildFile((name.isEmpty() ? "export" : name) + extension),
+                                                 "*" + extension);
   juce::Component::SafePointer<RenderDialog> self(this);
   chooser_->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles |
                             juce::FileBrowserComponent::warnAboutOverwriting,
@@ -178,65 +210,55 @@ void RenderDialog::render() {
   const double tail = tail_.getText().replaceCharacter(',', '.').getDoubleValue();
   if (tail >= 0.0 && tail_.getText().trim().isNotEmpty()) params["tailSec"] = tail;
   if (normalize_.getToggleState()) params["normalize"] = true;
+  if (keepPrevious_.getToggleState()) params["keepPrevious"] = true;
   if (stems_.getToggleState()) params["tracks"] = project.trackIds();
   if (file_.getText().trim().isNotEmpty()) params["file"] = toStd(juce::File(file_.getText().trim()).getFullPathName());
 
   rendering_ = true;
   render_.setEnabled(false);
-  progressValue_ = -1.0;  // indeterminate until the first report
-  progress_.setTextToDisplay({});
-  progress_.setVisible(true);
-  results_.setText("Rendering...", juce::dontSendNotification);
+  results_.setText("Exporting...", juce::dontSendNotification);
   juce::Component::SafePointer<RenderDialog> self(this);
-  shell_.runner.runAsync(
-      "render", params,
-      [self](std::optional<json> result, juce::String error) {
-        if (self == nullptr) return;
-        self->rendering_ = false;
-        self->render_.setEnabled(true);
-        self->progress_.setVisible(false);
-        self->results_.setText(result ? describe(*result) : "Render failed.\n\n" + error, juce::dontSendNotification);
-      },
-      [self](double fraction, const juce::String& message) {
-        if (self == nullptr || !self->rendering_) return;
-        self->progressValue_ = fraction;
-        self->progress_.setTextToDisplay(message);
-        self->results_.setText("Rendering... " + message, juce::dontSendNotification);
-      });
+  shell_.runner.runAsync("render", params, [self](std::optional<json> result, juce::String error) {
+    if (self == nullptr) return;
+    self->rendering_ = false;
+    self->render_.setEnabled(true);
+    self->results_.setText(result                              ? describe(*result, self->shell_.project())
+                           : CommandRunner::isCancelled(error) ? juce::String("The export was cancelled. Nothing was written.")
+                                                               : "Nothing was exported.\n\n" + CommandRunner::plainFailure(error),
+                           juce::dontSendNotification);
+  });
 }
 
-juce::String RenderDialog::describe(const json& result) {
-  if (!result.is_object()) return toJuce(result.dump(2));
+juce::String RenderDialog::describe(const json& result, const Project& project) {
+  const auto list = [&result](const char* key) {
+    const auto it = result.find(key);
+    return it != result.end() && it->is_structured() ? *it : json::array();
+  };
   juce::String text;
-  if (result.contains("file") && result["file"].is_string()) text << "File      " << toJuce(result["file"].get<std::string>()) << "\n";
-  if (result.contains("files") && result["files"].is_array()) {
-    text << "Files\n";
-    for (const auto& file : result["files"])
-      text << "  " << (file.is_string() ? toJuce(file.get<std::string>()) : toJuce(file.dump())) << "\n";
-  }
+  text << "File      " << toJuce(result.value("file", "")) << "\n";
+  if (result.contains("previous")) text << "Previous  " << toJuce(result.value("previous", "")) << "\n";
   text << "Duration  " << number(result, "durationSec", 2, "s") << "\n";
   text << "Peak      " << number(result, "peakDb", 1, "dBFS") << "    True peak  " << number(result, "truePeakDb", 1, "dBTP") << "\n";
   text << "RMS       " << number(result, "rmsDb", 1, "dB") << "    Loudness   " << number(result, "lufs", 1, "LUFS") << "\n";
   text << "Clipping  " << yesNo(result, "clipping") << "    Silent  " << yesNo(result, "silent") << "\n";
+  if (const json warnings = list("warnings"); !warnings.empty()) {
+    text << "\nWarnings\n";
+    for (const auto& warning : warnings) text << "  " << toJuce(warning.get<std::string>()) << "\n";
+  }
 
-  const auto perTrack = result.find("perTrack");
-  if (perTrack != result.end() && perTrack->is_object() && !perTrack->empty()) {
-    text << "\nPer track          peak        RMS      silent\n";
-    for (auto it = perTrack->begin(); it != perTrack->end(); ++it) {
-      text << "  " << toJuce(it.key()).paddedRight(' ', 14) << number(it.value(), "peakDb", 1, "dB").paddedLeft(' ', 10)
-           << number(it.value(), "rmsDb", 1, "dB").paddedLeft(' ', 12) << "     " << yesNo(it.value(), "silent") << "\n";
-    }
+  // In the order of the song, as the mixer shows them.
+  const json perTrack = list("perTrack");
+  const json stems = list("stems");
+  if (!perTrack.empty()) text << "\nPer track                    peak        RMS      silent\n";
+  for (const Track& track : project.tracks) {
+    const auto level = perTrack.find(track.id);
+    if (level == perTrack.end()) continue;
+    text << "  " << toJuce(track.name).substring(0, 22).paddedRight(' ', 24) << number(*level, "peakDb", 1, "dB").paddedLeft(' ', 10)
+         << number(*level, "rmsDb", 1, "dB").paddedLeft(' ', 12) << "     " << yesNo(*level, "silent") << "\n";
   }
-  // Anything else the renderer reported (warnings, spectrogram path...) is shown as it came.
-  json rest = json::object();
-  for (auto it = result.begin(); it != result.end(); ++it) {
-    const std::string& key = it.key();
-    if (key == "file" || key == "files" || key == "durationSec" || key == "peakDb" || key == "truePeakDb" || key == "rmsDb" ||
-        key == "lufs" || key == "clipping" || key == "silent" || key == "perTrack")
-      continue;
-    rest[key] = it.value();
-  }
-  if (!rest.empty()) text << "\n" << toJuce(rest.dump(2)) << "\n";
+  if (!stems.empty()) text << "\nStems\n";
+  for (const Track& track : project.tracks)
+    if (const auto stem = stems.find(track.id); stem != stems.end()) text << "  " << toJuce(stem->get<std::string>()) << "\n";
   return text;
 }
 

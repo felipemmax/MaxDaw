@@ -67,6 +67,11 @@ class PluginInstances {
     static_cast<void>(slotId);
     return std::nullopt;
   }
+
+  // While false, open plugin windows (and those opened meanwhile) take no mouse or
+  // keyboard input: an export plays the live plugins, and a knob turned in one would go
+  // into the file. The renderer turns it off and back on.
+  virtual void setEditorsEnabled(bool enabled) { static_cast<void>(enabled); }
 };
 
 // Defined by the plugin module. Throws CommandError E_UNSUPPORTED when the engine

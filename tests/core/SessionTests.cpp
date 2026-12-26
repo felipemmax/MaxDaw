@@ -129,6 +129,54 @@ TEST_CASE("edit() and history calls respect transaction state", "[session]") {
   CHECK(session.project().tracks.size() == 1);
 }
 
+TEST_CASE("a project gets its name without an undo step", "[session]") {
+  TempDir temp;
+  Session session;
+  const std::string untitled = session.project().name;
+  session.transact("add A", [](Project& p) { addTrack(p, "A"); });
+  session.transact("add B", [](Project& p) { addTrack(p, "B"); });
+  session.transact("rename", [](Project& p) { p.name = "By hand"; });
+  session.undo();
+  session.undo();
+  REQUIRE(session.project().name == untitled);
+  session.save(temp.path() / "Song");
+
+  RecordingListener listener;
+  session.addListener(&listener);
+  session.nameProject("Song");
+  CHECK(session.project().name == "Song");
+  CHECK(session.isDirty());
+  REQUIRE(listener.changes.size() == 1);
+  CHECK(listener.changes[0].settings);
+  CHECK(listener.changes[0].tracks.empty());
+  session.nameProject("Song");
+  CHECK(listener.changes.size() == 1);
+  session.removeListener(&listener);
+
+  // Every step is there, takes back what it did, and leaves the name alone.
+  CHECK(session.undoLabels() == std::vector<std::string>{"add A"});
+  CHECK(session.redoLabels() == std::vector<std::string>{"add B", "rename"});
+  REQUIRE(session.undo());
+  CHECK(session.project().tracks.empty());
+  CHECK(session.project().name == "Song");
+  CHECK(session.isDirty());  // what was saved has no name yet, at any step
+  REQUIRE(session.redo());
+  CHECK(session.isDirty());
+  REQUIRE(session.redo());
+  CHECK(session.project().tracks.size() == 2);
+  CHECK(session.project().name == "Song");
+  // One that is about the name is what it was.
+  REQUIRE(session.redo());
+  CHECK(session.project().name == "By hand");
+  REQUIRE(session.undo());
+  CHECK(session.project().name == "Song");
+
+  session.save();
+  CHECK_FALSE(session.isDirty());
+  CHECK(parseProject(files::readText(temp.path() / "Song" / "project.json")).name == "Song");
+  session.transact("t", [&](Project&) { CHECK(expectError([&] { session.nameProject("X"); }).code == errc::state); });
+}
+
 TEST_CASE("undo history is capped", "[session]") {
   Session session;
   session.setUndoLimit(3);
@@ -248,7 +296,7 @@ TEST_CASE("save creates the project directory layout and load restores it", "[se
     const auto copy = temp.path() / "copy";
     other.save(copy);
     CHECK(files::readText(copy / "audio" / "vox.wav") == "RIFFdata");
-    CHECK(files::readText(copy / "plugin-state" / "p4.bin") == "state");
+    CHECK(other.readPluginState(*other.project().tracks[1].instrument) == std::vector<std::uint8_t>{'s', 't', 'a', 't', 'e'});
     CHECK(other.directory() == std::filesystem::absolute(copy).lexically_normal());
   }
   SECTION("a broken file does not disturb the open project") {
