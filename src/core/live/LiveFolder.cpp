@@ -4,6 +4,7 @@
 #include <atomic>
 #include <chrono>
 #include <functional>
+#include <map>
 #include <mutex>
 #include <set>
 #include <system_error>
@@ -208,9 +209,30 @@ bool onlyKnownBy(const std::vector<std::string>& keys, const std::vector<std::st
 
 bool isProjectKey(const std::string& key) { return key.rfind("project:", 0) == 0 || key.find('@') != std::string::npos; }
 
+std::string folderKey(const std::filesystem::path& folder) {
+  if (folder.empty()) return {};
+  // Asked for all the time, and a drive that went away must not hold anybody up; nor may the
+  // key of a song change then.
+  static std::mutex mutex;
+  static std::map<std::filesystem::path, std::string> known;
+  const std::lock_guard<std::mutex> lock(mutex);
+  std::string& key = known[folder];
+  if (key.empty()) {
+    std::error_code ec;
+    const std::filesystem::path real = std::filesystem::weakly_canonical(folder, ec);
+    key = files::nameKey(ec ? folder : real);
+  }
+  return key;
+}
+
+bool sameInstances(const std::string& a, const std::string& b) {
+  std::error_code ec;
+  return a == b || std::filesystem::equivalent(files::fromUtf8(a), files::fromUtf8(b), ec);
+}
+
 Identity identityOfProject(Identity base, const std::filesystem::path& folder, const std::string& name) {
   if (!base.song.empty() || folder.empty()) return base;
-  base.keys.insert(base.keys.begin(), "project:" + files::nameKey(folder));
+  base.keys.insert(base.keys.begin(), "project:" + folderKey(folder));
   if (!name.empty() && name.size() < kTellingName) return base;  // "k": the names say more
   const std::string called = name.empty() ? files::toUtf8(folder.filename()) : name;
   const std::string about = lower(base.title);
@@ -249,7 +271,7 @@ Identity identityOf(const std::string& instance, const std::filesystem::path& in
   for (const auto& [at, file] : written) {
     if (foundAt != 0 && at < foundAt) break;
     const json host = readObject(file);
-    if (valueOr(host, "instance", std::string()) != instance || valueOr(host, "instances", std::string()) != files::toUtf8(instances)) continue;
+    if (valueOr(host, "instance", std::string()) != instance || !sameInstances(valueOr(host, "instances", std::string()), files::toUtf8(instances))) continue;
     const auto keys = valueOr(host, "keys", std::vector<std::string>());
     if (keys.empty()) continue;
     const bool nameless = std::any_of(keys.begin(), keys.end(), [](const std::string& key) { return key.rfind("instance:", 0) == 0 && key.find('@') != std::string::npos; });

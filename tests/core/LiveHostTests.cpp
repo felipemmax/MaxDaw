@@ -1231,7 +1231,7 @@ TEST_CASE("what an agent says of its next song goes with that", "[live][host]") 
     });
   }));
   const live::View view = live::LiveReader().read();
-  CHECK(view.find({"project:" + files::nameKey(live.outside() / "Mar")}) == nullptr);
+  CHECK(view.find({"project:" + live::folderKey(live.outside() / "Mar")}) == nullptr);
   // What was done in the one before is not told of this one.
   for (const std::string& text : textsOf(host.status()))
     CHECK_THAT(text, !ContainsSubstring("Saved Mar"));
@@ -1432,7 +1432,7 @@ TEST_CASE("what the human writes in the host's own window reaches the agent as w
     REQUIRE(waitFor([&] { return host.status().value("dir", std::string()) != ""; }));
     json content = live::readObject(file);
     content["project"] = "1002-1";
-    content["folder"] = files::nameKey(live.outside() / "k");
+    content["folder"] = live::folderKey(live.outside() / "k");
     live::writeObject(file, content);
     agent.call("comment.get", {{"id", id}});
     CHECK(agent.heard.empty());

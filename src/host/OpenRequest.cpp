@@ -190,6 +190,11 @@ std::unique_ptr<juce::InterProcessLock> takeInstance(const std::string& instance
   const std::string name = instanceLockName(instance, instancesDirectory());
   auto lock = std::make_unique<juce::InterProcessLock>(juce::String::fromUTF8(name.c_str()));
   if (!lock->enter(0)) return nullptr;
+  // Whoever writes MAXDAW_DATA_DIR in another way gets a lock of another name for the same
+  // folder. The files in there tell of that host too, and must not be overwritten.
+  const auto isOther = [](long long pid) { return pid != currentProcessId(); };
+  if (const auto host = readInstanceFile(instance, instancesDirectory()); host && isOther(host->pid)) return nullptr;
+  if (const auto starting = startingHost(instance, instancesDirectory()); starting && isOther(*starting)) return nullptr;
   return lock;
 }
 

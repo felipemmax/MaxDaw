@@ -47,6 +47,13 @@ std::string trimmed(std::string text) {
   return text;
 }
 
+// Where it is, as git sees it: a junction to a folder in a repository has no .git above it.
+std::filesystem::path resolved(const std::filesystem::path& folder) {
+  std::error_code ec;
+  const std::filesystem::path real = std::filesystem::canonical(folder, ec);
+  return ec ? folder : real;
+}
+
 // The nearest folder at or above `folder` that has a .git; "" when there is none.
 std::filesystem::path topOfWorkTree(const std::filesystem::path& folder) {
   std::error_code ec;
@@ -228,10 +235,11 @@ std::string Git::require(const std::vector<std::string>& args, const std::string
   return trimmed(requireRaw(args, input, environment));
 }
 
-bool insideWorkTree(const std::filesystem::path& folder) { return !topOfWorkTree(folder).empty(); }
+bool insideWorkTree(const std::filesystem::path& folder) { return !topOfWorkTree(resolved(folder)).empty(); }
 
-WorkTrees otherWorkTrees(const std::filesystem::path& folder) {
+WorkTrees otherWorkTrees(const std::filesystem::path& given) {
   WorkTrees found;
+  const std::filesystem::path folder = resolved(given);
   const std::filesystem::path top = topOfWorkTree(folder);
   if (top.empty()) return found;
   const std::filesystem::path below = folder.lexically_relative(top);

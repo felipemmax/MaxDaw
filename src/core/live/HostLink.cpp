@@ -141,7 +141,7 @@ void HostLink::projectChanged(const ChangeSet& changes, const Project& before) {
       message.title = identity_.title;
       message.instance = identity_.instance;
       message.project = projectMark();
-      message.folder = files::nameKey(seen_.directory);
+      message.folder = folderKey(seen_.directory);
     }
     try {
       send(std::move(message));
@@ -170,7 +170,7 @@ void HostLink::look() {
   // A project that gets a folder is still the one it was before; one that is saved to another
   // folder is a new one, made from a template maybe.
   const bool same = now.number == seen_.number;
-  const bool savedAs = same && !seen_.directory.empty() && files::nameKey(now.directory) != files::nameKey(seen_.directory);
+  const bool savedAs = same && !seen_.directory.empty() && folderKey(now.directory) != folderKey(seen_.directory);
   if (savedAs) ++savedAs_;
   Identity base = named_;
   if (base.song.empty() && base.part.empty()) {
@@ -517,7 +517,7 @@ void HostLink::cancelWhatIsStopped() {
 std::string HostLink::projectMark() const { return std::to_string(currentProcessId()) + "-" + std::to_string(seen_.number); }
 
 bool HostLink::isOfThisProject(const Message& message) const {
-  return message.project == projectMark() || (!message.folder.empty() && message.folder == files::nameKey(seen_.directory));
+  return message.project == projectMark() || (!message.folder.empty() && message.folder == folderKey(seen_.directory));
 }
 
 bool HostLink::isShown(const Message& message, const Agent& agent, const std::string& method, const json& result) const {

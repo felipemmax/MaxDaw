@@ -537,6 +537,23 @@ TEST_CASE("MaxDaw started without a project shows the window there is", "[e2e][o
   CHECK(sandbox.run({"host", "list"}).parsed().size() == 1);
 }
 
+TEST_CASE("a double-click leaves a host alone that writes the data directory in another way", "[e2e][open]") {
+  OpenSandbox sandbox;
+  const fs::path song = sandbox.makeProject("Canção");
+  REQUIRE(sandbox.runOn("default", {"track.add", "--name", "Work"}).exitCode == 0);
+  const json before = sandbox.status("default");
+
+  Desktop desktop;
+  setEnvironment("MAXDAW_DATA_DIR", files::toUtf8(sandbox.root() / "DATA"));
+  desktop.start(kBin / "maxdaw-host.exe", song / "project.json");
+  const std::string instance = sandbox.instanceWith(song);
+  setEnvironment("MAXDAW_DATA_DIR", files::toUtf8(sandbox.root() / "data"));
+  CHECK(instance == instanceNameForProject(song));
+  const json after = sandbox.status("default");
+  CHECK(after["pid"] == before["pid"]);
+  CHECK(after["project"] == before["project"]);
+}
+
 TEST_CASE("the launcher trusts the user's MaxDaw, not the project folder", "[e2e][open]") {
   OpenSandbox sandbox;
   const fs::path project = sandbox.makeProject("Clone");

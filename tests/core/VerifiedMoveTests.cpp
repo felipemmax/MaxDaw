@@ -45,12 +45,6 @@ struct OpenElsewhere {
   }
   ~OpenElsewhere() { CloseHandle(handle); }
 };
-
-bool makeJunction(const fs::path& link, const fs::path& target) {
-  const std::wstring command = L"cmd /c mklink /J \"" + fs::path(link).make_preferred().wstring() + L"\" \"" +
-                               fs::path(target).make_preferred().wstring() + L"\" >nul";
-  return _wsystem(command.c_str()) == 0;
-}
 #endif
 
 }  // namespace

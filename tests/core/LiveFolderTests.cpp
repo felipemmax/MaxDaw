@@ -296,6 +296,33 @@ TEST_CASE("a project that has a folder is known by it", "[live]") {
   CHECK(said.title == "Samuel");
 }
 
+TEST_CASE("a project is one song by whatever path it was opened", "[live]") {
+  const LiveScope scope;
+  const std::filesystem::path folder = scope.outside() / files::fromUtf8("Músicas") / "Mar";
+  std::filesystem::create_directories(folder);
+  REQUIRE(makeJunction(scope.outside() / "link", folder.parent_path()));
+  const Identity project = live::identityOfProject(named("default"), folder, "Mar");
+  CHECK(live::identityOfProject(named("outra"), scope.outside() / "link" / "Mar", "Mar").keys.front() == project.keys.front());
+  // Also one whose folder is made only now.
+  const std::string later = live::folderKey(scope.outside() / "link" / "Rio");
+  std::filesystem::create_directories(folder.parent_path() / "Rio");
+  CHECK(live::folderKey(folder.parent_path() / "Rio") == later);
+  CHECK(live::folderKey(scope.outside() / "link" / "Rio") == later);
+  CHECK(later != project.keys.front());
+
+  // The host was started by a double-click, the agent wrote MAXDAW_DATA_DIR itself.
+  const std::filesystem::path instances = scope.outside() / "Data" / "instances";
+  std::filesystem::create_directories(instances);
+  json status = hostStatus(1001, project);
+  status["instances"] = files::toUtf8(instances);
+  writeHost(status);
+  CHECK(live::identityOf("default", instances, "").keys == project.keys);
+#if defined(_WIN32)
+  CHECK(live::identityOf("default", scope.outside() / "dATA" / "instances", "").keys == project.keys);
+#endif
+  CHECK(live::identityOf("default", scope.outside() / "Other" / "instances", "").keys != project.keys);
+}
+
 TEST_CASE("what a host says of itself counts, also when it has ended", "[live]") {
   const LiveScope scope;
   const auto instances = scope.outside() / files::fromUtf8("dados ção") / "instances";

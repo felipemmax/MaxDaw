@@ -18,28 +18,6 @@
 
 namespace maxdaw::test {
 
-// Sets an environment variable of this process and puts back what was there. On Windows an
-// empty value is the same as none.
-class ScopedVariable {
- public:
-  ScopedVariable(std::string name, const std::string& value) : name_(std::move(name)), before_(environmentVariable(name_)) { set(value); }
-  ~ScopedVariable() { set(before_); }
-  ScopedVariable(const ScopedVariable&) = delete;
-  ScopedVariable& operator=(const ScopedVariable&) = delete;
-
-  void set(const std::string& value) {
-#if defined(_WIN32)
-    _wputenv_s(files::fromUtf8(name_).c_str(), files::fromUtf8(value).c_str());
-#else
-    value.empty() ? unsetenv(name_.c_str()) : setenv(name_.c_str(), value.c_str(), 1);
-#endif
-  }
-
- private:
-  std::string name_;
-  std::string before_;
-};
-
 // MaxDaw Live is on, in an empty live folder of its own that does not exist yet, speaks
 // English, and this process is about no song in particular. All of it ends with the scope.
 class LiveScope {

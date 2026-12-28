@@ -330,7 +330,7 @@ std::vector<std::string> LiveReader::meantBy(const Said& said) const {
   const auto earliest = [](std::int64_t& at, std::int64_t other) { at = at == 0 ? other : std::min(at, other); };
   for (const Worked& one : worked_) {
     const bool wasOpen = share(one.keys, said.beside);
-    if (!wasOpen && (one.instance != said.instance || one.instances != said.instances)) continue;
+    if (!wasOpen && (one.instance != said.instance || !sameInstances(one.instances, said.instances))) continue;
     // What is handed over was made in it before.
     const bool made = !said.audio.empty() && one.from <= said.at;
     madeHere = madeHere || (wasOpen && made);

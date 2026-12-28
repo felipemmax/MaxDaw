@@ -71,6 +71,11 @@ Identity identityFromNames(const std::string& instance, const std::string& song)
 bool onlyKnownBy(const std::vector<std::string>& keys, const std::vector<std::string>& names);
 // Of one project, whatever its instance is called and whatever else that has open.
 bool isProjectKey(const std::string& key);
+// One text for a project's folder, by whatever path it was opened (a junction, a short name of
+// Windows): what the human says to its agents has to reach the next host as well.
+std::string folderKey(const std::filesystem::path& folder);
+// Whether two hosts have the same instances/ folder, so that a name means one of them.
+bool sameInstances(const std::string& a, const std::string& b);
 // The same with a project that has a folder: that is what it is known by. The instance's name
 // counts as well only when it can be about this music: for a project called "k", or one whose
 // name or folder has the title in it. "opus-neblina" can be who works on what. It stays a part

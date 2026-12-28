@@ -367,7 +367,7 @@ json mediaMove(CommandContext& context, const json& params) {
   std::vector<std::filesystem::path> sources;
   std::error_code ec;
   for (const auto& place : now.own()) {
-    if (place == destination || !std::filesystem::is_directory(place, ec)) continue;
+    if (place == destination || std::filesystem::equivalent(place, destination, ec) || !std::filesystem::is_directory(place, ec)) continue;
     sources.push_back(place);
     const bool takenOver = std::any_of(now.home.takenOver.begin(), now.home.takenOver.end(), [&](const auto& entry) { return entry.place == place; });
     for (const char* folder : kFolders)

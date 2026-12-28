@@ -43,7 +43,9 @@ it still names that pid and token) so the next start is not blocked. A live host
 the connection but does not answer in time keeps its file: the client fails with
 `E_CONNECTION` "running but not responding" and starts no second host.
 One host per instance is enforced by a named inter-process lock (`instanceLockName`); a
-host that loses the race exits with code 3 and its client waits for the winner's file.
+host that loses the race exits with code 3 and its client waits for the winner's file. The
+name of the lock has the data directory as it was written, so a host that gets it still gives
+way to one that the files of the instance name (`takeInstance`).
 The winner writes `<data>/instances/<instance>.starting` = `{ "pid", "startedAt" }` right
 after taking the lock and removes it once its discovery file is out (or it fails): while
 that marker names a live process, a client whose host lost the race waits for it as long as
@@ -1035,7 +1037,8 @@ deleted. No recording is copied when that would leave less than 3 GB free.
 
 **Whose song.** Hosts, sentences, recordings and messages carry `keys`, and what shares a key is about
 the same song (`live::Identity`): the name an agent gives it (`MAXDAW_SONG`, `live.say --song`), else
-the folder of the project together with the instance, else the instance alone, without what follows its
+the folder of the project (one text for every path that leads there: `live::folderKey`) together with
+the instance, else the instance alone, without what follows its
 last dash: `ni-samuel-violinos` is the part "Violinos" of "Samuel". Two kinds of names are not taken for
 a family: one that ends in the number of a folder, as the hosts of a project's own window have it
 (`Demo-63474b`), and one that says nothing about the project: `opus-neblina` with a project "Refrão" in

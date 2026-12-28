@@ -246,7 +246,7 @@ Claim claimOn(const std::filesystem::path& mediaFolder, const std::string& id, c
   // when it is this very folder, whose drive has another letter now, or a path of another
   // computer, which says nothing here.
   if (marker.computer == thisComputer() && !driveIsThere(marker.project))
-    return marker.project.relative_path() == directory.relative_path() ? mine() : others(marker.project);
+    return files::nameKey(marker.project.relative_path()) == files::nameKey(directory.relative_path()) ? mine() : others(marker.project);
   return holdsFiles(mediaFolder) ? Claim{Claim::Whose::Gone, marker, false} : Claim{};
 }
 
@@ -475,8 +475,10 @@ std::vector<std::filesystem::path> readFormerRoots() {
   const json settings = readAppSettings();
   const std::filesystem::path current = configuredRoot().path;
   std::vector<std::filesystem::path> roots;
+  // One folder is one root, however it is written: a project's folder there would count twice.
   const auto add = [&](const std::filesystem::path& root) {
-    if (!root.empty() && root != current && std::find(roots.begin(), roots.end(), root) == roots.end()) roots.push_back(root);
+    if (root.empty() || (!current.empty() && sameFolder(root, current))) return;
+    if (std::none_of(roots.begin(), roots.end(), [&](const auto& other) { return sameFolder(root, other); })) roots.push_back(root);
   };
   // MAXDAW_MEDIA_DIR hides the one in the settings, which other hosts may have used.
   add(rootInSettings(settings));

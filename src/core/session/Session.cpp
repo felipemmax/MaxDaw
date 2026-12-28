@@ -120,6 +120,13 @@ bool sameFile(const std::filesystem::path& a, const std::filesystem::path& b) {
   return a.lexically_normal() == b.lexically_normal() || (std::filesystem::equivalent(a, b, ec) && !ec);
 }
 
+// Whether `folder` is one of `places`, also when it is written in another way.
+bool isOneOf(const std::filesystem::path& folder, const std::vector<std::filesystem::path>& places) {
+  const std::string key = files::nameKey(folder);
+  return std::any_of(places.begin(), places.end(), [&](const auto& place) { return files::nameKey(place) == key; }) ||
+         std::any_of(places.begin(), places.end(), [&](const auto& place) { return sameFile(place, folder); });
+}
+
 std::vector<std::uint8_t> bytesOf(const json& state) {
   const std::string text = state.dump();
   return {text.begin(), text.end()};
@@ -848,18 +855,20 @@ void Session::adoptBorrowedAudio() {
     for (const auto& [file, from] : borrowed) bytes += std::filesystem::file_size(from);
     if (bytes > kMaxAdoptedAtSave) return;
     requireFreeSpace(home.folder, bytes, "the audio of this copy");
-    std::map<std::string, std::string> copies;  // nameKey -> full path
+    std::vector<std::pair<std::filesystem::path, std::filesystem::path>> copies;  // from, to
     for (const auto& [file, from] : borrowed) {
       std::filesystem::path to = (home.folder / files::fromUtf8(file)).lexically_normal();
       std::error_code ec;
       // Only a sample can have found its name taken: clips look into this folder first.
       if (std::filesystem::exists(to, ec) && !files::sameContent(from, to)) to = files::unusedPath(to);
       if (!std::filesystem::exists(to, ec)) files::copyFile(from, to);
-      copies[files::nameKey(from)] = files::toUtf8(to);
+      copies.emplace_back(from, std::move(to));
     }
+    // A sampler may name the file by another path than the one it was found by (through a
+    // junction, or with a short name of Windows, which Git writes out).
     repointLiveSamplers([&](const std::string& path) {
-      const auto copy = copies.find(files::nameKey(files::fromUtf8(path)));
-      return copy != copies.end() ? copy->second : std::string();
+      const auto copy = std::find_if(copies.begin(), copies.end(), [&](const auto& entry) { return sameFile(entry.first, files::fromUtf8(path)); });
+      return copy != copies.end() ? files::toUtf8(copy->second) : std::string();
     });
   } catch (const std::exception& e) {
     juce::Logger::writeToLog("Audio of a copied project not copied yet: " + juce::String::fromUTF8(e.what()));
@@ -1010,9 +1019,8 @@ std::vector<std::string> Session::missingSounds() const {
 // "audio/kick.wav" for a file or folder in one of the project's places, there or not; "" for
 // any other.
 std::string Session::nameInProject(const std::filesystem::path& file) const {
-  std::set<std::string> places;
-  for (const auto& place : mediaHome().places) places.insert(files::nameKey(place));
-  const auto parts = partsBelowMedia(file.lexically_normal(), [&](const std::filesystem::path& folder) { return places.count(files::nameKey(folder)) != 0; });
+  const std::vector<std::filesystem::path> places = mediaHome().places;
+  const auto parts = partsBelowMedia(file.lexically_normal(), [&](const std::filesystem::path& folder) { return isOneOf(folder, places); });
   return parts.empty() ? std::string() : files::toUtf8(parts.front());
 }
 
@@ -1040,10 +1048,10 @@ std::filesystem::path Session::sampleOf(const char* key, const std::string& path
   const media::Home& home = mediaHome();
   const bool there = isThere(key, sample);
   if (there) {
-    std::set<std::string> own;
+    std::vector<std::filesystem::path> own;
     for (const auto& place : home.places)
-      if (std::find(home.borrowed.begin(), home.borrowed.end(), place) == home.borrowed.end()) own.insert(files::nameKey(place));
-    if (!partsBelowMedia(sample.lexically_normal(), [&](const auto& folder) { return own.count(files::nameKey(folder)) != 0; }).empty()) return sample;
+      if (std::find(home.borrowed.begin(), home.borrowed.end(), place) == home.borrowed.end()) own.push_back(place);
+    if (!partsBelowMedia(sample.lexically_normal(), [&](const auto& folder) { return isOneOf(folder, own); }).empty()) return sample;
   }
   if (std::filesystem::path named = sampleNamed(key, name); !named.empty()) return named;
   if (!there)

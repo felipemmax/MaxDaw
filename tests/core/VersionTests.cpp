@@ -138,7 +138,8 @@ TEST_CASE("version.save makes a repository in the folder and commits the project
   CHECK(first["created"] == true);
   CHECK(first["branch"] == "main");
   CHECK(first["message"] == "Primeira versão: \"refrão\"");
-  CHECK(files::fromUtf8(first["repo"].get<std::string>()) == files::fromUtf8(files::toUtf8(f.session.directory())));
+  // Git may spell the path of the temp folder in another way.
+  CHECK(std::filesystem::equivalent(files::fromUtf8(first["repo"].get<std::string>()), f.session.directory()));
   CHECK_FALSE(f.session.isDirty());  // it was saved first
   CHECK(first["commit"] == f.head("%h"));
   CHECK(f.head("%s") == "Primeira versão: \"refrão\"");
@@ -205,6 +206,13 @@ TEST_CASE("the same folder in the other worktrees is found without running git",
   CHECK(same(ofTree.linked[0], temp.path() / "second" / files::fromUtf8("Canção")));
   CHECK(same(otherWorkTrees(temp.path() / "tree").main, repo));
 
+  SECTION("a junction to a folder in the repository is that folder, as for git") {
+    REQUIRE(makeJunction(temp.path() / "link", repo / files::fromUtf8("Canção")));
+    CHECK(insideWorkTree(temp.path() / "link"));
+    CHECK(otherWorkTrees(temp.path() / "link").linked == ofMain.linked);
+    REQUIRE(makeJunction(temp.path() / "tree link", temp.path() / inTree));
+    CHECK(same(otherWorkTrees(temp.path() / "tree link").main, repo / files::fromUtf8("Canção")));
+  }
   SECTION("paths relative to where they are written, as newer versions of git can do") {
     write(repo / ".git" / "worktrees" / "tree" / "gitdir", "../../../../tree/.git\n");
     write(temp.path() / "tree" / ".git", "gitdir: ../" + files::toUtf8(repo.filename()) + "/.git/worktrees/tree\n");

@@ -280,6 +280,37 @@ TEST_CASE("a copy also takes along what its samplers play", "[media][copy]") {
   other.session.setPluginStateStore(nullptr);
 }
 
+TEST_CASE("a copy's sampler gets what a clip plays too, whatever path it names it by", "[media][copy]") {
+  Folders f;
+  f.useRoot();
+  SamplerDaw original;
+  const fs::path song = f.makeSong(original);
+  // Two paths lead to the recording that the clip plays.
+  REQUIRE(makeJunction(f.temp.path() / "link", f.root));
+  const fs::path throughLink = f.temp.path() / "link" / files::fromUtf8(idIn(song)) / "audio" / "vox.wav";
+  REQUIRE(fs::equivalent(throughLink, original.media() / "audio" / "vox.wav"));
+  const std::string sampler = original.add(throughLink);
+  original.run("project.save");
+  explorerCopy(song, f.songs / "Copy");
+
+  SamplerDaw other;
+  other.open(f.songs / "Copy");
+  CHECK(other.samplers.file(sampler) == files::toUtf8(throughLink));
+  CHECK(other.run("media.info")["borrowedFiles"] == 1);
+  if (GENERATE(true, false))
+    CHECK(other.run("media.move")["copiedFiles"] == 1);
+  else
+    other.run("project.save");
+  CHECK(other.samplers.file(sampler) == files::toUtf8(other.media() / "audio" / "vox.wav"));
+  CHECK(other.run("media.info")["borrowedFiles"] == 0);
+  CHECK(read(other.media() / "audio" / "vox.wav") == "the take");
+  CHECK(read(throughLink) == "the take");
+
+  // Nothing depends on the original any more, also when the copy is opened again.
+  other.open(f.songs / "Copy");
+  CHECK(other.samplers.file(sampler) == files::toUtf8(other.media() / "audio" / "vox.wav"));
+}
+
 TEST_CASE("a copy of a copy does not share the media folder it names", "[media][copy]") {
   Folders f;
   f.useRoot();
@@ -467,7 +498,9 @@ TEST_CASE("the original on a drive that is not connected still owns its media fo
     CHECK(daw.plays("audio/vox.wav") == "the take");
   }
   SECTION("the same folder under another letter: it is that very drive") {
-    content["project"] = drive + files::toUtf8((f.songs / "Song").relative_path());
+    // Whoever typed the path may have written it in another case.
+    const fs::path path = (f.songs / "Song").relative_path();
+    content["project"] = drive + (GENERATE(false, true) ? files::nameKey(path) : files::toUtf8(path));
     write(marker, content.dump());
     daw.open(f.songs / "Song");
     CHECK(daw.media() == f.root / files::fromUtf8(id));
@@ -1220,6 +1253,39 @@ TEST_CASE("from the media folder of a project that is gone only what is used is 
   CHECK(read(media / "audio" / "second take.wav") == "nobody here uses it");
 }
 
+TEST_CASE("one media root that is written in two ways is one", "[media][copy]") {
+  Folders f;
+  f.useRoot();
+  fs::path media;
+  {
+    Daw original;
+    f.makeSong(original);
+    media = original.media();
+  }
+  const fs::path moved = f.songs / "Moved";
+  explorerCopy(f.songs / "Song", moved);
+  fs::remove_all(f.songs / "Song");
+  {
+    Daw daw;
+    daw.open(moved);
+    REQUIRE(daw.media() == media);  // it took over what nobody else has any more
+  }
+
+  // The settings say one, the environment of this host the other.
+  REQUIRE(makeJunction(f.temp.path() / "link", f.root));
+  const ScopedVariable environment("MAXDAW_MEDIA_DIR", files::toUtf8(f.temp.path() / "link"));
+  media::configureRoot(f.root);
+  CHECK(media::formerRoots().empty());
+  Daw daw;
+  daw.open(moved);
+  REQUIRE(fs::equivalent(daw.media(), media));
+  CHECK(daw.run("media.move")["movedFiles"] == 0);
+  CHECK(fs::equivalent(daw.media(), media));
+  CHECK_FALSE(daw.run("media.info").contains("copyOf"));
+  CHECK_FALSE(daw.run("media.info").contains("borrowedFiles"));
+  CHECK(read(daw.media() / "renders" / "Song.wav") == "export of the original");
+}
+
 TEST_CASE("what a project records and exports after it took a media folder over is its own", "[media][copy]") {
   Folders f;
   f.useRoot();
@@ -1552,6 +1618,39 @@ TEST_CASE("a sampler knows its sample by the name it has in the project", "[medi
     write(now / "plugin-state" / (sampler + ".bin"), content.dump());
     CHECK(opened()["warnings"].size() == 1);
     CHECK(daw.samplers.file(sampler) == before);
+  }
+}
+
+TEST_CASE("a sampler's file is the project's own, whatever path leads there", "[media][copy]") {
+  Folders f;
+  SamplerDaw daw;
+  const fs::path song = f.makeSong(daw);
+  REQUIRE(makeJunction(f.temp.path() / "link", f.songs));
+  const fs::path linked = f.temp.path() / "link" / "Song";
+  const auto open = [&](const fs::path& project) {
+    daw.run("project.new");
+    daw.samplers.live.clear();
+    return daw.run("project.open", {{"dir", files::toUtf8(project)}});
+  };
+
+  SECTION("so it is found again after the project folder was renamed") {
+    write(song / "audio" / "kick.wav", "kick");
+    const std::string sampler = daw.add(linked / "audio" / "kick.wav");
+    daw.run("project.save");
+    CHECK(json::parse(read(daw.stateFile(sampler)))["own"] == "audio/kick.wav");
+    daw.run("project.new");
+    fs::rename(song, f.songs / "Final");
+    CHECK_FALSE(open(f.songs / "Final").contains("warnings"));
+    CHECK(daw.samplers.file(sampler) == files::toUtf8(f.songs / "Final" / "audio" / "kick.wav"));
+  }
+  SECTION("so an export of that name elsewhere is not played instead") {
+    open(linked);
+    const std::string bounce = daw.add(linked / "renders" / "Song.wav");
+    daw.run("project.save");
+    daw.run("media.set", {{"root", files::toUtf8(f.root)}});
+    daw.render("a later export");
+    open(song);
+    CHECK(read(files::fromUtf8(daw.samplers.file(bounce))) == "export of the original");
   }
 }
 

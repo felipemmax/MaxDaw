@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <functional>
 #include <optional>
@@ -10,6 +11,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "core/commands/CoreCommands.h"
+#include "core/util/AppPaths.h"
 #include "core/util/Files.h"
 
 namespace maxdaw::test {
@@ -67,6 +69,41 @@ class TempDir {
  private:
   std::filesystem::path path_;
 };
+
+// Sets an environment variable of this process and puts back what was there. On Windows an
+// empty value is the same as none.
+class ScopedVariable {
+ public:
+  ScopedVariable(std::string name, const std::string& value) : name_(std::move(name)), before_(environmentVariable(name_)) { set(value); }
+  ~ScopedVariable() { set(before_); }
+  ScopedVariable(const ScopedVariable&) = delete;
+  ScopedVariable& operator=(const ScopedVariable&) = delete;
+
+  void set(const std::string& value) {
+#if defined(_WIN32)
+    _wputenv_s(files::fromUtf8(name_).c_str(), files::fromUtf8(value).c_str());
+#else
+    value.empty() ? unsetenv(name_.c_str()) : setenv(name_.c_str(), value.c_str(), 1);
+#endif
+  }
+
+ private:
+  std::string name_;
+  std::string before_;
+};
+
+// A second path to the folder `target`.
+inline bool makeJunction(const std::filesystem::path& link, const std::filesystem::path& target) {
+#if defined(_WIN32)
+  const std::wstring command = L"cmd /c mklink /J \"" + std::filesystem::path(link).make_preferred().wstring() + L"\" \"" +
+                               std::filesystem::path(target).make_preferred().wstring() + L"\" >nul";
+  return _wsystem(command.c_str()) == 0;
+#else
+  std::error_code ec;
+  std::filesystem::create_directory_symlink(target, link, ec);
+  return !ec;
+#endif
+}
 
 // A project exercising every part of the model.
 inline Project makeRichProject() {

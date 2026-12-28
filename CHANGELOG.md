@@ -116,6 +116,8 @@ notified of new versions, click **Watch → Custom → Releases** on the
   the clip.
 - A project that cannot be opened from the window says why, and so do files dropped on the
   arrangement that cannot be imported.
+- Two MaxDaws no longer run under one instance name when `MAXDAW_DATA_DIR` is written in two ways
+  (`d:/data` and `D:/Data`).
 
 ## [0.3.0] - 2026-12-24
 
