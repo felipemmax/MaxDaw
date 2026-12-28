@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
@@ -24,6 +25,7 @@
 #include "core/commands/Schema.h"
 #include "core/commands/Services.h"
 #include "core/live/HostLink.h"
+#include "core/live/LiveShortcut.h"
 #include "core/live/LiveView.h"
 #include "core/live/Messages.h"
 #include "core/live/RecordingWriter.h"
@@ -86,6 +88,10 @@ class HeldEngine final : public EngineServices, public PluginService, public Ren
     status_.byName = caller.name;
     status_.endBeat = 16;
     released_ = false;
+    if (preparing) {
+      changed_.notify_all();
+      changed_.wait_for(lock, std::chrono::seconds(20), [&] { return !preparing; });
+    }
     if (monitor_ != nullptr) {
       RenderMonitor::Recording recording = what;
       recording.by = caller;
@@ -131,6 +137,11 @@ class HeldEngine final : public EngineServices, public PluginService, public Ren
     const std::lock_guard<std::mutex> lock(mutex_);
     status_.beat = beat;
   }
+  void begin() {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    preparing = false;
+    changed_.notify_all();
+  }
   void release() {
     const std::lock_guard<std::mutex> lock(mutex_);
     released_ = true;
@@ -142,6 +153,7 @@ class HeldEngine final : public EngineServices, public PluginService, public Ren
   }
 
   bool busy = false;
+  bool preparing = false;  // exports run, but nothing sounds before begin()
   double settling = 0;
   float level = 0.5F;             // of what it records
   RenderMonitor::Recording what;  // of the next export
@@ -466,6 +478,10 @@ TEST_CASE("what is being done is told while the message thread is busy with it",
 TEST_CASE("a recording is told while it is made and when it is done", "[live][host]") {
   LiveScope live;
   LiveHost host("ni-samuel-violinos");
+  host.engine.what.everything = GENERATE(true, false);
+  host.engine.what.tracks = 4;
+  host.engine.what.sounding = {"Flauta", "Oboé"};
+  host.engine.what.project = "Samuel";
   Background render(host, {"agent", "composer"}, "render", {{"file", "D:/take/violinos.wav"}});
   REQUIRE(host.engine.waitUntilRendering());
   host.engine.moveTo(8);
@@ -482,7 +498,9 @@ TEST_CASE("a recording is told while it is made and when it is done", "[live][ho
   // What there is of it so far can be heard: this is where.
   const fs::path growing = live::recordingsDirectory() / (status["export"]["copy"].get<std::string>() + ".part");
   CHECK(waitFor([&] { return fs::exists(growing); }));
-  CHECK(status["export"]["what"] == "Violinos");
+  CHECK(status["export"]["what"] == "Flauta and Oboé");
+  CHECK(status["export"]["sounding"] == json{"Flauta", "Oboé"});
+  CHECK(status["export"]["ofSong"] == host.engine.what.everything);
   REQUIRE(runningOf(status).size() == 1);
   CHECK(runningOf(status)[0]["command"] == "render");
   CHECK(runningOf(status)[0]["text"] == "recording");
@@ -505,6 +523,29 @@ TEST_CASE("a recording is told while it is made and when it is done", "[live][ho
   // The window runs, so there is a copy of it to listen to.
   REQUIRE(waitFor([&] { return recorded(".json").size() == 1; }));
   CHECK(live::readObject(recorded(".json")[0])["source"] == "D:/take/violinos.wav");
+}
+
+TEST_CASE("an export that is still being prepared records nothing yet", "[live][host]") {
+  LiveScope live;
+  LiveHost host("ni-samuel-violinos");
+  host.engine.preparing = true;
+  Background render(host, {"agent", "composer"}, "render", {{"file", "D:/take/violinos.wav"}});
+  REQUIRE(host.engine.waitUntilRendering());
+  // What is told of this was written down after the export had begun.
+  host.session.transact("add", [](Project& project) { addTrack(project, "Violas"); });
+  json status;
+  REQUIRE(waitFor([&] {
+    status = host.status();
+    return !textsOf(status).empty();
+  }));
+  CHECK(runningOf(status).size() == 1);
+  // Nobody could say yet what it is of: it would look as if every instrument was recorded.
+  CHECK_FALSE(status.contains("export"));
+  host.engine.begin();
+  CHECK(waitFor([&] { return host.status().contains("export"); }));
+  host.engine.release();
+  render.join();
+  REQUIRE_FALSE(render.error);
 }
 
 TEST_CASE("the window hears whether a recording was the whole song", "[live][host]") {
@@ -1752,6 +1793,34 @@ TEST_CASE("a song that was never named is meant by the title under which it is s
   CHECK(live::messages(kSamuel).empty());
 }
 
+namespace {
+
+// Takes what it is asked for, as the window does; whether it runs is said by viewer.json.
+class OpenWindow {
+ public:
+  ~OpenWindow() { stop(); }
+  std::vector<json> asked() {
+    stop();
+    return asked_;
+  }
+
+ private:
+  void stop() {
+    ended_ = true;
+    if (thread_.joinable()) thread_.join();
+  }
+  std::vector<json> asked_;
+  std::atomic<bool> ended_{false};
+  std::thread thread_{[this] {
+    while (!ended_) {
+      for (json& one : live::takeRequests()) asked_.push_back(std::move(one));
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+  }};
+};
+
+}  // namespace
+
 TEST_CASE("live.set, live.show and live.listen are for the window", "[live][commands]") {
   LiveScope live;
   live.actAs("ni-samuel-violinos");
@@ -1768,9 +1837,12 @@ TEST_CASE("live.set, live.show and live.listen are for the window", "[live][comm
 
   // Who asks for the window has opened it again.
   live::changeSettings([](live::Settings& settings) { settings.closedAt = live::nowMs(); });
-  CHECK(f.run("live.show") == json{{"started", false}});
+  {
+    OpenWindow window;
+    CHECK(f.run("live.show") == json{{"started", false}});
+    CHECK(window.asked() == std::vector<json>{{{"do", "show"}, {"by", "agent"}}});
+  }
   CHECK(live::settings().closedAt == 0);
-  CHECK(live::takeRequests() == std::vector<json>{{{"do", "show"}, {"by", "agent"}}});
 
   CHECK(f.run("live.listen") == json{{"asked", "song"}});
   CHECK(live::takeRequests() ==
@@ -1795,6 +1867,18 @@ TEST_CASE("live.set, live.show and live.listen are for the window", "[live][comm
   CHECK(live::takeRequests().empty());
 }
 
+TEST_CASE("no icon on the desktop opens another live folder than the user's", "[live][commands]") {
+  LiveScope live;  // has one of its own
+  CoreFixture f;
+  REQUIRE_FALSE(live::isUsersDirectory());
+  REQUIRE(live::shortcutFile().empty());  // else this would change the desktop of whoever runs it
+  for (const bool remove : {false, true}) {
+    const CommandError error = expectError([&] { f.run("live.shortcut", {{"remove", remove}}); });
+    CHECK(error.code == errc::state);
+    CHECK_THAT(error.what(), ContainsSubstring("MAXDAW_LIVE_DIR"));
+  }
+}
+
 TEST_CASE("the window of 0.4.0 that is still open is told from this one", "[live][commands]") {
   LiveScope live;
   live.actAs("ni-samuel-violinos");
@@ -1804,10 +1888,12 @@ TEST_CASE("the window of 0.4.0 that is still open is told from this one", "[live
   viewer["version"] = "0.4.0";
   live::writeObject(live::directory() / "viewer.json", viewer);
 
-  const json shown = f.run("live.show");
-  CHECK(shown["started"] == false);
-  CHECK_THAT(shown["note"].get<std::string>(), StartsWith("The window that is open is that of MaxDaw 0.4.0."));
-  live::takeRequests();
+  {
+    OpenWindow window;
+    const json shown = f.run("live.show");
+    CHECK(shown["started"] == false);
+    CHECK_THAT(shown["note"].get<std::string>(), StartsWith("The window that is open is that of MaxDaw 0.4.0."));
+  }
   // It would play all of them, and nobody would know.
   CHECK(expectError([&] { f.run("live.listen", {{"only", {"Violas"}}}); }).code == errc::state);
   CHECK(expectError([&] { f.run("live.listen", {{"without", {"Violas"}}}); }).code == errc::state);
@@ -1852,7 +1938,7 @@ TEST_CASE("with MAXDAW_LIVE=off the live commands say so and write nothing", "[l
       {"live.say", {{"message", "Oi"}}},   {"live.tell", {{"message", "Oi"}}},
       {"live.reply", {{"message", "Oi"}}}, {"live.messages", json::object()},
       {"live.set", {{"sound", true}}},     {"live.show", json::object()},
-      {"live.listen", json::object()}};
+      {"live.listen", json::object()},     {"live.shortcut", json::object()}};
   for (const auto& [name, params] : commands) {
     INFO(name);
     const CommandError error =
@@ -1980,6 +2066,99 @@ TEST_CASE("a recording is called after what sounds in it", "[live][recording]") 
   CHECK(record(recordingOf("Violinos", {"Violinos"})) == "Violinos");
   CHECK_THAT(record(recordingOf("samuel", {"Piano"})), ContainsSubstring("(mix)"));
   CHECK_THAT(record(recordingOf("Violinos", {"Violinos", "Violas"})), ContainsSubstring("(mix)"));
+}
+
+TEST_CASE("it is known whether the song is mixed or some of its instruments recorded", "[live][recording]") {
+  LiveScope live;
+  live::RecordingWriter writer;
+  const auto isOfSong = [&](RenderMonitor::Recording recording, std::size_t tracks) {
+    recording.everything = true;
+    recording.tracks = tracks;
+    writer.recordingBegins(recording);
+    const bool found = writer.running()->ofSong;
+    writer.recordingEnds("D:/x.wav");
+    CHECK_FALSE(writer.running().has_value());
+    return found;
+  };
+  RenderMonitor::Recording two = recordingOf("k", {"Violas", "Cellos"});
+  RenderMonitor::Recording bars = two;
+  bars.wholeSong = false;
+  RenderMonitor::Recording one = recordingOf("k", {"Violas"});
+
+  live.actAs("default", "Samuel");
+  CHECK(isOfSong(two, 2));
+  CHECK(isOfSong(bars, 38));
+  CHECK_FALSE(isOfSong(one, 38));
+  CHECK(isOfSong(recordingOf("Samuel", {"Final"}), 1));  // the song in one track, to be mastered
+  // The rest of the song was muted to record them; of many that sound, some are left out of a mix.
+  RenderMonitor::Recording few = recordingOf("Samuel", {"Violas"});
+  few.leftOut = 37;
+  CHECK_FALSE(isOfSong(few, 38));
+  few.sounding = {"Violas", "Cellos", "Baixo"};
+  CHECK_FALSE(isOfSong(few, 38));
+  few.leftOut = 3;
+  CHECK(isOfSong(few, 6));
+  few.sounding = {"Violas"};
+  few.leftOut = 1;
+  CHECK_FALSE(isOfSong(few, 2));
+  few.sounding = {"Violinos I", "Violinos II", "Violas", "Cellos", "Contrabaixos"};
+  few.leftOut = 33;
+  CHECK_FALSE(isOfSong(few, 38));
+  few.leftOut = 6;
+  CHECK(isOfSong(few, 11));
+  // A project of its own for a section.
+  CHECK_FALSE(isOfSong(recordingOf("Cordas", {"Violas", "Cellos"}), 2));
+  // Some that are tried together.
+  bars.sounding = {"Violas", "Cellos", "Baixo"};
+  writer.recordingBegins(bars);
+  CHECK_FALSE(writer.running()->ofSong);
+  writer.recordingEnds("D:/x.wav");
+
+  // A host that is about something counts as the song when it has enough of it...
+  live.actAs("ni-samuel-colu");
+  CHECK(isOfSong(two, 4));
+  CHECK_FALSE(isOfSong(two, 3));
+  CHECK(isOfSong(recordingOf("Samuel", {"Rhodes", "Bass", "Drums"}), 3));
+  live.actAs("opus", "Samuel");
+  CHECK(isOfSong(recordingOf("Samuel", {"Rhodes", "Bass", "Drums"}), 3));
+  CHECK_FALSE(isOfSong(recordingOf("k", {"Rhodes", "Bass", "Drums"}), 3));
+  // ... unless that is a section, or an instrument, also when its project is called like the song.
+  live.actAs("ni-samuel-cordas");
+  CHECK_FALSE(isOfSong(two, 5));
+  two.project = "Samuel";
+  CHECK_FALSE(isOfSong(two, 5));
+  // But names are given early, and all of the song can come together there.
+  live.actAs("samuel-piano");
+  CHECK(isOfSong(recordingOf("k", {"Piano", "Melodia", "Baixo", "Pads"}), 4));
+  CHECK(isOfSong(recordingOf("k", {"Fl", "Ob", "Cl", "Fg", "Hn", "Tpt", "Tbn", "Timp", "Vln 1", "Vln 2", "Vla", "Vc", "Cb", "Piano"}), 14));
+  CHECK_FALSE(isOfSong(recordingOf("k", {"Piano", "Rhodes", "Drums", "Melodia"}), 4));
+  live.actAs("ni-samuel-cordas");
+  CHECK_FALSE(isOfSong(recordingOf("k", {"Legato", "Tremolo", "Sustain", "Vln 1"}), 4));  // names that say nothing count for nobody
+  // A name of a song can end like that of an instrument.
+  const RenderMonitor::Recording beat = recordingOf("Lofi Beat", {"Kick", "Snare", "Hat", "Perc", "Bass", "Rhodes"});
+  live.actAs("lofi-beat");
+  CHECK(isOfSong(beat, 6));
+  CHECK_FALSE(isOfSong(recordingOf("Lofi Beat", {"Kick", "Snare", "Hat", "Perc"}), 4));
+  live.actAs("epic-strings", "Epic Strings");
+  CHECK(isOfSong(recordingOf("Epic Strings", {"Violins", "Violas"}), 2));
+}
+
+TEST_CASE("an instrument that is recorded with the others muted is not kept as the song", "[live][recording]") {
+  LiveScope live;
+  live.actAs("default", "Samuel");
+  live::RecordingWriter writer;
+  RenderMonitor::Recording recording = recordingOf("Samuel", {"Violas"});
+  const auto isMix = [&](std::size_t leftOut) {
+    recording.leftOut = leftOut;
+    writer.recordingBegins(recording);
+    writer.recordingEnds("D:/x.wav");
+    return writer.lastTo("D:/x.wav")->mix;
+  };
+  CHECK(isMix(0));
+  CHECK_FALSE(isMix(37));
+  recording.sounding = {"Violas", "Cellos", "Piano", "Flauta", "Harpa"};
+  CHECK(isMix(10));
+  CHECK_FALSE(isMix(33));
 }
 
 TEST_CASE("a recording that came to nothing leaves no file", "[live][recording]") {

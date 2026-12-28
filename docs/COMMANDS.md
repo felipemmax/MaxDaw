@@ -1046,6 +1046,20 @@ maxdaw live.set --sound false
 maxdaw live.set --automatic false
 ```
 
+### live.shortcut
+
+Put an icon on the desktop with which the human opens MaxDaw Live. *(long-running, not allowed in batch)*
+
+While agents work without a window there may be no MaxDaw on the screen to open MaxDaw Live from; a double-click on the icon does it at any time, and it can be pinned to the taskbar. It is the human's desktop: do it when they ask for it, or for a way to open the window. Windows only.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `remove` | boolean | `false` | Take the icon away again |
+
+```
+maxdaw live.shortcut
+```
+
 ### live.show
 
 Open MaxDaw Live, the window that shows the agents at work. *(long-running, not allowed in batch)*

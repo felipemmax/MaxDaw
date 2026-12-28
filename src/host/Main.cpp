@@ -11,7 +11,8 @@
 //       (OpenRequest.h), and a failure is shown in a message box
 //   maxdaw-host --live
 //       MaxDaw Live, the window in which the human follows the agents (ui/live/LiveWindow.h).
-//       Nothing of a host is started
+//       Nothing of a host is started: this process has a copy of itself show the window
+//       (live::startWindow) and ends
 //   ... --report <file>
 //       with a project path: started by `maxdaw open`. No message box; the outcome is
 //       written to <file> as JSON (HostConnection.h, openForHuman)
@@ -147,7 +148,8 @@ class HostApplication final : public juce::JUCEApplication, private Session::Lis
     // Plugin scanner child (maxdaw-host --scan-plugin <file> ...): scans one plugin file and
     // ends the process right there; nothing of the host is started. See PluginScanner.h.
     if (runPluginScanChildIfRequested(getCommandLineParameterArray())) return;
-    if (getCommandLineParameterArray().contains("--live")) {
+    // The copy without a word: a human has found it in its folder, or in a list of Windows.
+    if (getCommandLineParameterArray().contains("--live") || (live::isWindowProgram() && getCommandLineParameterArray().isEmpty())) {
       showLive();
       return;
     }
@@ -215,11 +217,18 @@ class HostApplication final : public juce::JUCEApplication, private Session::Lis
 
  private:
   void showLive() {
+    const bool automatic = getCommandLineParameterArray().contains("--automatic");
     try {
-      const juce::File program = juce::File::getSpecialLocation(juce::File::currentExecutableFile);
-      liveWindow_ = createLiveWindow(program, getCommandLineParameterArray().contains("--automatic"), [this] { quit(); });
-    } catch (const CommandError&) {
+      if (live::isWindowProgram()) {
+        const juce::File program = juce::File::getSpecialLocation(juce::File::currentExecutableFile);
+        liveWindow_ = createLiveWindow(program, automatic, [this] { quit(); });
+      } else {
+        live::showWindow(!automatic, /*sameEnvironment=*/true);
+      }
+    } catch (const CommandError& error) {
       setApplicationReturnValue(1);  // the live folder cannot be written: there is nothing to show either
+      // Who clicked on the icon waits for a window.
+      if (!automatic) showFailure("MaxDaw Live could not be opened.\n\nDetails: " + juce::String::fromUTF8(error.what()));
     }
     if (liveWindow_ == nullptr) quit();
   }

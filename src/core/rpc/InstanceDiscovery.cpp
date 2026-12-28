@@ -1,10 +1,12 @@
 #include "core/rpc/InstanceDiscovery.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <functional>
 #include <system_error>
+#include <thread>
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -31,6 +33,16 @@ std::filesystem::path instanceFile(const std::string& name, const std::filesyste
 
 std::filesystem::path startingFile(const std::string& name, const std::filesystem::path& directory) {
   return directory / files::fromUtf8(name + ".starting");
+}
+
+// Clients read these files again and again while they wait, and Windows deletes none that is open.
+void removeUnlessRead(const std::filesystem::path& file) {
+  std::error_code ec;
+  for (int tries = 0; tries < 50; ++tries) {
+    std::filesystem::remove(file, ec);
+    if (!ec) return;
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
 }
 
 }  // namespace
@@ -99,8 +111,7 @@ std::optional<InstanceInfo> readInstanceFile(const std::string& name, const std:
 
 void removeInstanceFile(const std::string& name, const std::filesystem::path& directory) {
   if (!isValidInstanceName(name)) return;
-  std::error_code ec;
-  std::filesystem::remove(instanceFile(name, directory), ec);
+  removeUnlessRead(instanceFile(name, directory));
 }
 
 void removeInstanceFileIfMatches(const InstanceInfo& seen, const std::filesystem::path& directory) {
@@ -142,8 +153,7 @@ void writeStartingMarker(const std::string& name, const std::filesystem::path& d
 
 void removeStartingMarker(const std::string& name, const std::filesystem::path& directory) {
   if (!isValidInstanceName(name)) return;
-  std::error_code ec;
-  std::filesystem::remove(startingFile(name, directory), ec);
+  removeUnlessRead(startingFile(name, directory));
 }
 
 std::optional<long long> startingHost(const std::string& name, const std::filesystem::path& directory) {
@@ -198,8 +208,7 @@ bool writeInstanceProject(const std::string& name, const std::filesystem::path& 
 
 void removeInstanceProject(const std::string& name, const std::filesystem::path& directory) {
   if (!isValidInstanceName(name)) return;
-  std::error_code ec;
-  std::filesystem::remove(projectFile(name, directory), ec);
+  removeUnlessRead(projectFile(name, directory));
 }
 
 namespace {

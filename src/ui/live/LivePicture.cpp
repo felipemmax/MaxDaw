@@ -43,6 +43,19 @@ void paintButton(juce::Graphics& g, juce::Rectangle<int> box, const juce::String
 
 }  // namespace
 
+std::optional<Sweep> Sweep::of(const live::Doing& doing, const LiveModel::Snapshot& snapshot) {
+  const auto found = snapshot.projects.find(doing.pid);
+  // Without a range it is still being prepared: a MaxDaw of before says that it runs all the same.
+  if (!doing.recording || doing.endBeat <= doing.startBeat || found == snapshot.projects.end()) return std::nullopt;
+  const Project& project = *found->second;
+  const double from = beatsToSeconds(project, doing.startBeat);
+  return Sweep{doing.pid, doing.sounding, doing.by, doing.take, from, beatsToSeconds(project, doing.endBeat), beatsToSeconds(project, doing.beat), from};
+}
+
+void Sweep::follow(const Sweep& before) {
+  if (before.pid == pid && before.from == from && before.shown <= at) shown = before.shown;
+}
+
 LivePicture::LivePicture(const SongWaves* waves) : waves_(waves) {
   addAndMakeVisible(notes_);
   notes_.setBufferedToImage(true);
@@ -53,6 +66,7 @@ void LivePicture::show(const live::Song* song, const LiveModel::Snapshot& snapsh
   std::vector<Glow> glows;
   std::vector<Sweep> sweeps;
   std::map<std::string, live::Take> takes;
+  mixing_.clear();
   if (song != nullptr) {
     next = SongLines::of(*song, snapshot);
     for (const Lane& lane : next.lines)
@@ -62,15 +76,12 @@ void LivePicture::show(const live::Song* song, const LiveModel::Snapshot& snapsh
       if (!line.human && line.pid != 0 && !line.tracks.empty() && live::nowMs() - line.at < kGlowMs)
         glows.push_back({line.pid, line.tracks, line.clips, line.at, line.by});
     for (const live::Doing& doing : song->doing) {
-      const auto found = snapshot.projects.find(doing.pid);
-      if (!doing.recording || found == snapshot.projects.end()) continue;
-      const Project& project = *found->second;
-      Sweep sweep{doing.pid, doing.sounding, doing.by, doing.take.id, beatsToSeconds(project, doing.startBeat), beatsToSeconds(project, doing.endBeat), beatsToSeconds(project, doing.beat), 0};
-      sweep.shown = sweep.from;
-      for (const Sweep& before : sweeps_)
-        if (before.pid == sweep.pid && before.from == sweep.from && before.shown <= sweep.at) sweep.shown = before.shown;
-      if (!doing.take.id.empty()) takes[doing.take.id] = doing.take;
-      sweeps.push_back(std::move(sweep));
+      // Of the song, no instrument is recorded: each lane would look as if it were.
+      if (doing.ofSong) mixing_.insert(doing.by);
+      std::optional<Sweep> sweep = doing.ofSong ? std::nullopt : Sweep::of(doing, snapshot);
+      if (!sweep) continue;
+      for (const Sweep& before : sweeps_) sweep->follow(before);
+      sweeps.push_back(std::move(*sweep));
     }
   }
   for (std::optional<Selection>* selection : {&selection_, &anchor_})
@@ -159,7 +170,7 @@ void LivePicture::clearSelection() {
 std::vector<SongWaves::Wanted> LivePicture::wavesWanted() const {
   std::vector<SongWaves::Wanted> wanted;
   for (const Sweep& sweep : sweeps_)
-    if (const auto take = takes_.find(sweep.take); take != takes_.end()) wanted.push_back(SongWaves::of(take->second));
+    if (!sweep.take.id.empty()) wanted.push_back(SongWaves::of(sweep.take));
   for (const Lane& lane : lanes()) {
     if (lane.sound != nullptr)
       for (const TrackSound::Piece& piece : lane.sound->pieces) wanted.push_back(SongWaves::of(piece.file));
@@ -257,13 +268,16 @@ void LivePicture::placeHand() {
   std::optional<Hand> next;
   const auto put = [&](int lane, double seconds, const std::string& by, juce::Colour colour) {
     const auto area = boundsOf(lane);
-    next = Hand{lanes()[static_cast<std::size_t>(lane)].key, {}, {time.xOf(seconds), static_cast<float>(area.getCentreY())}, toJuce(by), colour, 1.0f};
+    next = Hand{lanes()[static_cast<std::size_t>(lane)].key, {}, {time.xOf(seconds), static_cast<float>(area.getCentreY())}, toJuce(by), colour};
   };
   for (const Sweep& sweep : sweeps_)
     for (std::size_t i = 0; i < lanes().size() && !next; ++i)
       if (isSwept(lanes()[i], sweep)) put(static_cast<int>(i), sweep.shown, sweep.by, look::record);
-  if (!next && !glows_.empty()) {
-    const Glow& glow = *std::max_element(glows_.begin(), glows_.end(), [](const Glow& a, const Glow& b) { return a.at < b.at; });
+  const Glow* newest = nullptr;
+  for (const Glow& glow : glows_)
+    if (mixing_.count(glow.by) == 0 && (newest == nullptr || glow.at > newest->at)) newest = &glow;
+  if (!next && newest != nullptr) {
+    const Glow& glow = *newest;
     for (std::size_t i = 0; i < lanes().size() && !next; ++i) {
       const Lane& lane = lanes()[i];
       if (std::none_of(glow.tracks.begin(), glow.tracks.end(), [&](const std::string& track) { return lane.isFrom(glow.pid, track); })) continue;
@@ -283,7 +297,7 @@ bool LivePicture::isMoving() const { return !glows_.empty() || !sweeps_.empty();
 void LivePicture::timerCallback() {
   const std::int64_t now = live::nowMs();
   std::erase_if(glows_, [&](const Glow& glow) { return now - glow.at >= kGlowMs; });
-  for (Sweep& sweep : sweeps_) sweep.shown += (sweep.at - sweep.shown) * 0.25;
+  for (Sweep& sweep : sweeps_) sweep.move();
   placeHand();
   if (hand_) hand_->at += (hand_->to - hand_->at) * 0.3f;
   if (!isMoving()) stopTimer();
@@ -462,8 +476,8 @@ void LivePicture::paintOverChildren(juce::Graphics& g) {
       const float x = std::max(x0, time.xOf(sweep.shown));
       g.setGradientFill(juce::ColourGradient::horizontal(look::record.withAlpha(0.06f), x0, look::record.withAlpha(0.30f), std::max(x, x0 + 1.0f)));
       g.fillRect(x0, top, x - x0, height);
-      if (const auto take = takes_.find(sweep.take); take != takes_.end())
-        paintWave(g, SongWaves::of(take->second).id, {x0, top + 2.0f, x - x0, height - 4.0f}, 0, (x - x0) * length_ / time.room(), look::record.brighter(0.35f).withAlpha(0.85f), 0);
+      if (!sweep.take.id.empty())
+        paintWave(g, SongWaves::of(sweep.take).id, {x0, top + 2.0f, x - x0, height - 4.0f}, 0, (x - x0) * length_ / time.room(), look::record.brighter(0.35f).withAlpha(0.85f), 0);
       g.setColour(look::record);
       g.fillRect(std::floor(x) - 1.0f, top, 2.0f, height);
       g.fillEllipse(juce::Rectangle<float>(6.0f, 6.0f).withCentre({static_cast<float>(kBarWidth) + kLampRoom * 0.45f, top + height / 2}));
@@ -506,26 +520,7 @@ void LivePicture::paintOverChildren(juce::Graphics& g) {
       first = last;
     }
   }
-  if (hand_) {
-    const juce::Point<float> at = hand_->at;
-    for (const auto& [radius, alpha] : {std::pair(11.0f, 0.16f), std::pair(7.0f, 0.30f)}) {
-      g.setColour(hand_->colour.withAlpha(alpha));
-      g.fillEllipse(juce::Rectangle<float>(2 * radius, 2 * radius).withCentre(at));
-    }
-    g.setColour(juce::Colours::white);
-    g.fillEllipse(juce::Rectangle<float>(6.0f, 6.0f).withCentre(at));
-    if (hand_->by.isNotEmpty()) {
-      const juce::Font font = theme::font(11.0f, true);
-      const auto width = static_cast<float>(juce::GlyphArrangement::getStringWidthInt(font, hand_->by)) + 12.0f;
-      juce::Rectangle<float> tag(at.x + 9.0f, at.y - 8.0f, width, 16.0f);
-      if (tag.getRight() > static_cast<float>(getWidth())) tag.setX(at.x - 9.0f - width);
-      g.setColour(hand_->colour);
-      g.fillRoundedRectangle(tag, 5.0f);
-      g.setColour(look::night);
-      g.setFont(font);
-      g.drawText(hand_->by, tag, juce::Justification::centred, false);
-    }
-  }
+  if (hand_) look::drawHand(g, hand_->at, hand_->by, hand_->colour, getWidth());
 }
 
 // --- pointing at something ---------------------------------------------------------------

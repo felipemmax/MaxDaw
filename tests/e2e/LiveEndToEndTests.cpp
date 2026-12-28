@@ -14,11 +14,21 @@
 
 #include "Sandbox.h"
 #include "core/live/LiveFolder.h"
+#include "core/live/LiveShortcut.h"
 #include "core/live/Messages.h"
+#include "core/session/ProjectFolder.h"
 #include "core/util/ChildProcess.h"
+#include "core/util/DetachedProcess.h"
 
 #if defined(_WIN32)
 #include "McpSession.h"
+// after windows.h
+#include <propsys.h>
+#include <shellapi.h>
+#include <shobjidl.h>
+// last: with initguid.h, propkey.h defines what it names
+#include <initguid.h>
+#include <propkey.h>
 #endif
 
 using namespace maxdaw;
@@ -154,6 +164,41 @@ class Song {
   }
 };
 
+#if defined(_WIN32)
+// The window of a process that the human sees, or has minimised.
+HWND windowOf(long long pid) {
+  struct Search {
+    DWORD pid;
+    HWND window = nullptr;
+  } search{static_cast<DWORD>(pid)};
+  EnumWindows(
+      [](HWND window, LPARAM param) -> BOOL {
+        auto& found = *reinterpret_cast<Search*>(param);
+        DWORD owner = 0;
+        GetWindowThreadProcessId(window, &owner);
+        if (owner == found.pid && isMainWindow(window)) found.window = window;
+        return found.window == nullptr ? TRUE : FALSE;
+      },
+      reinterpret_cast<LPARAM>(&search));
+  return search.window;
+}
+
+// What the taskbar of Windows is told about a window.
+std::wstring taskbarText(HWND window, const PROPERTYKEY& key) {
+  const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+  std::wstring text;
+  IPropertyStore* properties = nullptr;
+  if (SUCCEEDED(SHGetPropertyStoreForWindow(window, IID_PPV_ARGS(&properties)))) {
+    PROPVARIANT value{};
+    if (SUCCEEDED(properties->GetValue(key, &value)) && value.vt == VT_LPWSTR) text = value.pwszVal;
+    PropVariantClear(&value);
+    properties->Release();
+  }
+  if (SUCCEEDED(com)) CoUninitialize();
+  return text;
+}
+#endif
+
 live::Message messageOf(const std::string& id) {
   for (live::Message& message : live::messages())
     if (message.id == id) return message;
@@ -276,7 +321,7 @@ TEST_CASE("the live commands are explained like all others", "[e2e][live]") {
   CHECK(song.sandbox.run({"live.say", "--help", "--text"}).output == say.output);
   const std::string group = song.sandbox.run({"help", "live"}).output;
   for (const char* name : {"live.say", "live.messages", "live.reply", "live.tell", "live.status",
-                           "live.show", "live.listen", "live.set"}) {
+                           "live.show", "live.listen", "live.set", "live.shortcut"}) {
     INFO(name);
     CHECK_THAT(group, ContainsSubstring(name));
   }
@@ -707,6 +752,73 @@ TEST_CASE("MaxDaw Live comes up by itself and keeps what is recorded", "[e2e][li
   CHECK(waitUntil([&] { return !isProcessAlive(window); }, 10));
   CHECK_FALSE(live::viewerRuns());
   CHECK(live::settings().closedAt > 0);  // for the hosts to come: it stays closed
+}
+
+TEST_CASE("the icon opens the window again, whatever has become of it", "[e2e][live]") {
+  if (live::onHumansDesktop()) SKIP("no desktop of its own: it would show on the screen");
+  const Song song;
+  live::changeSettings([](live::Settings& settings) { settings.closedAt = live::nowMs(); });
+  // What live.shortcut does, but for the icon itself: that would be on the desktop of the human.
+  live::installOpener();
+  const fs::path opener = live::openerFile();
+  // The MaxDaw that it knows, whichever comes to be there after an update.
+  const fs::path apps = song.sandbox.root() / "data" / kAppListFileName;
+  const std::string known = files::readText(apps);
+  CHECK(known == files::toUtf8(fs::path(MAXDAW_BIN_DIR) / "maxdaw-host.exe") + "\n");
+  files::writeTextAtomic(apps, "C:/old/maxdaw-host.exe\n" + known);
+  // Who clicks on a button of the taskbar does not say which live folder it is for: once the window
+  // has been there, the program knows. (Never without any here: that would be the folder of whoever
+  // runs the tests.) Without a word it is started by somebody who finds it in its folder.
+  const fs::path elsewhere = song.sandbox.root() / "elsewhere";
+  const auto click = [&](std::vector<std::string> arguments = {"--live"}) {
+    if (fs::exists(live::directory() / "app")) setEnvironment("MAXDAW_LIVE_DIR", files::toUtf8(elsewhere));
+    const SpawnedProcess clicked = spawnDetached(opener, arguments, song.sandbox.root());
+    setEnvironment("MAXDAW_LIVE_DIR", files::toUtf8(opener.parent_path()));
+    REQUIRE(waitUntil([&] { return clicked.exitCode().has_value(); }, 20));
+    CHECK(clicked.exitCode() == 0);
+  };
+  click();
+  REQUIRE(waitUntil([] { return live::viewerRuns(); }, 15));
+  const long long window = Song::windowProcess();
+  CHECK(live::settings().closedAt == 0);
+  HWND shown = nullptr;
+  REQUIRE(waitUntil([&] { return (shown = windowOf(window)) != nullptr; }, 10));
+
+  // Pinned to the taskbar it is opened like that too, not by its own program, which is a copy.
+  CHECK(taskbarText(shown, PKEY_AppUserModel_ID) == juce::String(live::taskbarId()).toWideCharPointer());
+  CHECK(live::taskbarId() != "MaxDaw.Live");  // that is the button of the user's own window
+  CHECK(taskbarText(shown, PKEY_AppUserModel_RelaunchDisplayNameResource) == L"MaxDaw Live");
+  const std::wstring native = fs::path(opener).make_preferred().wstring();
+  CHECK(taskbarText(shown, PKEY_AppUserModel_RelaunchCommand) == L"\"" + native + L"\" --live");
+  CHECK(taskbarText(shown, PKEY_AppUserModel_RelaunchIconResource) == native + L",0");
+
+  // Out of sight: the same window comes back. First it does what the first click has asked for.
+  REQUIRE(waitUntil([] { return live::jsonFiles(live::directory() / "requests").empty(); }, 10));
+  REQUIRE(waitUntil(
+      [&] {
+        ShowWindow(shown, SW_MINIMIZE);
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+        return IsIconic(shown) != 0;
+      },
+      10));
+  click();
+  CHECK(waitUntil([&] { return IsIconic(shown) == 0; }, 10));
+  CHECK(Song::windowProcess() == window);
+
+  // Closed by the human, who changes their mind: at once, or while it is still closing.
+  long long last = window;
+  for (const bool gone : {true, false}) {
+    INFO(gone);
+    REQUIRE(closeWindowsOf(last) > 0);
+    REQUIRE(waitUntil([] { return live::settings().closedAt > 0; }, 10));
+    if (gone) REQUIRE(waitUntil([&] { return !isProcessAlive(last); }, 10));
+    click(gone ? std::vector<std::string>{} : std::vector<std::string>{"--live"});
+    REQUIRE(waitUntil([&] { return live::viewerRuns() && Song::windowProcess() != last; }, 15));
+    CHECK(live::settings().closedAt == 0);
+    last = Song::windowProcess();
+    REQUIRE(waitUntil([&] { return windowOf(last) != nullptr; }, 10));
+  }
+  CHECK_FALSE(fs::exists(elsewhere));
 }
 
 #endif

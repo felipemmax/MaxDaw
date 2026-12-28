@@ -46,15 +46,17 @@ struct Take {
 struct Doing {
   long long pid = 0;
   std::string text;  // "recording"
-  std::string what;  // "Violas"; empty when the host is about nothing in particular
+  std::string what;  // "Violas"; empty when `text` says it all
   std::string by;
   std::int64_t since = 0;
   double fraction = -1;  // negative: unknown
   bool recording = false;
+  bool ofSong = false;   // of a recording: the song is being mixed, all of it or some bars, not one of its instruments
   double startBeat = 0;  // of a recording, and where it is
   double endBeat = 0;
   double beat = 0;
-  std::vector<std::string> sounding;  // names of the tracks that are heard in it
+  // Names of the tracks that are heard in it; nullopt: a MaxDaw of before did not say, so it can be any.
+  std::optional<std::vector<std::string>> sounding;
   Take take;  // of a recording: what there is of it so far; without an id there is no copy to listen to
 };
 

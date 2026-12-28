@@ -1,9 +1,32 @@
 #include "ui/live/LiveLook.h"
 
+#include <utility>
+
+#include "ui/Theme.h"
+
 namespace maxdaw::look {
 
 namespace {
 constexpr float kButtonCorner = 7.0f;
+}
+
+void drawHand(juce::Graphics& g, juce::Point<float> at, const juce::String& by, juce::Colour colour, int width) {
+  for (const auto& [radius, alpha] : {std::pair(11.0f, 0.16f), std::pair(7.0f, 0.30f)}) {
+    g.setColour(colour.withAlpha(alpha));
+    g.fillEllipse(juce::Rectangle<float>(2 * radius, 2 * radius).withCentre(at));
+  }
+  g.setColour(juce::Colours::white);
+  g.fillEllipse(juce::Rectangle<float>(6.0f, 6.0f).withCentre(at));
+  if (by.isEmpty()) return;
+  const juce::Font font = theme::font(11.0f, true);
+  const auto length = static_cast<float>(juce::GlyphArrangement::getStringWidthInt(font, by)) + 12.0f;
+  juce::Rectangle<float> tag(at.x + 9.0f, at.y - 8.0f, length, 16.0f);
+  if (tag.getRight() > static_cast<float>(width)) tag.setX(at.x - 9.0f - length);
+  g.setColour(colour);
+  g.fillRoundedRectangle(tag, 5.0f);
+  g.setColour(night);
+  g.setFont(font);
+  g.drawText(by, tag, juce::Justification::centred, false);
 }
 
 LiveLookAndFeel::LiveLookAndFeel() {

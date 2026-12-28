@@ -10,6 +10,7 @@
 
 #include "core/commands/CommandError.h"
 #include "core/model/Comments.h"
+#include "core/live/Instruments.h"
 #include "core/model/TempoMap.h"
 #include "core/music/Theory.h"
 #include "core/session/MediaFolder.h"
@@ -105,9 +106,26 @@ constexpr double kNoteSilentDb = -80.0;  // a note whose start never exceeds thi
 constexpr double kNoteProbeSec = 0.3;    // how much of a note's start is looked at
 constexpr double kAudibleFaderDb = -60.0;
 
+// Whether the output of the track leads through the other one.
+bool goesThrough(const Project& project, const Track& track, const Track& other) {
+  const Track* at = &track;
+  for (std::size_t i = 0; i < project.tracks.size() && at != nullptr; ++i) {
+    at = project.findTrack(at->output);
+    if (at == &other) return true;
+  }
+  return false;
+}
+
+// Silenced by the solo of another. Of a soloed bus one hears what goes through it, and of a soloed
+// track what it goes through (PlaybackGraph).
 bool soloExcluded(const Project& project, const Track& track) {
-  const bool anySolo = std::any_of(project.tracks.begin(), project.tracks.end(), [](const Track& t) { return t.solo; });
-  return anySolo && !track.solo;
+  bool anySolo = false;
+  for (const Track& other : project.tracks) {
+    if (!other.solo) continue;
+    if (&other == &track || goesThrough(project, track, other) || goesThrough(project, other, track)) return false;
+    anySolo = true;
+  }
+  return anySolo;
 }
 
 // Whether an instrument plays into other tracks too: its notes may sound there instead
@@ -331,20 +349,37 @@ class Renderer::ExportScope {
     recording.startSec = beatsToSeconds(project, range.startBeat);
     recording.seconds = range.seconds;
     recording.project = project.name;
+    recording.tracks = live::tracksWithMusic(project);
     double endOfClips = 0;
     bool solo = false;
+    bool allAudio = true;  // what sounds
+    std::size_t mutedNotes = 0;
+    const auto isMuted = [&](const Track& track) {
+      return std::any_of(project.tracks.begin(), project.tracks.end(), [&](const Track& other) { return other.mute && (&other == &track || goesThrough(project, track, other)); });
+    };
     for (const auto& track : project.tracks) {
+      const bool inRange = std::any_of(track.clips.begin(), track.clips.end(), [&](const Clip& clip) { return clip.start < range.endBeat && clip.end() > range.startBeat; });
       // A muted track is one that was left out of the song, a soloed one is what is being tried.
-      if (track.mute) continue;
-      const auto inRange = [&](const Clip& clip) { return clip.start < range.endBeat && clip.end() > range.startBeat; };
+      if (isMuted(track)) {
+        if (inRange && live::recordedAs(project, track) == nullptr) ++(live::isAudio(track) ? recording.leftOut : mutedNotes);
+        continue;
+      }
       for (const auto& clip : track.clips) endOfClips = std::max(endOfClips, clip.end());
-      if (std::none_of(track.clips.begin(), track.clips.end(), inRange)) continue;
-      if (soloExcluded(project, track))
+      if (!inRange) continue;
+      if (soloExcluded(project, track)) {
         solo = true;
-      else
-        recording.sounding.push_back(track.name);
+        continue;
+      }
+      recording.sounding.push_back(track.name);
+      allAudio = allAudio && live::isAudio(track);
     }
-    recording.wholeSong = !solo && range.startBeat <= 0 && range.endBeat >= endOfClips * kWholeSong;
+    if (!allAudio) recording.leftOut += mutedNotes;
+    recording.everything = !solo;
+    // Heard of the others is only what they send to it: a reverb, the snare of a kit.
+    if (solo && recording.sounding.empty())
+      for (const auto& track : project.tracks)
+        if (track.solo && !isMuted(track)) recording.sounding.push_back(track.name);
+    recording.wholeSong = recording.everything && range.startBeat <= 0 && range.endBeat >= endOfClips * kWholeSong;
     monitor_->recordingBegins(recording);
   }
 

@@ -3,6 +3,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -36,8 +37,8 @@ struct SongLine {
   std::shared_ptr<const TrackSound> sound;  // of the track itself, when it is made of audio
 
   bool isFrom(long long pid, const std::string& track) const;
-  // Whether it is in what that host records: `sounding` are the names of the tracks that are heard.
-  bool isHeardIn(long long pid, const std::vector<std::string>& sounding) const;
+  // Whether it is in what that host records: `sounding` as in live::Doing.
+  bool isHeardIn(long long pid, const std::optional<std::vector<std::string>>& sounding) const;
   bool isHeard() const { return !take.empty() || sound != nullptr; }
 };
 

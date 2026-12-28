@@ -213,12 +213,12 @@ A loop for an agent that works through the human's requests as they come:
 
 ## Talking while the agent works: MaxDaw Live
 
-An agent that composes and records for an hour, often in MaxDaws without a window, does not look
-at its comments meanwhile. For that time there is **MaxDaw Live**, a window of its own
-(*View > Follow the agents (MaxDaw Live)*, or `maxdaw live`; it also comes up by itself when an
-agent begins to work out of sight). The human sees there the song with a line for each instrument, what
-is being written and recorded, and what the agent thinks; listens, to the song, to single instruments or
-*Live* to a recording while it is made; and writes to the agent:
+An agent that composes and records for an hour, often in MaxDaws without a window, does not look at
+its comments meanwhile. For that time there is **MaxDaw Live**, a window of its own (an icon on the
+desktop, `maxdaw live.shortcut`; *View > Follow the agents (MaxDaw Live)*, or `maxdaw live`; it also
+comes up by itself when an agent begins to work out of sight). The human sees there the song with a
+line for each instrument, what is being written and recorded, and what the agent thinks; listens, to
+the song, to single instruments or *Live* to a recording while it is made; and writes to the agent:
 
 * **Send** (*Enviar*, or Enter): the agent gets the message with its next command and goes on
   working. Under the message stands what has become of it: sent, delivered, read by whom, answered.

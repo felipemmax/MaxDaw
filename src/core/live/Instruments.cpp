@@ -14,6 +14,8 @@ namespace maxdaw::live {
 
 namespace {
 
+constexpr std::string_view kWrittenFor = "midi - ";  // the notes of a track that was turned into audio
+
 struct Names {
   Family family;
   // Beginnings of words. With a '.' at the end it is all of the word, or its plural.
@@ -25,9 +27,9 @@ const std::array<Names, 10>& allNames() {
       {Family::Voices, {"lead voc", "voz.", "vozes.", "voice", "vocal", "vocais.", "coro.", "coral.", "choir", "chorus.", "soprano", "contralto", "tenor", "barito", "cantor", "vox."}},
       {Family::Woodwinds,
        {"tenor sax", "soprano sax", "baritone sax", "bass clarinet", "bass flute", "corno ingles", "english horn", "cor angl", "gaita", "flaut", "flute", "picc", "picolo", "oboe", "clarinet", "clarone", "fagot", "bassoon", "contrafagot", "contrabassoon", "corne.", "sax", "recorder", "pifano", "ney.", "duduk", "shakuhachi", "ocarin",
-        "madeiras.", "woodwind", "sopro.", "whistle"}},
-      {Family::Brass, {"tenor tromb", "bass tromb", "tromp", "trumpet", "tromb", "tuba", "corno.", "horn", "corneta", "cornet.", "fluge", "bombardino", "eufonio", "euphon", "metais.", "brass", "fanfar"}},
-      {Family::Strings, {"violin", "viola.", "violonc", "violon.", "cello", "celli.", "celo.", "double bass", "basses.", "contrabaix", "contrabass", "corda.", "string", "spicc", "pizz", "arco.", "rabeca", "fiddle", "erhu", "kemence"}},
+        "madeiras.", "woodwind", "sopro.", "whistle", "fl.", "ob.", "cl.", "fg.", "bsn."}},
+      {Family::Brass, {"tenor tromb", "bass tromb", "tromp", "trumpet", "tromb", "tuba", "corno.", "horn", "corneta", "cornet.", "fluge", "bombardino", "eufonio", "euphon", "metais.", "brass", "fanfar", "hn.", "tpt.", "tbn."}},
+      {Family::Strings, {"violin", "viola.", "violonc", "violon.", "cello", "celli.", "celo.", "double bass", "basses.", "contrabaix", "contrabass", "corda.", "string", "spicc", "pizz", "arco.", "rabeca", "fiddle", "erhu", "kemence", "vln.", "vla.", "vlc.", "vc.", "cb."}},
       {Family::Plucked,
        {"viola caipira", "lead guitar", "violao", "violoes", "guitar", "harpa", "harp.", "alaude", "oud.", "lute", "banjo", "bandol", "mandol", "cavaq", "ukulele", "sitar", "koto.", "qanun", "kanun", "charango", "lira.",
         "lyre.", "bouzouki", "dulcimer", "kora."}},
@@ -97,6 +99,23 @@ std::string familyName(Family family) {
     case Family::Other: break;
   }
   return say("Others", "Outros");
+}
+
+std::size_t tracksWithMusic(const Project& project) {
+  return static_cast<std::size_t>(std::count_if(project.tracks.begin(), project.tracks.end(), [&](const Track& track) { return !track.clips.empty() && recordedAs(project, track) == nullptr; }));
+}
+
+bool isAudio(const Track& track) {
+  return std::any_of(track.clips.begin(), track.clips.end(), [](const Clip& clip) { return clip.type == ClipType::Audio; });
+}
+
+const Track* recordedAs(const Project& project, const Track& track) {
+  if (!track.mute || track.clips.empty() || isAudio(track)) return nullptr;
+  const std::string name = files::lowerCase(track.name);
+  const std::string meant = name.starts_with(kWrittenFor) ? name.substr(kWrittenFor.size()) : name;
+  for (const Track& other : project.tracks)
+    if (&other != &track && isAudio(other) && files::lowerCase(other.name) == meant) return &other;
+  return nullptr;
 }
 
 }  // namespace maxdaw::live

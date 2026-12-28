@@ -20,6 +20,7 @@
 //                      /viewer.json          the window runs
 //                      /settings.json        what the human chose in it
 //                      /app/, /listen/       the window's own program, and the copy it renders to listen to
+//                      /Open MaxDaw Live.exe what the human's icon starts (LiveShortcut.h)
 //
 // Files only: hosts come and go by the minute and have data directories of their own
 // (MAXDAW_DATA_DIR), so no instances/ folder knows them all, and what they did has to outlive
@@ -29,6 +30,8 @@ namespace maxdaw::live {
 
 // MAXDAW_LIVE_DIR, else the folder above.
 std::filesystem::path directory();
+// Whether that is the folder above: the one of the window that the human uses.
+bool isUsersDirectory();
 // False with MAXDAW_LIVE=off (tests, CI, the host that renders for the window): this process
 // takes no part in any of it.
 bool enabled();
@@ -100,13 +103,21 @@ void removeViewer();
 bool viewerRuns();
 std::string viewerVersion();  // of the MaxDaw whose window runs; empty: none does
 // Asks the window for something: {"do": "show" | "listen" | "stop", ...}.
-void request(const json& what);  // throws E_IO
+// The file is gone when the window has taken it. Throws E_IO.
+std::filesystem::path request(const json& what);
 std::vector<json> takeRequests();
 // Starts it, unless it runs. Its program is a copy: a build folder with a running .exe in it
 // can be neither rebuilt nor deleted. Throws E_NOT_FOUND without a maxdaw-host next to this
 // program, E_IO. `automatic`: not the human but a host or an agent does, so it leaves a
-// game or a film alone.
-void startWindow(bool automatic = false);
+// game or a film alone. An agent's environment is for its own hosts, and MAXDAW_AUDIO=off would
+// make the window silent: it does not get that, unless it was the human who started this process,
+// with `sameEnvironment`.
+void startWindow(bool automatic = false, bool sameEnvironment = false);
+// Somebody asks for it: it comes to the front, started if need be, and from now on by itself again.
+// False when it ran already. Throws like startWindow(), and E_STATE when the one that runs hangs.
+bool showWindow(bool byHuman, bool sameEnvironment = false);
+// This process runs from such a copy.
+bool isWindowProgram();
 // Somebody could see it: this process is on the desktop the human looks at.
 bool onHumansDesktop();
 

@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <set>
-#include <string_view>
 #include <tuple>
 #include <utility>
 
@@ -17,31 +16,13 @@ namespace maxdaw::ui {
 namespace {
 
 constexpr std::size_t kTellingName = 3;  // scripts call every track "k"
-constexpr std::size_t kWholeSong = 4;    // tracks with music: fewer are a part of one
-constexpr std::string_view kWrittenFor = "midi - ";  // the notes of a track that was turned into audio
-
-bool hasMusic(const Track& track) { return !track.clips.empty(); }
 
 // Nothing is written there: others go through it.
 bool isBus(const Project& project, const Track& track) {
-  if (hasMusic(track)) return false;
+  if (!track.clips.empty()) return false;
   return std::any_of(project.tracks.begin(), project.tracks.end(), [&](const Track& other) {
     return other.output == track.id || std::any_of(other.sends.begin(), other.sends.end(), [&](const Send& send) { return send.to == track.id; });
   });
-}
-
-bool isAudio(const Track& track) {
-  return std::any_of(track.clips.begin(), track.clips.end(), [](const Clip& clip) { return clip.type == ClipType::Audio; });
-}
-
-// The track whose notes these are: "MIDI - Violas" is what "Violas" was recorded from.
-const Track* recordedAs(const Project& project, const Track& track) {
-  if (!track.mute || !hasMusic(track) || isAudio(track)) return nullptr;
-  const std::string name = files::lowerCase(track.name);
-  const std::string meant = name.starts_with(kWrittenFor) ? name.substr(kWrittenFor.size()) : name;
-  for (const Track& other : project.tracks)
-    if (&other != &track && isAudio(other) && files::lowerCase(other.name) == meant) return &other;
-  return nullptr;
 }
 
 double endOf(const Project& project) {
@@ -51,13 +32,9 @@ double endOf(const Project& project) {
   return end;
 }
 
-std::size_t tracksWithMusic(const Project& project) {
-  return static_cast<std::size_t>(std::count_if(project.tracks.begin(), project.tracks.end(), [&](const Track& track) { return hasMusic(track) && recordedAs(project, track) == nullptr; }));
-}
-
 // A state of the song. A section has several tracks too; "Mix" is the name of no instrument.
 bool isWhole(const live::HostSeen& host, const Project& project) {
-  return tracksWithMusic(project) >= kWholeSong && (host.part.empty() || live::familyOf(host.part) == live::Family::Other);
+  return live::tracksWithMusic(project) >= live::kTracksOfSong && (host.part.empty() || live::familyOf(host.part) == live::Family::Other);
 }
 
 const live::HostSeen* mainHost(const live::Song& song, const LiveModel::Snapshot& snapshot) {
@@ -72,7 +49,7 @@ const live::HostSeen* mainHost(const live::Song& song, const LiveModel::Snapshot
   if (const live::HostSeen* host = newest(isWhole)) return host;
   // "samuel-piano" can be where all of it is written, when the project says so.
   return newest([&](const live::HostSeen& host, const Project& project) {
-    return tracksWithMusic(project) >= kWholeSong && live::isSongItself(host.project, host.song.empty() ? song.title : host.song);
+    return live::tracksWithMusic(project) >= live::kTracksOfSong && live::isSongItself(host.project, host.song.empty() ? song.title : host.song);
   });
 }
 
@@ -82,9 +59,9 @@ bool SongLine::isFrom(long long pid, const std::string& track) const {
   return std::any_of(sources.begin(), sources.end(), [&](const Source& source) { return source.pid == pid && source.track == track; });
 }
 
-bool SongLine::isHeardIn(long long pid, const std::vector<std::string>& sounding) const {
+bool SongLine::isHeardIn(long long pid, const std::optional<std::vector<std::string>>& sounding) const {
   return std::any_of(sources.begin(), sources.end(), [&](const Source& source) {
-    return source.pid == pid && (sounding.empty() || std::find(sounding.begin(), sounding.end(), source.name) != sounding.end());
+    return source.pid == pid && (!sounding || std::find(sounding->begin(), sounding->end(), source.name) != sounding->end());
   });
 }
 
@@ -132,7 +109,7 @@ SongLines SongLines::of(const live::Song& song, const LiveModel::Snapshot& snaps
     const bool isMain = host == out.main;
     std::map<const Track*, const Track*> notes;
     for (const Track& track : project->tracks)
-      if (const Track* audio = recordedAs(*project, track)) notes[audio] = &track;
+      if (const Track* audio = live::recordedAs(*project, track)) notes[audio] = &track;
     const auto isNotes = [&](const Track& track) { return std::any_of(notes.begin(), notes.end(), [&](const auto& each) { return each.second == &track; }); };
     const auto shown = std::count_if(project->tracks.begin(), project->tracks.end(), [&](const Track& track) { return !isBus(*project, track) && !isNotes(track); });
     for (const Track& track : project->tracks) {

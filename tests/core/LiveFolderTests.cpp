@@ -11,6 +11,7 @@
 
 #include "LiveTestSupport.h"
 #include "core/Version.h"
+#include "core/live/LiveShortcut.h"
 #include "core/live/LiveView.h"
 #include "core/live/Messages.h"
 #include "core/live/Said.h"
@@ -394,6 +395,47 @@ TEST_CASE("MaxDaw Live is on unless it is switched off", "[live]") {
   const ScopedVariable unset("MAXDAW_LIVE", "");
   CHECK(live::enabled());
 }
+
+TEST_CASE("the user's live folder is the same by whatever name", "[live]") {
+  const LiveScope scope;
+  CHECK_FALSE(live::isUsersDirectory());
+  {
+    const ScopedVariable none("MAXDAW_LIVE_DIR", "");
+    CHECK(live::isUsersDirectory());
+    CHECK(live::shortcutFile().filename() == "MaxDaw Live.lnk");
+  }
+  // The window gets it like that from whoever starts it.
+  const ScopedVariable given("MAXDAW_LIVE_DIR", files::toUtf8(userDataDirectory() / "other" / ".." / "live"));
+  CHECK(live::isUsersDirectory());
+}
+
+#if defined(_WIN32)
+TEST_CASE("the icon that opens the window is told from other files of its name", "[live]") {
+  const LiveScope scope;
+  const std::filesystem::path icon = scope.outside() / files::fromUtf8("área de trabalho") / "MaxDaw Live.lnk";
+  std::filesystem::create_directories(icon.parent_path());
+  std::filesystem::create_directories(live::directory());
+  files::writeTextAtomic(live::openerFile(), "x");
+  CHECK_FALSE(live::readShortcut(icon));
+  CHECK_FALSE(live::removeShortcut(icon));
+
+  for (int twice = 0; twice < 2; ++twice) {
+    live::writeShortcut(icon, live::openerFile());
+    const auto found = live::readShortcut(icon);
+    REQUIRE(found);
+    CHECK(std::filesystem::equivalent(found->program, live::openerFile()));  // its folder has an accent
+    CHECK(found->taskbarId == live::taskbarId());
+  }
+  CHECK(live::removeShortcut(icon));
+  CHECK_FALSE(std::filesystem::exists(icon));
+
+  files::writeTextAtomic(icon, "x");
+  CHECK_FALSE(live::readShortcut(icon));
+  CHECK_FALSE(live::removeShortcut(icon));
+  CHECK(std::filesystem::exists(icon));
+  CHECK(expectError([&] { live::writeShortcut(scope.outside() / "nowhere" / "MaxDaw Live.lnk", live::openerFile()); }).code == errc::io);
+}
+#endif
 
 TEST_CASE("the window's settings stay as the human left them", "[live]") {
   const LiveScope scope;
@@ -1257,6 +1299,7 @@ TEST_CASE("a recording can be heard while it is made", "[live]") {
   const live::Doing doing = view.songs[0].doing[0];
   CHECK(doing.what == "Violinos");
   CHECK(doing.sounding == Strings{"Violinos"});
+  CHECK_FALSE(doing.ofSong);
   CHECK(doing.take.id == "1798-7-000001");
   CHECK(doing.take.growing);
   CHECK(doing.take.alone);
@@ -1286,6 +1329,41 @@ TEST_CASE("a recording can be heard while it is made", "[live]") {
   writeHost(status);
   view = look();
   CHECK(view.songs.at(0).doing.at(0).what == "Violinos");
+}
+
+TEST_CASE("a mix that is being made is of the song, not of each of its instruments", "[live]") {
+  LiveScope scope;
+  const std::int64_t now = live::nowMs();
+  std::string text;  // of live.status
+  const auto doing = [&](const std::string& instance, const json& exported) {
+    json status = runningHost(named(instance), now);
+    status["log"]["running"] = {{{"command", "render"}, {"text", "recording"}, {"by", "composer"}, {"since", now - 100}}};
+    status["export"] = {{"by", "composer"}, {"fraction", 0.25}, {"startBeat", 0}, {"endBeat", 32}, {"beat", 8}, {"what", "Violas and Cellos"}, {"alone", false}, {"sounding", {"Violas", "Cellos"}}, {"copy", "1798-7-000001"}};
+    status["export"].update(exported);
+    writeHost(status);
+    const live::View view = look();
+    REQUIRE(view.songs.size() == 1);
+    REQUIRE(view.songs[0].doing.size() == 1);
+    CHECK(view.songs[0].doing[0].recording);
+    CHECK(view.songs[0].doing[0].take.what == status["export"]["what"].get<std::string>());
+    text = live::viewText(view);
+    return view.songs[0].doing[0];
+  };
+  const live::Doing mix = doing("samuel-final", {{"mix", true}, {"ofSong", true}});
+  CHECK(mix.ofSong);
+  CHECK(mix.text == "mixing the song");
+  CHECK(mix.what.empty());
+  CHECK(text == "Samuel: mixing the song 25%\n");
+  CHECK(mix.take.kind == live::Take::Kind::Mix);
+  CHECK(doing("ni-samuel-cordas", {{"mix", false}, {"ofSong", true}}).ofSong);  // the host knows best
+  CHECK_FALSE(doing("samuel-final", {{"mix", true}, {"ofSong", false}}).ofSong);
+  CHECK(text == "Samuel: recording Violas and Cellos 25%\n");
+  // A MaxDaw of before said no more than that it is a mix.
+  CHECK(doing("samuel-final", {{"mix", true}}).ofSong);
+  CHECK_FALSE(doing("samuel-final", {{"mix", false}}).ofSong);
+  CHECK_FALSE(doing("ni-samuel-cordas", {{"mix", true}}).ofSong);
+  scope.speak("pt");
+  CHECK(doing("samuel-final", {{"mix", true}}).text == "mixando a música");
 }
 
 TEST_CASE("a song is found by the first of its names that there is", "[live]") {

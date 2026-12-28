@@ -3,6 +3,8 @@
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
+#include <memory>
 #include <stdexcept>
 #include <thread>
 #include <utility>
@@ -620,6 +622,18 @@ TEST_CASE("instance discovery files", "[rpc][discovery]") {
     CHECK_FALSE(startingHost("gone", dir));
     CHECK(instanceLockName("a", dir) != instanceLockName("b", dir));
     CHECK(instanceLockName("a", dir) != instanceLockName("a", temp.path()));
+  }
+  SECTION("the marker goes also when a client is just reading it") {
+    writeStartingMarker("default", dir);
+    auto reader = std::make_unique<std::ifstream>(dir / "default.starting");
+    REQUIRE(reader->is_open());
+    std::thread client([&] {
+      std::this_thread::sleep_for(std::chrono::milliseconds(40));
+      reader.reset();
+    });
+    removeStartingMarker("default", dir);
+    client.join();
+    CHECK_FALSE(std::filesystem::exists(dir / "default.starting"));
   }
   SECTION("a client removes a stale file only if it is still the one it saw") {
     InstanceInfo seen = info;

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <filesystem>
 #include <functional>
 #include <map>
 #include <memory>
@@ -34,6 +35,9 @@ class LiveComponent final : public juce::Component, private juce::Timer {
  public:
   struct Options {
     juce::File program;  // that renders the version of now (NowRenderer)
+    // The icon with which the human opens the window, and what it starts. Empty: none is offered.
+    std::filesystem::path shortcut = {};
+    std::filesystem::path opener = {};
     bool sound = true;   // false: no audio device is opened
     // Something fills the screen, a game or a presentation: nothing plays by itself.
     std::function<bool()> quiet;
@@ -61,6 +65,7 @@ class LiveComponent final : public juce::Component, private juce::Timer {
   void setRecordingsHeard(bool heard);      // "Live": while they are made
   void setWithSong(bool with);              // and the rest of the song with them
   void send(bool stop);                     // without words: stop, and wait for me
+  void setShortcut(bool there);             // an icon on the desktop that opens the window
 
   // For tests.
   juce::TextEditor& messageField() { return message_; }
@@ -133,6 +138,8 @@ class LiveComponent final : public juce::Component, private juce::Timer {
   void followWork();
   void showPlayback();
   void showSong();
+  // The song as an agent mixes it at this moment.
+  std::optional<Sweep> mixInWork() const;
   void setHearing(TakePlayer::Hearing hearing);
   void keepHearing(TakePlayer::Hearing hearing);
   void toggle(std::set<std::string> TakePlayer::Hearing::*which, const std::string& line);
@@ -144,8 +151,6 @@ class LiveComponent final : public juce::Component, private juce::Timer {
   void sayUnknown(const juce::StringArray& names);
   void offerLive(const live::Doing& doing);
   TakePlayer::Item liveItem(const live::Doing& doing);  // and what of the song plays along
-  // Some bars of the whole song, not of some instruments of it.
-  bool isPassageOfSong(const live::Doing& doing) const;
   void updateNotice();
   void updateSettings();
   void changeSettings(Change change);

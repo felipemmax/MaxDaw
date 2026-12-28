@@ -1,7 +1,9 @@
 #pragma once
 
 #include <functional>
+#include <memory>
 #include <optional>
+#include <string>
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
@@ -15,13 +17,16 @@ namespace maxdaw::ui {
 
 // The song itself, above its instruments and on the same time: the button that plays it, how its
 // newest mix sounds from beginning to end (or, before there is one, all its instruments in one),
-// and the ruler. A click goes to that place, and plays from there.
-class SongStrip final : public juce::Component, public juce::TooltipClient {
+// and the ruler. A mix that is being made grows over it. A click goes to that place, and plays
+// from there.
+class SongStrip final : public juce::Component, public juce::TooltipClient, private juce::Timer {
  public:
   explicit SongStrip(const SongWaves* waves = nullptr);
 
   // `detail`: what one hears, "mix of 14:32". `mix`: whose picture it is.
   void show(const SongLines& song, look::TimeScale scale, const std::optional<live::Take>& mix, const juce::String& detail);
+  // The mix, or some bars of it, that an agent makes at this moment.
+  void setMaking(std::optional<Sweep> making);
   // `plays`: the song itself. `all`: no instrument is muted or alone.
   void setPlayback(const Playback& playback, bool plays, bool all, float level);
   void wavesChanged();
@@ -54,9 +59,15 @@ class SongStrip final : public juce::Component, public juce::TooltipClient {
    private:
     SongStrip& owner_;
   };
+  void timerCallback() override;
   juce::Rectangle<int> soundArea() const;
+  // nullptr: there is no picture of it yet.
+  std::shared_ptr<const SongWaves::Wave> waveOf(const live::Take& take) const;
   void paintRuler(juce::Graphics&) const;
   bool paintMix(juce::Graphics&) const;
+  void paintBars(juce::Graphics&, const SongWaves::Wave& wave, double startSec, float left, float right) const;
+  void paintMaking(juce::Graphics&) const;
+  void paintPlayhead(juce::Graphics&) const;
   void paintLines(juce::Graphics&) const;
   void seekTo(int x);
 
@@ -65,6 +76,7 @@ class SongStrip final : public juce::Component, public juce::TooltipClient {
   SongLines song_;
   look::TimeScale scale_;
   std::optional<live::Take> mix_;
+  std::optional<Sweep> making_;
   juce::String detail_;
   std::string shown_;
   Playback playback_;

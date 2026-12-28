@@ -20,6 +20,7 @@
 
 #include "UiTestSupport.h"
 #include "core/LiveTestSupport.h"
+#include "core/live/LiveShortcut.h"
 #include "core/live/LiveView.h"
 #include "core/live/Messages.h"
 #include "core/live/Said.h"
@@ -400,6 +401,8 @@ struct LiveWindowFixture : LiveUi {
     options.program =
         juce::File(toJuce(files::toUtf8(live.outside() / "maxdaw-host.exe")));  // there is none
     options.sound = false;
+    options.shortcut = icon();
+    options.opener = live::openerFile();
     options.quiet = [this] { return quiet; };
     window = std::make_unique<LiveComponent>(std::move(options));
     window->onTitle = [this](const juce::String& song) { title = song; };
@@ -407,6 +410,8 @@ struct LiveWindowFixture : LiveUi {
     window->onAlwaysOnTop = [this](bool on) { onTop.push_back(on); };
     return *window;
   }
+  // Where it takes the desktop to be.
+  fs::path icon() const { return live.outside() / "MaxDaw Live.lnk"; }
   // Opens it and waits until it shows the song.
   LiveComponent& openWith(const std::string& song) {
     open();

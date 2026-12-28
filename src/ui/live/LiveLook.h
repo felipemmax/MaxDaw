@@ -54,6 +54,9 @@ inline juce::Path arrow(juce::Rectangle<float> box) {
   return path;
 }
 
+// Where an agent is at work: a light, and who it is.
+void drawHand(juce::Graphics&, juce::Point<float> at, const juce::String& by, juce::Colour, int width);
+
 // Where the names end and the music begins, the same in every row of the picture.
 struct TimeScale {
   int names = 0;

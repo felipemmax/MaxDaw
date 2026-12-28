@@ -678,16 +678,26 @@ void HostLink::publish(bool ended) {
   if (const ActivityLog::Span music = log_.music(); music.from != 0) status["worked"] = {music.from, music.to};
   if (!before.empty()) status["before"] = before;
   if (!who.awaited.empty()) status["awaited"] = who.awaited;
-  if (renderer_ != nullptr)
+  // While it is prepared or put away nobody knows yet, or any more, what is recorded: then it is only
+  // one of the things that run.
+  if (const auto copy = renderer_ != nullptr ? recordings_.running() : std::nullopt)
     if (const ExportStatus status2 = renderer_->exportStatus(); status2.active) {
-      json exported = {{"id", status2.id},           {"by", status2.byName},       {"byKind", status2.byKind},
-                       {"fraction", status2.fraction}, {"startBeat", status2.startBeat}, {"endBeat", status2.endBeat},
-                       {"beat", status2.beat},         {"message", status2.message}};
-      if (const auto copy = recordings_.running()) {
-        exported.update({{"what", copy->what}, {"mix", copy->mix}, {"alone", copy->alone}, {"sounding", copy->sounding}, {"startSec", copy->startSec}, {"seconds", copy->seconds}});
-        if (!copy->id.empty()) exported["copy"] = copy->id;
-      }
-      status["export"] = std::move(exported);
+      status["export"] = {{"id", status2.id},
+                          {"by", status2.byName},
+                          {"byKind", status2.byKind},
+                          {"fraction", status2.fraction},
+                          {"startBeat", status2.startBeat},
+                          {"endBeat", status2.endBeat},
+                          {"beat", status2.beat},
+                          {"message", status2.message},
+                          {"what", copy->what},
+                          {"mix", copy->mix},
+                          {"ofSong", copy->ofSong},
+                          {"alone", copy->alone},
+                          {"sounding", copy->sounding},
+                          {"startSec", copy->startSec},
+                          {"seconds", copy->seconds}};
+      if (!copy->id.empty()) status["export"]["copy"] = copy->id;
     }
   if (ended) status["ended"] = nowMs();
   // The project first: whoever sees that something was done finds it there.

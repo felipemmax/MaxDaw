@@ -286,6 +286,9 @@ TEST_CASE("the listener knows whether it hears the whole song, and who plays", "
   SECTION("all of it, also with an end a little before the last clip's") {
     const RenderMonitor::Recording all = rig.recordingOf(json::object());
     CHECK(all.wholeSong);
+    CHECK(all.everything);
+    CHECK(all.tracks == 3);
+    CHECK(all.leftOut == 0);
     CHECK(all.sounding == Names{"Violas", "Cellos", "Bateria"});
     CHECK(rig.recordingOf({{"start", 0}, {"end", 19}}).wholeSong);
     // Files of single tracks next to it do not make the mix another one.
@@ -296,6 +299,8 @@ TEST_CASE("the listener knows whether it hears the whole song, and who plays", "
   SECTION("a stretch of it is not") {
     const RenderMonitor::Recording beginning = rig.recordingOf({{"end", 8}});
     CHECK_FALSE(beginning.wholeSong);
+    CHECK(beginning.everything);  // of what plays there
+    CHECK(beginning.tracks == 3);
     CHECK(beginning.sounding == Names{"Violas", "Cellos"});  // the drums begin where it ends
     const RenderMonitor::Recording rest = rig.recordingOf({{"start", 8}});
     CHECK_FALSE(rest.wholeSong);
@@ -307,13 +312,63 @@ TEST_CASE("the listener knows whether it hears the whole song, and who plays", "
     const RenderMonitor::Recording rest = rig.recordingOf(json::object());
     CHECK(rest.wholeSong);
     CHECK(rest.sounding == Names{"Violas", "Cellos"});
+    CHECK(rest.tracks == 3);
+    CHECK(rest.leftOut == 1);
     CHECK(rig.recordingOf({{"end", 16}}).wholeSong);  // where the last of the others ends
+    CHECK(rig.recordingOf({{"end", 8}}).leftOut == 0);  // it would not have played there
   }
   SECTION("a soloed one is being tried") {
     set(cellos, /*mute=*/false, /*solo=*/true);
     const RenderMonitor::Recording alone = rig.recordingOf(json::object());
     CHECK_FALSE(alone.wholeSong);
+    CHECK_FALSE(alone.everything);
     CHECK(alone.sounding == Names{"Cellos"});
+  }
+  SECTION("a soloed bus is what goes through it") {
+    std::string bus;
+    rig.session.transact("bus", [&](Project& project) {
+      const std::string all = addTrack(project, "Tudo").id;
+      Track& strings = addTrack(project, "Cordas");
+      bus = strings.id;
+      strings.output = all;
+      project.requireTrack(violas).output = bus;
+      project.requireTrack(cellos).output = bus;
+    });
+    set(bus, /*mute=*/false, /*solo=*/true);
+    const RenderMonitor::Recording strings = rig.recordingOf(json::object());
+    CHECK(strings.sounding == Names{"Violas", "Cellos"});
+    CHECK_FALSE(strings.everything);
+    // Nothing is left out of that by the solo of one through which all of it goes.
+    rig.session.transact("all", [&](Project& project) { project.requireTrack(drums).output = bus; });
+    CHECK(rig.recordingOf(json::object()).wholeSong);
+  }
+  SECTION("a muted bus silences what goes through it") {
+    std::string bus;
+    rig.session.transact("bus", [&](Project& project) {
+      const std::string all = addTrack(project, "Tudo").id;
+      Track& strings = addTrack(project, "Cordas");
+      bus = strings.id;
+      strings.output = all;
+      project.requireTrack(violas).output = bus;
+      project.requireTrack(cellos).output = bus;
+    });
+    set(bus, /*mute=*/true, /*solo=*/false);
+    const RenderMonitor::Recording rest = rig.recordingOf(json::object());
+    CHECK(rest.sounding == Names{"Bateria"});
+    CHECK(rest.leftOut == 2);
+  }
+  SECTION("of a soloed return one hears what is sent to it") {
+    std::string reverb;
+    rig.session.transact("return", [&](Project& project) {
+      reverb = addTrack(project, "Reverb").id;
+      for (const std::string& track : {violas, cellos, drums})
+        project.requireTrack(track).sends.push_back({project.allocId(idPrefix::send), reverb, 0, false, json::object()});
+    });
+    CHECK(rig.recordingOf(json::object()).sounding.size() == 3);
+    set(reverb, /*mute=*/false, /*solo=*/true);
+    const RenderMonitor::Recording wet = rig.recordingOf(json::object());
+    CHECK(wet.sounding == Names{"Reverb"});
+    CHECK_FALSE(wet.everything);
   }
   SECTION("unless nothing that would play is silenced by it") {
     set(violas, /*mute=*/false, /*solo=*/true);

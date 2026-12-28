@@ -281,6 +281,26 @@ TEST_CASE("accented letters have a small and a capital form", "[files]") {
   CHECK(files::upperCase("").empty());
 }
 
+TEST_CASE("the tracks of a song that have music are counted once each", "[live]") {
+  Project project;
+  const auto add = [&](const std::string& name, ClipType type, bool mute) {
+    Clip clip;
+    clip.type = type;
+    clip.length = 16;
+    Track& track = project.requireTrack(addTrack(project, name));
+    track.mute = mute;
+    track.clips.push_back(clip);
+  };
+  addTrack(project, "Reverb");
+  add("Violas", ClipType::Audio, false);
+  add("MIDI - Violas", ClipType::Midi, true);  // its notes
+  add("Cellos", ClipType::Midi, false);
+  add("Cellos antigos", ClipType::Midi, true);  // another way to play them
+  CHECK(live::tracksWithMusic(project) == 3);
+  CHECK(live::recordedAs(project, project.tracks[2]) == &project.tracks[1]);
+  CHECK(live::recordedAs(project, project.tracks[4]) == nullptr);
+}
+
 TEST_CASE("an instrument is of the family that its name says", "[live]") {
   using live::Family;
   using live::familyOf;
@@ -308,6 +328,12 @@ TEST_CASE("an instrument is of the family that its name says", "[live]") {
   CHECK(familyOf("Double Bass") == Family::Strings);
   CHECK(familyOf("Celli") == Family::Strings);
   CHECK(familyOf("Corno inglês") == Family::Woodwinds);
+  // As in a score.
+  CHECK(familyOf("Vln 1") == Family::Strings);
+  CHECK(familyOf("Vc.") == Family::Strings);
+  CHECK(familyOf("Hn2") == Family::Brass);
+  CHECK(familyOf("Cl") == Family::Woodwinds);
+  CHECK(familyOf("Clima") == Family::Other);
   CHECK(familyOf("Cor anglais") == Family::Woodwinds);
   CHECK(familyOf("Lead Guitar") == Family::Plucked);
   CHECK(familyOf("Lead Vocals") == Family::Voices);

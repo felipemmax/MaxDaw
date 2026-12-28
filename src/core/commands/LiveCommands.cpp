@@ -10,6 +10,7 @@
 #include "core/commands/CoreCommands.h"
 #include "core/commands/Schema.h"
 #include "core/live/LiveFolder.h"
+#include "core/live/LiveShortcut.h"
 #include "core/live/LiveView.h"
 #include "core/live/Messages.h"
 #include "core/live/Said.h"
@@ -260,16 +261,25 @@ void requireWindowWithLines(const char* param) {
 
 json liveShow(CommandContext& context, const json&) {
   requireLive();
-  const bool running = live::viewerRuns();
   const std::string version = live::viewerVersion();
-  live::changeSettings([](live::Settings& settings) { settings.closedAt = 0; });
-  live::request({{"do", "show"}, {"by", context.caller().kind}});
-  live::startWindow(/*automatic=*/!context.caller().isHuman());
-  json result = {{"started", !running}};
+  const bool started = live::showWindow(context.caller().isHuman());
+  json result = {{"started", started}};
   // It keeps its place until the human closes it.
-  if (running && version != kVersion)
+  if (!started && version != kVersion)
     result["note"] = "The window that is open is that of MaxDaw " + version + ". To see the one of " + kVersion + ", close it and open MaxDaw Live again.";
   return result;
+}
+
+json liveShortcut(CommandContext&, const json& params) {
+  requireLive();
+  const std::filesystem::path file = live::shortcutFile();
+  if (file.empty())
+    throw CommandError(errc::state, "The icon opens the MaxDaw Live of the user, and MAXDAW_LIVE_DIR says to use another one",
+                       "Try again without MAXDAW_LIVE_DIR, or open this one with live.show.");
+  if (params.at("remove").get<bool>()) return {{"removed", live::removeShortcut(file)}};
+  live::installOpener();
+  live::writeShortcut(file, live::openerFile());
+  return {{"file", files::toUtf8(file)}};
 }
 
 json liveSet(CommandContext&, const json& params) {
@@ -403,6 +413,18 @@ void registerLiveCommands(CommandRegistry& registry) {
     spec.params = schema::none();
     spec.examples = {"maxdaw live"};
     registry.add(std::move(spec), liveShow);
+  }
+  {
+    CommandSpec spec = worker("live.shortcut", "Put an icon on the desktop with which the human opens MaxDaw Live");
+    spec.details =
+        "While agents work without a window there may be no MaxDaw on the screen to open MaxDaw Live from; a double-click "
+        "on the icon does it at any time, and it can be pinned to the taskbar. It is the human's desktop: do it when they "
+        "ask for it, or for a way to open the window. Windows only.";
+    spec.params = schema::object({
+        schema::boolean("remove", "Take the icon away again").def(false),
+    });
+    spec.examples = {"maxdaw live.shortcut"};
+    registry.add(std::move(spec), liveShortcut);
   }
   {
     CommandSpec spec = worker("live.listen", "Play the song as it is now in MaxDaw Live, without touching any host");

@@ -221,9 +221,11 @@ all of it in one place, and nothing you do in it holds them up:
   next command and can answer. *Stop and send* also ends the recording that runs, and the agent cannot
   go on before it has read you; with nothing written it waits for your next word. Drag over the notes first to say which bars you mean.
 
-It opens by itself when an agent begins to work without a window on screen (*Options* switches that
-off; once you close it, it stays closed for 12 hours). To open it yourself: *View > Follow the agents
-(MaxDaw Live)*, or `maxdaw live`. It speaks Portuguese on a Portuguese Windows, and English otherwise.
+It opens by itself when an agent begins to work without a window on screen (*Options* switches that off; once
+you close it, it stays closed for 12 hours). To open it yourself at any time, get an icon for it: *Options >
+Icon on the desktop*, or `maxdaw live.shortcut`, or ask your agent for it. A double-click on it brings the
+window back, and you can pin the window to the taskbar. *View > Follow the agents (MaxDaw Live)* in a MaxDaw
+window and `maxdaw live` open it too. It speaks Portuguese on a Portuguese Windows, and English otherwise.
 
 ## Host and data
 

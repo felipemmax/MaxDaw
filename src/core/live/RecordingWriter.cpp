@@ -4,10 +4,14 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <map>
 #include <system_error>
 #include <utility>
 
+#include <juce_core/juce_core.h>
+
 #include "core/live/ActivityWords.h"
+#include "core/live/Instruments.h"
 #include "core/util/Files.h"
 
 namespace maxdaw::live {
@@ -29,10 +33,35 @@ std::string whatIsHeard(const RenderMonitor::Recording& recording, const Identit
   return saysSomething(recording.project) ? recording.project : who.instance;
 }
 
+// The others were muted to record these. A few that are muted, of many, were left out of the song.
+bool isOfSome(const RenderMonitor::Recording& recording) {
+  const std::size_t heard = recording.sounding.size();
+  return recording.leftOut > (heard < 2 ? 0 : heard < kTracksOfSong ? heard : 2 * heard);
+}
+
 // One instrument alone is a take, unless it is the music of a project that has a name. That of
 // a song which was named otherwise is one of its parts: "Violinos" of "Samuel".
 bool isMix(const RenderMonitor::Recording& recording, const Identity& who) {
-  return recording.wholeSong && (recording.sounding.size() >= 2 || (who.part.empty() && isSongItself(recording.project, who.song)));
+  return recording.wholeSong && !isOfSome(recording) && (recording.sounding.size() >= 2 || (who.part.empty() && isSongItself(recording.project, who.song)));
+}
+
+// Everything at once is the song and not each of its instruments, unless it is of some of them only.
+bool isOfSong(const RenderMonitor::Recording& recording, const Identity& who) {
+  const std::vector<std::string>& names = recording.sounding;
+  if (!recording.everything || isOfSome(recording) || (names.size() < 2 && !isMix(recording, who))) return false;
+  const bool enough = recording.tracks >= kTracksOfSong;
+  // A song that has just begun is small too, but a small "Cordas" of "Samuel" is a part of it.
+  if (who.part.empty()) return enough || who.song.empty() || isSongItself(recording.project, who.song) || familyOf(recording.project) == Family::Other;
+  const Family own = familyOf(who.part);
+  if (own == Family::Other) return enough || isSongItself(recording.project, who.song.empty() ? who.title : who.song);
+  if (!enough) return false;
+  // "samuel-piano" can be where all of the song is: then most are something else, as far as their
+  // names say anything. "lofi-beat" with the project "Lofi Beat" has drums most of all.
+  std::map<Family, int> families;
+  for (const std::string& name : names) ++families[familyOf(name)];
+  const int others = static_cast<int>(names.size()) - families[Family::Other] - families[own];
+  const bool wholeName = isSongItself(recording.project, juce::String(who.instance).replaceCharacter('-', ' ').toStdString());
+  return others > (wholeName ? 1 : families[own]);
 }
 
 bool isAlone(const RenderMonitor::Recording& recording) { return recording.sounding.size() <= 1; }
@@ -97,7 +126,7 @@ void RecordingWriter::recordingBegins(const Recording& recording) {
   const std::string id = active_ ? newId() : std::string();
   {
     const std::lock_guard<std::mutex> lock(mutex_);
-    running_ = {id, about_.what, about_.mix, about_.alone, recording.sounding, recording.startSec, recording.seconds};
+    running_ = {id, about_.what, about_.mix, about_.alone, isOfSong(recording, who), recording.sounding, recording.startSec, recording.seconds};
   }
   if (active_) push({Job::Kind::Begin, recording, {}, {}, id});
 }

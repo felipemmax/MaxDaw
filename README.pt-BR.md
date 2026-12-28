@@ -213,18 +213,23 @@ agente, seja qual for a ferramenta, começa pelo [`AGENTS.md`](AGENTS.md).
 Muitas vezes os agentes trabalham fora da sua vista, em vários MaxDaws sem janela ao mesmo tempo. O
 **MaxDaw Live** mostra tudo num lugar só, e nada do que você faz nele atrasa o trabalho:
 
-- **Veja** o que está sendo escrito e gravado, em que ponto está e o que o agente diz que está fazendo.
-- **Ouvir a música** toca a mixagem mais nova ou as partes prontas juntas. O botão *Gravações* liga e
-  desliga o som de cada gravação assim que ela fica pronta; ele começa mudo.
+- **Veja** a música e, abaixo dela, uma linha para cada instrumento, seja qual for o MaxDaw que trabalha
+  nele: o que está sendo escrito e gravado e em que ponto está; e, num lugar só, o que o agente faz, por
+  quê e o que vem depois.
+- **Ouvir a música**: a mixagem mais nova ou as partes juntas. *M* silencia um instrumento, *S* deixa só
+  ele entre as linhas, a seta toca aquele instrumento sozinho; um clique na onda vai para aquele ponto.
+- **Ao vivo** toca cada gravação enquanto o agente a faz, sozinha ou *Com a música*; começa desligado.
 - **Fale com o agente**: escreva no campo de baixo e clique em *Enviar*. Ele recebe a mensagem no
   próximo comando e pode responder. *Parar e enviar* também interrompe a gravação em andamento, e o
   agente só continua depois de ler o que você escreveu; sem nada escrito, ele para e espera você falar.
   Para dizer de quais compassos está falando, arraste o mouse sobre as notas antes.
 
 A janela abre sozinha quando um agente começa a trabalhar sem nenhuma janela na tela (dá para desligar
-isso em *Opções*; se você fechar, ela fica fechada por 12 horas). Para abrir quando quiser: *View >
-Follow the agents (MaxDaw Live)* ou `maxdaw live`. Ela fala português num Windows em português e inglês
-nos outros.
+isso em *Opções*; se você fechar, ela fica fechada por 12 horas). Para abrir quando quiser, tenha um
+ícone dela: *Opções > Ícone na área de trabalho*, ou `maxdaw live.shortcut`, ou peça ao seu agente. Dois
+cliques nele trazem a janela de volta, e dá para fixar a janela na barra de tarefas. *View > Follow the
+agents (MaxDaw Live)*, numa janela do MaxDaw, e `maxdaw live` também abrem. Ela fala português num
+Windows em português e inglês nos outros.
 
 ## Host e dados
 

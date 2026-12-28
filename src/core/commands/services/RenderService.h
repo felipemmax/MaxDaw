@@ -47,8 +47,13 @@ class RenderMonitor {
     double endBeat = 0;
     double startSec = 0;  // where the range begins, on the song's own clock
     double seconds = 0;  // of the range; a tail follows
-    bool wholeSong = false;  // all tracks that are not muted, from the start to (nearly) the last clip's end
+    bool everything = false;  // nothing that would play in the range is silenced by the solo of another
+    bool wholeSong = false;  // that, from the start to (nearly) the last clip's end
     std::string project;     // its name
+    std::size_t tracks = 0;   // of it that have music (live::tracksWithMusic), wherever that is
+    // Of those: silenced by a mute, though they have something to play in the range. Where all that
+    // sounds is audio, muted notes are not counted: it was recorded from them.
+    std::size_t leftOut = 0;
     std::vector<std::string> sounding;  // names of the tracks with something to play in the range
   };
   virtual ~RenderMonitor() = default;

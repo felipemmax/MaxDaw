@@ -4,6 +4,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -26,11 +27,29 @@ struct Playback {
   std::map<std::string, float> levels;  // of each line: SongLine::line, or the id of its take
 };
 
+// A recording that is being made, on the same clock.
+struct Sweep {
+  long long pid = 0;
+  std::optional<std::vector<std::string>> sounding;  // as in live::Doing
+  std::string by;
+  live::Take take;  // with a picture of its own that grows; without an id there is none
+  double from = 0;  // seconds
+  double to = 0;
+  double at = 0;
+  double shown = 0;  // moves towards `at`
+
+  // Nothing, when it is none, has not begun or nobody knows its project.
+  static std::optional<Sweep> of(const live::Doing& doing, const LiveModel::Snapshot& snapshot);
+  // Goes on from where the one before has come, when it is the same.
+  void follow(const Sweep& before);
+  void move() { shown += (at - shown) * 0.25; }
+};
+
 // The instruments of the song at a glance, one lane for each, whichever of the agents' hosts works
 // on it: its notes, or how it sounds, what the agent has just changed lighting up, and the
-// recording that grows while it is made, with the agent's name where it is at work. In front of
-// each lane are its name and the buttons that mute it, let it be heard alone among the others, and
-// play it by itself.
+// recording that grows while it is made, with the agent's name where it is at work. What is made of
+// the song as a whole is not here but in the SongStrip. In front of each lane are its name and the
+// buttons that mute it, let it be heard alone among the others, and play it by itself.
 //
 // Dragging over the lanes selects a stretch to talk about.
 class LivePicture final : public juce::Component, public juce::TooltipClient, private juce::Timer {
@@ -104,17 +123,6 @@ class LivePicture final : public juce::Component, public juce::TooltipClient, pr
     std::int64_t at = 0;
     std::string by;
   };
-  // A recording that is being made.
-  struct Sweep {
-    long long pid = 0;
-    std::vector<std::string> sounding;  // names of the tracks in it
-    std::string by;
-    std::string take;  // with a picture of its own that grows
-    double from = 0;   // seconds
-    double to = 0;
-    double at = 0;
-    double shown = 0;  // moves towards `at`
-  };
   // Where the agent is at work: it goes from one place to the next.
   struct Hand {
     std::string lane;  // Lane::key
@@ -122,7 +130,6 @@ class LivePicture final : public juce::Component, public juce::TooltipClient, pr
     juce::Point<float> to;
     juce::String by;
     juce::Colour colour;
-    float strength = 0;
   };
 
   void timerCallback() override;
@@ -151,9 +158,10 @@ class LivePicture final : public juce::Component, public juce::TooltipClient, pr
   SongLines song_;
   std::vector<juce::Rectangle<int>> places_;  // of the lanes
   std::vector<std::pair<int, juce::String>> families_;  // the captions between them: y
-  std::map<std::string, live::Take> takes_;  // that lanes without a track show, and what is being made
+  std::map<std::string, live::Take> takes_;  // that lanes without a track show
   std::vector<Glow> glows_;
-  std::vector<Sweep> sweeps_;
+  std::vector<Sweep> sweeps_;  // of single instruments
+  std::set<std::string> mixing_;  // agents who are at work on the song itself, in the SongStrip
   std::optional<Hand> hand_;
   Playback playback_;
   TakePlayer::Hearing hearing_;

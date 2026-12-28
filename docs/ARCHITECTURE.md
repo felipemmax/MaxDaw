@@ -28,7 +28,7 @@ the same change.
 
 | Binary | Subsystem | Role |
 |---|---|---|
-| `maxdaw-host.exe` | GUI | Owns the session, audio engine, plugins, RPC server, and the (optional) window. Started by a client with `[--headless] [--instance <name>] [--project <dir>]` (`host.showWindow` opens the window later on the same host and project), or by a human with a project folder, its `project.json` or nothing ("Opening a project for the human" below). Ships as `MaxDaw-App.exe` too. With `--live` it is the window of MaxDaw Live and nothing of a host (section 12). |
+| `maxdaw-host.exe` | GUI | Owns the session, audio engine, plugins, RPC server, and the (optional) window. Started by a client with `[--headless] [--instance <name>] [--project <dir>]` (`host.showWindow` opens the window later on the same host and project), or by a human with a project folder, its `project.json` or nothing ("Opening a project for the human" below). Ships as `MaxDaw-App.exe` too. With `--live` it opens the window of MaxDaw Live and is nothing of a host (section 12). |
 | `maxdaw.exe` | console | Thin client. CLI front-end and `maxdaw mcp` stdio MCP server. Links only `maxdaw_core`. Starts fast. Auto-starts the host when none is running. |
 | `maxdaw-open.exe` | GUI | The launcher: every save copies it into the project folder as `Open in MaxDaw.exe`, so it must sit next to `maxdaw-host.exe`. Plain Win32, about 240 KB, links nothing of MaxDaw or JUCE. |
 
@@ -1019,15 +1019,16 @@ working. So nothing here depends on a host that runs, on its message thread or o
 
 | In the live folder | Written by | Holds |
 |---|---|---|
-| `hosts/<pid>.json` | a host, from the first work of an agent in it on; stays after its end (`ended`) | whose song it is, which of its projects this is (`number`), the `agents` that work in it and since when they do on this song, what runs (with an export's position and the `copy` that is being made of it), what it works on (`about`), its `media` folder when it has audio, the last 80 things that happened in this project (of an export `file`, `what`, `mix`, `alone`, `silent`), from when to when agents `worked` on it, and the projects worked on `before` |
+| `hosts/<pid>.json` | a host, from the first work of an agent in it on; stays after its end (`ended`) | whose song it is, which of its projects this is (`number`), the `agents` that work in it and since when they do on this song, what runs (with an export's position, whether it is `ofSong`, what is `sounding` in it, and the `copy` that is being made of it), what it works on (`about`), its `media` folder when it has audio, the last 80 things that happened in this project (of an export `file`, `what`, `mix`, `alone`, `silent`), from when to when agents `worked` on it, and the projects worked on `before` |
 | `projects/<pid>.json` | the same, at most once a second | its project, for the picture |
 | `said/<id>.json`, `audio/` | whoever runs `live.say` | a sentence, what comes `next`, a step, a finished part or mix, and a copy of its audio; the `instance` it was said in, and the project that was open `beside` it |
 | `recordings/<id>.json`, `.wav` | a host, while the window runs | a copy of each export of a host in which something sounds, `what` it is, the `part` its host is about and where in the song it begins (`startSec`). While it is made it is `<id>.part`: a header without a length, and what there is so far; the host names it as `copy` from its first block on, for before that its instruments settle |
 | `messages/m12.json`, `last` | sender, and the hosts and clients that deliver, read or answer | what the human said, `delivered` and `told` (to whom), `readers`, `replies`, `hold`, when it was `released` and whether that was a mere *Go on* (`goOn`); `resumes` is the word that released one. A comment also says where it is: `comment`, `instance`, `project`, `folder`. Ids are never reused |
-| `requests/<id>.json` | `live.show`, `live.listen` | what the window is asked to do; it deletes them |
+| `requests/<id>.json` | `live.show`, `live.listen`, the icon | what the window is asked to do; it deletes them |
 | `viewer.json` | the window | its process and version: `live::viewerRuns()`, `live::viewerVersion()` |
-| `settings.json` | the window, `live.set`, `live.show` | sound (*Live*), with the song, volume, automatic, on top, position, when the human closed it |
+| `settings.json` | the window, `live.set`, `live.show`, the icon | sound (*Live*), with the song, volume, automatic, on top, position, when the human closed it |
 | `app/`, `listen/` | whoever starts the window; the window | a copy of the program; what the version of now needs |
+| `Open MaxDaw Live.exe` | whoever starts the window; `live.shortcut` | what the icon on the desktop starts, a copy of `maxdaw-open.exe` |
 
 Every `.json` is replaced as a whole, those that several processes change under an inter-process
 lock. What cannot be written is written the next time: nothing of this ever fails or delays a
@@ -1094,16 +1095,21 @@ comment or reply that a human writes for the agent in a host in which an agent w
    worked elsewhere is told to that one too (`readElsewhere`), and a stop refuses it once.
 6. When an agent has had a message for two minutes and works on, the window offers to make it a stop.
 
-**The window** is `maxdaw-host --live`, one for each live folder (an inter-process lock), without
-session, engine or RPC server. `live::startWindow` starts it from a copy, `app/<version>-<hash>/MaxDaw
-Live.exe`, since a running program can be neither rebuilt nor deleted, and without the agent's
-`MAXDAW_AUDIO`, data root, instance and names. `LiveModel` reads the folder five times a second on a
-thread of its own; `LiveReader` turns it into songs. A host starts the window once in its life, 1.5 s
-after the first edit or export of an agent in it, unless its own window is visible, `automatic` is off,
-the human closed MaxDaw Live in the last 12 hours, or the process is on another Windows desktop (with
-`MAXDAW_LIVE_DIR` set it does so there too). Started that way (`--automatic`) it does not take the
-keyboard, and while a game or a presentation fills the screen it comes up minimised, plays nothing by
-itself and ignores an agent's `live.show`.
+**The window** is `maxdaw-host --live`, one for each live folder (an inter-process lock), without session,
+engine or RPC server. `live::startWindow` starts it from a copy, `app/<version>-<hash>/MaxDaw Live.exe`, since
+a running program can be neither rebuilt nor deleted, and without the agent's `MAXDAW_AUDIO`, data root,
+instance and names. A `maxdaw-host --live` that is not such a copy starts one, or has the window that runs
+come to the front, and ends (`live::showWindow`, as `live.show` does). That is what the human's icon on the
+desktop runs (`LiveShortcut.h`; `live.shortcut`, *Options* in the window), and what Windows runs when they
+have pinned the window to the taskbar (`tellTaskbar`), by way of `Open MaxDaw Live.exe --live` in the live
+folder. That is a copy of the launcher: it finds the MaxDaw the human has opened last, so icon and button
+outlive an update into another folder, and it opens the window of the live folder it is in. `LiveModel` reads
+the folder five times a second on a thread of its own; `LiveReader` turns it into songs. A host starts the
+window once in its life, 1.5 s after the first edit or export of an agent in it, unless its own window is
+visible, `automatic` is off, the human closed MaxDaw Live in the last 12 hours, or the process is on another
+Windows desktop (with `MAXDAW_LIVE_DIR` set it does so there too). Started that way (`--automatic`) it does
+not take the keyboard, and while a game or a presentation fills the screen it comes up minimised, plays
+nothing by itself and ignores an agent's `live.show`.
 
 It shows the song agents work on. When they turn to another one it follows, but not while the human
 selects, writes, listens or waits for an answer (ten minutes), and a song they chose themselves stays for
@@ -1116,7 +1122,13 @@ violas and the violas of the mix are one, also when its only track is called `Vi
 mix is the track `Trompas` of the host for the brass. Tracks through which others only go (buses) have no line, and
 the muted notes from which an audio track was recorded (`MIDI - Violas`) belong to that track's. Lines stand
 by families (`live::familyOf`, by the words of the name) and keep their places whichever host is at work.
-`SongStrip`, the song itself, and `LivePicture`, the lines, have the same time scale (`look::TimeScale`);
+`SongStrip`, the song itself, and `LivePicture`, the lines, have the same time scale (`look::TimeScale`). An export
+that runs is shown on the lines of the instruments that sound in it. One of everything at once, all of the song or
+some bars of it, is the song being mixed (`Doing::ofSong`, as the host says) and grows on the strip alone. It is not
+when a solo silences something, when far more is muted than sounds (then it is not kept as a mix either), or when the
+project is that of a part. That is one with fewer than four tracks which is not called like the song, in a host or a
+project named after something else, or a larger one in a host for an instrument or a section, unless most of its
+tracks are of other families.
 `SongWaves` looks at the audio files on a thread of its own. What is selected is a line and its bars, not
 a row and seconds: it stays when lines come and go, when the tempo changes and when the project gets a
 folder. `LiveThought` is the one place for what the agent does and thinks, for the whole song: the newest of

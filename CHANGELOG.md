@@ -11,6 +11,23 @@ notified of new versions, click **Watch → Custom → Releases** on the
 
 ## [Unreleased]
 
+### Added
+
+- **An icon for MaxDaw Live on the desktop.** *Options > Icon on the desktop* in the window, or
+  `maxdaw live.shortcut`: a double-click opens the window at any time, or brings it to the front, also when no MaxDaw
+  is on the screen to open it from. It can be pinned to the taskbar, and opens the MaxDaw that you have opened
+  last, so it goes on working after an update.
+
+### Fixed
+
+- The MaxDaw Live window pinned to the taskbar opened an empty MaxDaw. It opens MaxDaw Live now; a button that was
+  pinned before has to be pinned again.
+- While an agent mixed the song, MaxDaw Live showed it as a recording of every single instrument at the same
+  time. It now says *Mixing the song*, and the new mix grows over the song at the top; the lines of the
+  instruments show only what is recorded of them, also when the agent solos a bus or mutes most of the others. An
+  instrument recorded like that is no longer kept as the newest mix of the song.
+- When several agents started the same MaxDaw at once, the note that it was still starting could stay behind.
+
 ## [0.5.0] - 2026-12-28
 
 **After updating:** a MaxDaw Live window that is open stays the one of 0.4.0. Close it and open it again with

@@ -697,9 +697,11 @@ What must be done at an exact place, or later, is still a comment (section 9);
 ### The window is theirs
 
 It comes up by itself when an agent begins to edit or record and no MaxDaw window shows that
-project, unless the human has closed it or switched that off. Never open or close it unasked:
-run `live.show` (or `maxdaw live`) when they want to see it, and `live.listen` (`--only Violas` for
-single instruments) and `live.set` when they ask for what these do. While a game or a film fills their screen it stays out of the
-way. `live.tell` is for a human at a terminal, or for writing to
-other agents. `maxdaw live.status --text` tells what is going on in every song. When `live.show` answers with a
-`note`, the open window is that of another version of MaxDaw: tell the human to close it, then run it again.
+project, unless the human has closed it or switched that off. Never open or close it unasked: run
+`live.show` (or `maxdaw live`) when they want to see it, and `live.listen` (`--only Violas` for
+single instruments) and `live.set` when they ask for what these do. When they have closed it and
+want a way to open it by themselves, offer `live.shortcut`: an icon on their desktop, which they can
+pin to the taskbar. While a game or a film fills their screen it stays out of the way. `live.tell`
+is for a human at a terminal, or for writing to other agents. `maxdaw live.status --text` tells what
+is going on in every song. When `live.show` answers with a `note`, the open window is that of
+another version of MaxDaw: tell the human to close it, then run it again.

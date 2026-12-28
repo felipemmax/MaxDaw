@@ -11,6 +11,7 @@
 #include "LiveUiSupport.h"
 #include "core/LiveTestSupport.h"
 #include "core/Version.h"
+#include "core/live/LiveShortcut.h"
 #include "core/live/LiveView.h"
 #include "core/live/Messages.h"
 #include "core/live/RecordingWriter.h"
@@ -745,9 +746,43 @@ TEST_CASE("what an agent has just changed lights up, and a recording sweeps acro
   scene.song.doing[0].beat = 24;
   picture.show(&scene.song, scene.snapshot);
   CHECK(lineAt() >= kNames + 4 * 40 - 3);
+  CHECK_FALSE(picture.laneAtWork().empty());
   scene.song.doing.clear();
   picture.show(&scene.song, scene.snapshot);
   CHECK(lineAt() == -1);
+
+  // While the song is mixed no instrument is recorded, although they all sound.
+  scene.song.doing = {recording};
+  scene.song.doing[0].ofSong = true;
+  picture.show(&scene.song, scene.snapshot);
+  CHECK(picture.laneAtWork().empty());
+  CHECK(differ(quiet, image(), lane(0)) == 0);
+  CHECK(differ(quiet, image(), lane(1)) == 0);
+  // What its agent has just changed still lights up, but it is not at work there any more; another is.
+  scene.song.doing[0].by = "opus";
+  live::FeedLine& before = scene.tell("edit", "Violas: 32 notes in bars 1-8", "opus");
+  before.pid = 2;
+  before.tracks = {"t1"};
+  picture.show(&scene.song, scene.snapshot);
+  CHECK(picture.laneAtWork().empty());
+  CHECK(differ(quiet, image(), lane(1)) > 1000);
+  before.by = "astra";
+  picture.show(&scene.song, scene.snapshot);
+  CHECK(picture.laneAtWork() == picture.lanes()[1].key);
+  scene.song.feed.clear();
+
+  // An export that is still being prepared is not somewhere in the song yet.
+  recording.endBeat = recording.beat = 0;
+  scene.song.doing = {recording};
+  picture.show(&scene.song, scene.snapshot);
+  CHECK(picture.laneAtWork().empty());
+  CHECK(differ(quiet, image(), {0, 0, kPictureWidth, 2 * kLane}) == 0);
+  // One in which none of them sounds is of none of them.
+  recording.endBeat = 32;
+  recording.sounding = std::vector<std::string>();
+  scene.song.doing = {recording};
+  picture.show(&scene.song, scene.snapshot);
+  CHECK(picture.laneAtWork().empty());
 }
 
 // --- LiveFeed ----------------------------------------------------------------------------
@@ -1722,6 +1757,43 @@ TEST_CASE("stop and send keeps the agents from going on, with or without words",
   REQUIRE(live::messages().size() == 3);
   CHECK(live::messages()[2].text == "Pare aqui e espere: quero falar uma coisa.");
   CHECK(live::unread(live::messages(f.violinos.keys), "opus").size() == 3);
+}
+
+#if defined(_WIN32)
+TEST_CASE("the human can have an icon that opens the window again", "[ui][live]") {
+  LiveWindowFixture f;
+  LiveComponent& window = f.open();
+  CHECK_FALSE(live::readShortcut(f.icon()));
+  window.setShortcut(true);
+  const auto icon = live::readShortcut(f.icon());
+  REQUIRE(icon);
+  CHECK(icon->program.filename() == live::openerFile().filename());
+  CHECK(window.notice().key() == "shortcut");
+  // What it said is no longer so.
+  window.setShortcut(false);
+  CHECK_FALSE(fs::exists(f.icon()));
+  CHECK(window.notice().key().empty());
+
+  fs::create_directories(f.icon() / "in the way");
+  window.setShortcut(true);
+  CHECK(window.notice().key() == "error");
+}
+#endif
+
+TEST_CASE("MaxDaw goes on while MaxDaw Live takes its time to answer", "[ui][live]") {
+  const LiveScope live;
+  WindowFixture f;
+  // It runs, and is busy: nobody takes what it is asked.
+  live::writeViewer(false);
+  const auto requests = [] { return live::jsonFiles(live::directory() / "requests").size(); };
+  const auto began = std::chrono::steady_clock::now();
+  f.menu("View", "Follow the agents (MaxDaw Live)");
+  CHECK(std::chrono::steady_clock::now() - began < std::chrono::seconds(3));
+  WindowFixture::waitFor([&] { return requests() == 1; });
+  CHECK_FALSE(f.commandLog().contains("live.show finished"));
+  CHECK(live::takeRequests() == std::vector<json>{{{"do", "show"}, {"by", "human"}}});
+  WindowFixture::waitFor([&] { return f.commandLog().contains("live.show finished"); });
+  live::removeViewer();
 }
 
 TEST_CASE("stop without words lets nobody go on before the human says so", "[ui][live][talk]") {

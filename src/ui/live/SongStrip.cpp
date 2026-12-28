@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 #include <vector>
 
 #include "core/live/ActivityWords.h"
@@ -18,6 +19,7 @@ constexpr int kPlayButton = 38;
 constexpr int kLowestNote = 24;
 constexpr int kHighestNote = 100;
 constexpr float kLeastBetweenBars = 34.0f;
+constexpr int kFramesPerSecond = 20;
 
 juce::String speak(const char* english, const char* portuguese) { return toJuce(live::say(english, portuguese)); }
 
@@ -40,6 +42,22 @@ void SongStrip::show(const SongLines& song, look::TimeScale scale, const std::op
     shown_ = std::move(shown);
     sound_.repaint();
   }
+  repaint();
+}
+
+void SongStrip::setMaking(std::optional<Sweep> making) {
+  if (!making && !making_) return;
+  if (making && making_) making->follow(*making_);
+  making_ = std::move(making);
+  if (making_)
+    startTimerHz(kFramesPerSecond);
+  else
+    stopTimer();
+  repaint();
+}
+
+void SongStrip::timerCallback() {
+  making_->move();
   repaint();
 }
 
@@ -109,26 +127,58 @@ void SongStrip::paintRuler(juce::Graphics& g) const {
   for (int bar = 1; bar <= last; bar += step) mark(beatsToSeconds(project, barToBeat(project, bar)), juce::String(bar));
 }
 
+std::shared_ptr<const SongWaves::Wave> SongStrip::waveOf(const live::Take& take) const {
+  auto wave = waves_ == nullptr || take.id.empty() ? nullptr : waves_->find(SongWaves::of(take).id);
+  return wave == nullptr || wave->peaks.empty() || wave->highest <= 0 ? nullptr : wave;
+}
+
 bool SongStrip::paintMix(juce::Graphics& g) const {
-  const auto wave = mix_ && waves_ != nullptr ? waves_->find(SongWaves::of(*mix_).id) : nullptr;
-  if (wave == nullptr || wave->peaks.empty() || wave->highest <= 0) return false;
+  const auto wave = mix_ ? waveOf(*mix_) : nullptr;
+  if (wave == nullptr) return false;
+  const auto area = soundArea().toFloat();
+  g.setGradientFill(juce::ColourGradient::horizontal(look::violet, area.getX(), look::cyan, area.getRight()));
+  paintBars(g, *wave, mix_->startSec, area.getX(), area.getRight());
+  return true;
+}
+
+// Bars with a little space between them: it is the one thing here that does not look like a lane.
+void SongStrip::paintBars(juce::Graphics& g, const SongWaves::Wave& wave, double startSec, float left, float right) const {
+  constexpr float kBar = 3.0f;
   const auto area = soundArea().toFloat().reduced(0.0f, 3.0f);
   const float half = area.getHeight() * 0.5f;
   const float middle = area.getCentreY();
-  g.setGradientFill(juce::ColourGradient::horizontal(look::violet, area.getX(), look::cyan, area.getRight()));
-  // Bars with a little space between them: it is the one thing here that does not look like a lane.
-  constexpr float kBar = 3.0f;
-  for (float x = area.getX(); x < area.getRight(); x += kBar) {
-    const double from = (static_cast<double>(x - area.getX()) / scale_.room() * scale_.seconds - mix_->startSec) * wave->perSecond;
-    const double to = from + static_cast<double>(kBar) / scale_.room() * scale_.seconds * wave->perSecond;
+  for (float x = area.getX(); x < right; x += kBar) {
+    if (x < left) continue;
+    const double from = (static_cast<double>(x - area.getX()) / scale_.room() * scale_.seconds - startSec) * wave.perSecond;
+    const double to = from + static_cast<double>(kBar) / scale_.room() * scale_.seconds * wave.perSecond;
     float peak = 0;
-    for (auto i = static_cast<std::ptrdiff_t>(std::max(0.0, from)); i < std::min(std::max(static_cast<std::ptrdiff_t>(to), static_cast<std::ptrdiff_t>(from) + 1), static_cast<std::ptrdiff_t>(wave->peaks.size())); ++i)
-      peak = std::max(peak, wave->peaks[static_cast<std::size_t>(i)]);
+    for (auto i = static_cast<std::ptrdiff_t>(std::max(0.0, from)); i < std::min(std::max(static_cast<std::ptrdiff_t>(to), static_cast<std::ptrdiff_t>(from) + 1), static_cast<std::ptrdiff_t>(wave.peaks.size())); ++i)
+      peak = std::max(peak, wave.peaks[static_cast<std::size_t>(i)]);
     if (peak <= 0) continue;
-    const float height = std::max(1.0f, half * std::pow(peak / wave->highest, 0.8f));
+    const float height = std::max(1.0f, half * std::pow(peak / wave.highest, 0.8f));
     g.fillRoundedRectangle(x, middle - height, kBar - 1.0f, 2 * height, 1.0f);
   }
-  return true;
+}
+
+void SongStrip::paintMaking(juce::Graphics& g) const {
+  const auto area = soundArea().toFloat();
+  const float left = std::min(scale_.xOf(making_->from), area.getRight());
+  const float right = juce::jlimit(left, area.getRight(), scale_.xOf(making_->shown));
+  const auto done = area.withLeft(left).withRight(right);
+  const auto wave = waveOf(making_->take);
+  if (wave != nullptr) {
+    // It takes the place of the mix before it, as far as it has come.
+    g.setColour(look::card.withAlpha(0.88f));
+    g.fillRect(done);
+  }
+  g.setGradientFill(juce::ColourGradient::horizontal(look::record.withAlpha(0.06f), left, look::record.withAlpha(0.30f), std::max(right, left + 1.0f)));
+  g.fillRect(done);
+  if (wave != nullptr) {
+    g.setColour(look::record.brighter(0.35f));
+    paintBars(g, *wave, making_->take.startSec, left, right);
+  }
+  g.setColour(look::record);
+  g.fillRect(std::floor(right) - 1.0f, area.getY(), 2.0f, area.getHeight());
 }
 
 void SongStrip::paintLines(juce::Graphics& g) const {
@@ -203,6 +253,12 @@ void SongStrip::paint(juce::Graphics& g) {
 }
 
 void SongStrip::paintOverChildren(juce::Graphics& g) {
+  if (making_) paintMaking(g);
+  paintPlayhead(g);
+  if (making_) look::drawHand(g, {std::min(scale_.xOf(making_->shown), static_cast<float>(soundArea().getRight())), static_cast<float>(soundArea().getCentreY())}, toJuce(making_->by), look::record, getWidth());
+}
+
+void SongStrip::paintPlayhead(juce::Graphics& g) const {
   if (playback_.id.empty() || !playback_.placed || playback_.at > scale_.seconds) return;
   const float x = scale_.xOf(playback_.at);
   const auto area = soundArea().toFloat();

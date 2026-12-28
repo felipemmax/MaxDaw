@@ -35,7 +35,7 @@ TEST_CASE("help: index, group listing, full spec", "[commands][help]") {
   CHECK(index["groups"]["track"] == json::array({"add", "duplicate", "get", "list", "move", "remove", "set"}));
   CHECK(index["groups"]["project"].size() == 11);
   CHECK(index["groups"]["live"] ==
-        json::array({"listen", "messages", "reply", "say", "set", "show", "status", "tell"}));
+        json::array({"listen", "messages", "reply", "say", "set", "shortcut", "show", "status", "tell"}));
   CHECK(index.contains("hint"));
 
   const json group = f.run("help", {{"topic", "track"}});

@@ -1,14 +1,22 @@
 #include "ui/live/LiveWindow.h"
 
+#include <system_error>
 #include <utility>
 
 #if defined(_WIN32)
 #include <windows.h>
 // after windows.h
+#include <propsys.h>
 #include <shellapi.h>
+#include <shobjidl.h>
+#include <wrl/client.h>
+// last: with initguid.h, propkey.h defines what it names
+#include <initguid.h>
+#include <propkey.h>
 #endif
 
 #include "core/live/LiveFolder.h"
+#include "core/live/LiveShortcut.h"
 #include "core/util/AppPaths.h"
 #include "ui/live/LiveComponent.h"
 #include "ui/live/LiveLook.h"
@@ -31,6 +39,30 @@ bool screenIsTaken() {
 #endif
 }
 
+// Pinned to the taskbar, the window is opened again as from its icon: its own .exe is a copy that
+// the next version replaces. `opener` empty: forgets it, as Windows wants it before the window goes.
+void tellTaskbar(const juce::Component& window, const std::filesystem::path& opener) {
+#if defined(_WIN32)
+  Microsoft::WRL::ComPtr<IPropertyStore> properties;
+  if (FAILED(SHGetPropertyStoreForWindow(static_cast<HWND>(window.getWindowHandle()), IID_PPV_ARGS(&properties)))) return;
+  const auto set = [&](const PROPERTYKEY& key, std::wstring text) {
+    PROPVARIANT value{};  // VT_EMPTY
+    if (!opener.empty()) {
+      value.vt = VT_LPWSTR;
+      value.pwszVal = text.data();  // copied by SetValue
+    }
+    properties->SetValue(key, value);
+  };
+  const std::wstring program = std::filesystem::path(opener).make_preferred().wstring();
+  set(PKEY_AppUserModel_ID, juce::String(live::taskbarId()).toWideCharPointer());
+  set(PKEY_AppUserModel_RelaunchIconResource, program + L",0");
+  set(PKEY_AppUserModel_RelaunchCommand, L"\"" + program + L"\" " + juce::String(live::kOpenerArgument).toWideCharPointer());
+  set(PKEY_AppUserModel_RelaunchDisplayNameResource, L"MaxDaw Live");
+#else
+  juce::ignoreUnused(window, opener);
+#endif
+}
+
 class LiveWindow final : public juce::DocumentWindow {
  public:
   LiveWindow(const juce::File& program, bool automatic, std::unique_ptr<juce::InterProcessLock> lock, std::function<void()> done)
@@ -39,6 +71,11 @@ class LiveWindow final : public juce::DocumentWindow {
     setUsingNativeTitleBar(true);
     ui::LiveComponent::Options options;
     options.program = program;
+    // Whoever started this process has put it there.
+    std::error_code ec;
+    const std::filesystem::path opener = std::filesystem::is_regular_file(live::openerFile(), ec) ? live::openerFile() : std::filesystem::path();
+    options.opener = opener;
+    options.shortcut = live::shortcutFile();
     options.sound = environmentVariable("MAXDAW_AUDIO") != "off";
     options.quiet = screenIsTaken;
     auto content = std::make_unique<ui::LiveComponent>(std::move(options));
@@ -61,6 +98,7 @@ class LiveWindow final : public juce::DocumentWindow {
       centreWithSize(std::max(kLeastWidth, std::min(getWidth(), room.getWidth() - 40)), std::max(kLeastHeight, std::min(getHeight(), room.getHeight() - 60)));
     }
     setAlwaysOnTop(settings.onTop);
+    if (!opener.empty()) tellTaskbar(*this, opener);
     // It comes up while the human does something else: in front of it, but the keyboard stays
     // where it is (JUCE shows a window without making it the active one).
     setVisible(true);
@@ -68,6 +106,7 @@ class LiveWindow final : public juce::DocumentWindow {
   }
 
   ~LiveWindow() override {
+    tellTaskbar(*this, {});
     clearContentComponent();
     // A version of now with each instrument by itself takes gigabytes, and nobody plays it any more.
     ui::NowRenderer::removeOld();

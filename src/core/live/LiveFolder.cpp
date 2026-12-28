@@ -19,6 +19,7 @@
 
 #include "core/Version.h"
 #include "core/commands/CommandError.h"
+#include "core/live/LiveShortcut.h"
 #include "core/rpc/InstanceDiscovery.h"
 #include "core/util/AppPaths.h"
 #include "core/util/DetachedProcess.h"
@@ -39,6 +40,13 @@ constexpr int kWriteTries = 10;
 constexpr auto kWriteAgain = std::chrono::milliseconds(20);
 // A host without a song's name ended that long ago: the next words are about something new.
 constexpr std::int64_t kSameWorkMs = 15LL * 60 * 1000;
+// The window looks for requests five times a second; one that closes has files to delete first.
+constexpr std::int64_t kAnswersMs = 10000;
+#if defined(_WIN32)
+constexpr const char* kWindowProgram = "MaxDaw Live.exe";
+#else
+constexpr const char* kWindowProgram = "maxdaw-live";
+#endif
 
 std::filesystem::path hostFile(long long pid) { return directory() / "hosts" / (std::to_string(pid) + ".json"); }
 std::filesystem::path viewerFile() { return directory() / "viewer.json"; }
@@ -109,6 +117,8 @@ std::filesystem::path directory() {
   const std::string chosen = environmentVariable("MAXDAW_LIVE_DIR");
   return chosen.empty() ? userDataDirectory() / "live" : files::fromUtf8(chosen);
 }
+
+bool isUsersDirectory() { return folderKey(directory()) == folderKey(userDataDirectory() / "live"); }
 
 bool enabled() { return environmentVariable("MAXDAW_LIVE") != "off"; }
 
@@ -184,6 +194,8 @@ Identity identityFromNames(const std::string& instance, const std::string& song)
   if (!out.song.empty()) {
     out.keys = {"song:" + lower(out.song)};
     out.title = out.song;
+    // "lofi-beat" is all of "Lofi Beat".
+    if (juce::String(instance).replaceCharacter('-', ' ').equalsIgnoreCase(juce::String::fromUTF8(out.song.c_str()))) out.part.clear();
     if (!hasPieces && instance != kDefaultInstanceName && lower(instance) != lower(out.song)) out.part = capitalised(instance);
     return out;
   }
@@ -333,7 +345,11 @@ std::string viewerVersion() {
   return runs(content) ? valueOr(content, "version", std::string()) : std::string();
 }
 
-void request(const json& what) { writeObject(requestsDirectory() / (newId() + ".json"), what); }
+std::filesystem::path request(const json& what) {
+  std::filesystem::path file = requestsDirectory() / (newId() + ".json");
+  writeObject(file, what);
+  return file;
+}
 
 std::vector<json> takeRequests() {
   std::vector<json> all;
@@ -346,22 +362,24 @@ std::vector<json> takeRequests() {
   return all;
 }
 
-void startWindow(bool automatic) {
+bool isWindowProgram() {
+  return juce::File::getSpecialLocation(juce::File::currentExecutableFile).getFileName().equalsIgnoreCase(kWindowProgram);
+}
+
+void startWindow(bool automatic, bool sameEnvironment) {
   if (viewerRuns()) return;
   std::error_code ec;
 #if defined(_WIN32)
   std::filesystem::path host = executableDirectory() / "maxdaw-host.exe";
   if (!std::filesystem::is_regular_file(host, ec)) host = executableDirectory() / "MaxDaw-App.exe";
-  const char* const name = "MaxDaw Live.exe";
 #else
   std::filesystem::path host = executableDirectory() / "maxdaw-host";
-  const char* const name = "maxdaw-live";
 #endif
   const auto bytes = std::filesystem::file_size(host, ec);
   if (ec) throw CommandError(errc::notFound, "No maxdaw-host in " + files::toUtf8(executableDirectory()), "Install MaxDaw again: its files belong together.");
   const std::int64_t made = std::filesystem::last_write_time(host, ec).time_since_epoch().count();
   const std::filesystem::path apps = directory() / "app";
-  const std::filesystem::path program = apps / (std::string(kVersion) + "-" + juce::String::toHexString(static_cast<juce::int64>(made ^ static_cast<std::int64_t>(bytes))).toStdString()) / name;
+  const std::filesystem::path program = apps / (std::string(kVersion) + "-" + juce::String::toHexString(static_cast<juce::int64>(made ^ static_cast<std::int64_t>(bytes))).toStdString()) / kWindowProgram;
   if (!std::filesystem::is_regular_file(program, ec)) {
     files::createDirectories(program.parent_path());
     // Two hosts may do this at the same moment; whoever is first gives it its name.
@@ -370,16 +388,41 @@ void startWindow(bool automatic) {
     if (!files::renameNoReplace(copy, program)) std::filesystem::remove(copy, ec);
   }
   std::filesystem::last_write_time(program.parent_path(), std::filesystem::file_time_type::clock::now(), ec);
+  try {
+    installOpener();
+  } catch (const CommandError&) {
+    // Then the human can neither pin the window nor have an icon for it; they see it all the same.
+  }
 
-  // An agent's environment is for its own hosts: MAXDAW_AUDIO=off would make the window silent.
   EnvironmentChanges environment;
-  for (const char* variable : {"MAXDAW_AUDIO", "MAXDAW_DATA_DIR", "MAXDAW_MEDIA_DIR", "MAXDAW_INSTANCE", "MAXDAW_AUTHOR", "MAXDAW_AUTHOR_KIND", "MAXDAW_SONG"})
-    environment.push_back({variable, std::nullopt});
+  if (!sameEnvironment)
+    for (const char* variable : {"MAXDAW_AUDIO", "MAXDAW_DATA_DIR", "MAXDAW_MEDIA_DIR", "MAXDAW_INSTANCE", "MAXDAW_AUTHOR", "MAXDAW_AUTHOR_KIND", "MAXDAW_SONG"})
+      environment.push_back({variable, std::nullopt});
   environment.push_back({"MAXDAW_LIVE_DIR", files::toUtf8(std::filesystem::absolute(directory(), ec))});
   std::vector<std::string> arguments = {"--live"};
   if (automatic) arguments.push_back("--automatic");
   if (!spawnDetached(program, arguments, directory(), environment))
     throw CommandError(errc::io, "MaxDaw Live could not be started: " + files::toUtf8(program), "Try again; an antivirus program may have held the file.");
+}
+
+bool showWindow(bool byHuman, bool sameEnvironment) {
+  changeSettings([](Settings& settings) { settings.closedAt = 0; });
+#if defined(_WIN32)
+  // The human's click gives this process the right to put a window in front; pass it on.
+  if (byHuman) AllowSetForegroundWindow(ASFW_ANY);
+#endif
+  const std::filesystem::path asked = request({{"do", "show"}, {"by", byHuman ? "human" : "agent"}});
+  // One that the human has closed a moment ago still runs, but takes no request any more.
+  for (const std::int64_t since = nowMs(); viewerRuns();) {
+    std::error_code ec;
+    if (!std::filesystem::exists(asked, ec)) return false;
+    if (nowMs() - since > kAnswersMs)
+      throw CommandError(errc::state, "The window of MaxDaw Live that is open does not answer",
+                         "It comes to the front as soon as it can. If it does not, end MaxDaw Live.exe in the Task Manager and open it again.");
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  startWindow(/*automatic=*/!byHuman, sameEnvironment);
+  return true;
 }
 
 bool onHumansDesktop() {

@@ -831,7 +831,10 @@ bool MainComponent::perform(const InvocationInfo& info) {
       state_.setLowerPane(state_.lowerPane() == Pane::Comments ? Pane::None : Pane::Comments);
       break;
     case cmdLive:
-      if (const auto shown = runner_.run("live.show"); shown && shown->contains("note")) tell(juce::MessageBoxIconType::InfoIcon, "MaxDaw Live", toJuce(shown->at("note").get<std::string>()));
+      // It waits for a window that is busy, or still closing.
+      runner_.runAsync("live.show", json::object(), [this](std::optional<json> shown, const juce::String&) {
+        if (shown && shown->contains("note")) tell(juce::MessageBoxIconType::InfoIcon, "MaxDaw Live", toJuce(shown->at("note").get<std::string>()));
+      });
       break;
     case cmdShowResolved: state_.setShowResolvedComments(!state_.showResolvedComments()); break;
     case cmdYourName: askUserName(); break;

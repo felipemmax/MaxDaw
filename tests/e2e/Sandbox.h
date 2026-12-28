@@ -70,6 +70,14 @@ inline void killProcess(long long pid) {
 }
 
 #if defined(_WIN32)
+// One of ours that a human sees. Windows itself now and then puts another one into a process
+// (UAC_InputIndicatorOverlayWnd), which nobody sees and which counts as visible all the same.
+inline bool isMainWindow(HWND window) {
+  wchar_t kind[8] = {};
+  GetClassNameW(window, kind, 8);
+  return std::wstring(kind).rfind(L"JUCE_", 0) == 0 && IsWindowVisible(window) && GetWindow(window, GW_OWNER) == nullptr;
+}
+
 // What the title bar's close button does: WM_CLOSE to the process's visible top-level
 // windows. Returns how many got it.
 inline int closeWindowsOf(long long pid) {
@@ -82,7 +90,7 @@ inline int closeWindowsOf(long long pid) {
         auto& found = *reinterpret_cast<Search*>(param);
         DWORD owner = 0;
         GetWindowThreadProcessId(window, &owner);
-        if (owner == found.pid && IsWindowVisible(window) && GetWindow(window, GW_OWNER) == nullptr) {
+        if (owner == found.pid && isMainWindow(window)) {
           PostMessageW(window, WM_CLOSE, 0, 0);
           ++found.closed;
         }

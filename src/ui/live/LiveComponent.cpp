@@ -4,8 +4,10 @@
 #include <system_error>
 #include <utility>
 
+#include "core/commands/CommandError.h"
 #include "core/live/Instruments.h"
 #include "core/live/Language.h"
+#include "core/live/LiveShortcut.h"
 #include "core/live/Messages.h"
 #include "core/session/ProjectFolder.h"
 #include "core/util/DetachedProcess.h"
@@ -336,12 +338,26 @@ void LiveComponent::showSong() {
   const TakePlayer::Hearing hears = hearing();
   picture_.setHearing(hears);
   const auto mix = shownMix();
+  std::optional<Sweep> making = mixInWork();
   strip_.show(picture_.song(), picture_.scale(), mix, heardNow());
   std::vector<SongWaves::Wanted> wanted = picture_.wavesWanted();
   // What is being made comes first, then the song itself.
+  if (making && !making->take.id.empty()) wanted.insert(wanted.begin(), SongWaves::of(making->take));
+  strip_.setMaking(std::move(making));
   const auto after = std::find_if(wanted.begin(), wanted.end(), [](const SongWaves::Wanted& file) { return !file.growing; });
   if (mix) wanted.insert(after, SongWaves::of(*mix));
   waves_.want(std::move(wanted));
+}
+
+std::optional<Sweep> LiveComponent::mixInWork() const {
+  std::optional<Sweep> found;
+  if (song_ == nullptr) return found;
+  // Of two, that of the project which is the song.
+  const live::HostSeen* main = picture_.song().main;
+  for (const live::Doing& doing : song_->doing)
+    if (doing.ofSong && (!found || (main != nullptr && doing.pid == main->pid)))
+      if (std::optional<Sweep> one = Sweep::of(doing, *snapshot_)) found = std::move(one);
+  return found;
 }
 
 // Not all lanes fit: the one where the agent goes on to work comes into view, but not while the
@@ -829,18 +845,6 @@ void LiveComponent::listenFrom(double seconds) {
 
 // --- while it is made ---
 
-bool LiveComponent::isPassageOfSong(const live::Doing& doing) const {
-  const live::HostSeen* main = picture_.song().main;
-  if (main == nullptr || main->pid != doing.pid) return false;
-  const auto project = snapshot_->projects.find(doing.pid);
-  if (project == snapshot_->projects.end()) return false;
-  // Nothing of it that has something to play there is left out.
-  return std::none_of(project->second->tracks.begin(), project->second->tracks.end(), [&](const Track& track) {
-    const bool plays = !track.mute && std::any_of(track.clips.begin(), track.clips.end(), [&](const Clip& clip) { return clip.start < doing.endBeat && clip.end() > doing.startBeat; });
-    return plays && std::find(doing.sounding.begin(), doing.sounding.end(), track.name) == doing.sounding.end();
-  });
-}
-
 void LiveComponent::offerLive(const live::Doing& doing) {
   followed_[doing.take.id] = {doing, song_->keys};
   offered_ = doing.take;
@@ -848,14 +852,13 @@ void LiveComponent::offerLive(const live::Doing& doing) {
 }
 
 TakePlayer::Item LiveComponent::liveItem(const live::Doing& doing) {
-  TakePlayer::Item item = itemOf({doing.take}, speak("Live: ", "Ao vivo: ") + toJuce(doing.what));
+  TakePlayer::Item item = itemOf({doing.take}, speak("Live: ", "Ao vivo: ") + (doing.ofSong ? speak("the song", "a música") : toJuce(doing.what)));
   std::set<std::string> lines;  // of the song, that are being recorded
-  if (doing.take.kind != live::Take::Kind::Mix) {
+  if (!doing.ofSong) {
     const std::string name = files::lowerCase(doing.what);
     for (const SongLine& line : picture_.lanes())
       if (line.isHeardIn(doing.pid, doing.sounding) || line.line == name) lines.insert(line.line);
     if (lines.empty()) lines.insert(name);
-    if (lines.size() > 1 && isPassageOfSong(doing)) lines.clear();
   }
   if (!lines.empty()) {
     item.lines = {*lines.begin()};
@@ -1378,7 +1381,28 @@ void LiveComponent::showOptions() {
     changeSettings([onTop = settings_.onTop](live::Settings& settings) { settings.onTop = onTop; });
     if (onAlwaysOnTop) onAlwaysOnTop(settings_.onTop);
   });
+  if (!options_.shortcut.empty() && !options_.opener.empty()) {
+    const bool there = live::readShortcut(options_.shortcut).has_value();
+    menu.addItem(speak("Icon on the desktop", "Ícone na área de trabalho"), true, there, [this, there] { setShortcut(!there); });
+  }
   menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(more_));
+}
+
+void LiveComponent::setShortcut(bool there) {
+  try {
+    if (!there) {
+      live::removeShortcut(options_.shortcut);
+      if (pending_.key == "shortcut") askNothing();
+      return;
+    }
+    live::writeShortcut(options_.shortcut, options_.opener);
+    ask({"shortcut", speak("MaxDaw Live is on your desktop: a double-click opens this window at any time. To have it on the taskbar, right-click the icon and pin it.",
+                           "O MaxDaw Live está na sua área de trabalho: dois cliques abrem esta janela quando você quiser. Para ter o botão na barra de tarefas, clique no ícone com o botão direito e fixe."),
+         {closing()}});
+  } catch (const CommandError&) {
+    fail(there ? speak("The icon could not be put on the desktop.", "Não deu para pôr o ícone na área de trabalho.")
+               : speak("The icon could not be taken from the desktop.", "Não deu para tirar o ícone da área de trabalho."));
+  }
 }
 
 void LiveComponent::paint(juce::Graphics& g) {

@@ -74,7 +74,18 @@ bool writeIfDifferent(const std::filesystem::path& file, const std::string& cont
   return true;
 }
 
-// The launcher, unless the folder holds the same already.
+void hide(const std::filesystem::path& directory) {
+#if defined(_WIN32)
+  const DWORD attributes = GetFileAttributesW(directory.c_str());
+  if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_HIDDEN) == 0)
+    SetFileAttributesW(directory.c_str(), attributes | FILE_ATTRIBUTE_HIDDEN);
+#else
+  (void)directory;  // the leading dot does it
+#endif
+}
+
+}  // namespace
+
 bool copyLauncher(const std::filesystem::path& target) {
   const std::filesystem::path source = executableDirectory() / kLauncherSourceName;
   std::error_code ec;
@@ -93,18 +104,6 @@ bool copyLauncher(const std::filesystem::path& target) {
   files::writeBytesAtomic(target, files::readBytes(source));
   return true;
 }
-
-void hide(const std::filesystem::path& directory) {
-#if defined(_WIN32)
-  const DWORD attributes = GetFileAttributesW(directory.c_str());
-  if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_HIDDEN) == 0)
-    SetFileAttributesW(directory.c_str(), attributes | FILE_ATTRIBUTE_HIDDEN);
-#else
-  (void)directory;  // the leading dot does it
-#endif
-}
-
-}  // namespace
 
 PreparedFolder prepareProjectFolder(const std::filesystem::path& projectDirectory) {
   PreparedFolder result;
@@ -128,9 +127,10 @@ PreparedFolder prepareProjectFolder(const std::filesystem::path& projectDirector
   return result;
 }
 
-void rememberApp(const std::filesystem::path& hostExecutable, bool openedByHuman) {
+void rememberApp(const std::filesystem::path& hostExecutable, bool openedByHuman, const std::filesystem::path& data) {
   try {
-    const std::filesystem::path file = appDataDirectory() / kAppListFileName;
+    const std::filesystem::path directory = data.empty() ? appDataDirectory() : data;
+    const std::filesystem::path file = directory / kAppListFileName;
     const std::string host = files::toUtf8(hostExecutable);
     std::vector<std::string> apps;
     if (openedByHuman) apps.push_back(host);
@@ -146,7 +146,7 @@ void rememberApp(const std::filesystem::path& hostExecutable, bool openedByHuman
     if (apps.size() < kMaxApps && std::find(apps.begin(), apps.end(), host) == apps.end()) apps.push_back(host);
     std::string text;
     for (const auto& app : apps) text += app + "\n";
-    files::createDirectories(appDataDirectory());
+    files::createDirectories(directory);
     writeIfDifferent(file, text);
   } catch (const std::exception&) {
     // Only a convenience for launchers.

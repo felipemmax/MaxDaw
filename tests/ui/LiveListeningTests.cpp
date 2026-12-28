@@ -95,13 +95,14 @@ struct Mixed {
   }
 };
 
-// The host is making that recording, with these of its tracks.
-void makes(HostFiles& host, const Growing& recording, const std::string& what, const std::vector<std::string>& sounding, double from = 0, double to = 20) {
+// The host is making that recording, with these of its tracks. `more`: what else it says of it.
+void makes(HostFiles& host, const Growing& recording, const std::string& what, const std::vector<std::string>& sounding, double from = 0, double to = 20, const json& more = json::object()) {
   host.running();
   host.status["log"]["running"] = {{{"command", "render"}, {"text", "recording"}, {"by", "opus"}, {"since", live::nowMs()}, {"fraction", 0.1}}};
   host.status["export"] = {{"by", "opus"},  {"fraction", 0.1},           {"startBeat", from}, {"endBeat", to},         {"beat", from},
                            {"what", what},  {"mix", false},              {"alone", true},     {"sounding", sounding},  {"startSec", from},
                            {"seconds", to - from}, {"copy", recording.id}};
+  host.status["export"].update(more);
   host.write();
 }
 
@@ -549,10 +550,10 @@ TEST_CASE("a host for a section is not the song, however many tracks it has", "[
     // The same instruments, wherever they are recorded.
     CHECK(song.find("trompas")->isFrom(3, "t1"));
     CHECK(song.find("violas")->isFrom(4, "t1"));
-    CHECK(song.find("violas")->isHeardIn(4, {"Violas Legato"}));
-    CHECK(song.find("trompas")->isHeardIn(3, {"Trompas"}));
-    CHECK_FALSE(song.find("trompas")->isHeardIn(3, {"Tuba"}));
-    CHECK_FALSE(song.find("trompas")->isHeardIn(2, {}));
+    CHECK(song.find("violas")->isHeardIn(4, std::vector<std::string>{"Violas Legato"}));
+    CHECK(song.find("trompas")->isHeardIn(3, std::vector<std::string>{"Trompas"}));
+    CHECK_FALSE(song.find("trompas")->isHeardIn(3, std::vector<std::string>{"Tuba"}));
+    CHECK_FALSE(song.find("trompas")->isHeardIn(2, std::nullopt));
   }
   SECTION("with sections only") {
     scene.add(2, "Cordas", strings);
@@ -747,6 +748,101 @@ TEST_CASE("the strip of the song plays it, goes to a place in it, and hears all 
   clickAt(strip, strip.allButton().getCentre());
   CHECK(all == 1);
   CHECK(played == 1);
+}
+
+TEST_CASE("the mix that an agent makes grows over the strip of the song", "[ui][live][picture][growing]") {
+  LiveUi f;
+  LivePicture picture;
+  SongWaves waves;
+  SongStrip strip(&waves);
+  Scene scene;
+  scene.add(1, "", section("Samuel", {"Violinos", "Violas", "Baixo", "Piano"}, 32));
+  picture.setSize(kPictureWidth, heightOf(4));
+  picture.show(&scene.song, scene.snapshot);
+  strip.setSize(kPictureWidth, SongStrip::kHeight);
+  const live::Take before = takeOf("m1", writeSound(f.live.outside() / "mix.wav", 32, steady(0.5f), 1, 8000));
+  Growing recording;
+  recording.add(16, 0.25f);
+  live::Doing doing;
+  doing.pid = 1;
+  doing.by = "opus";
+  doing.recording = true;
+  doing.ofSong = true;
+  doing.endBeat = 32;
+  doing.beat = 16;
+  doing.take = recording.take(32);
+  waves.want({SongWaves::of(doing.take), SongWaves::of(before)});
+  strip.show(picture.song(), picture.scale(), before, "Mix of 14:32");
+  WindowFixture::waitFor([&] { return waves.find(SongWaves::of(before).id) != nullptr && waves.find(SongWaves::of(doing.take).id) != nullptr; });
+  strip.wavesChanged();
+  const juce::Image quiet = imageOf(strip);
+  const auto row = [](int x) { return juce::Rectangle<int>(x, SongStrip::kRuler + 4, 1, 12); };
+  // Where it has come to; -1: nothing is made.
+  const auto lineAt = [&] {
+    const juce::Image now = imageOf(strip);
+    for (int x = kNames; x < kPictureWidth; ++x)
+      if (countPixels(now, row(x), [](juce::Colour colour) { return colour == look::record; }) == 12) return x;
+    return -1;
+  };
+  const auto changedIn = [&](juce::Rectangle<int> area) {
+    const juce::Image now = imageOf(strip);
+    int count = 0;
+    for (int y = area.getY(); y < area.getBottom(); ++y)
+      for (int x = area.getX(); x < area.getRight(); ++x) count += now.getPixelAt(x, y) != quiet.getPixelAt(x, y) ? 1 : 0;
+    return count;
+  };
+  CHECK(lineAt() == -1);
+
+  strip.setMaking(Sweep::of(doing, scene.snapshot));
+  WindowFixture::waitFor([&] { return lineAt() >= kNames + 4 * 40 - 3; });  // the end of bar 4
+  CHECK(lineAt() <= kNames + 4 * 40 + 1);
+  // It takes the place of the one before as far as it has come; the rest is still that.
+  const int made = countPixels(imageOf(strip), {kNames, SongStrip::kRuler, 4 * 40 - 20, SongStrip::kHeight - SongStrip::kRuler}, [](juce::Colour colour) { return colour.getRed() > 200 && colour.getBlue() < 200; });
+  CHECK(made > 500);
+  CHECK(changedIn({kNames + 6 * 40, SongStrip::kRuler, 2 * 40, SongStrip::kHeight - SongStrip::kRuler}) == 0);
+  // It goes on from there.
+  doing.beat = 24;
+  strip.setMaking(Sweep::of(doing, scene.snapshot));
+  CHECK(lineAt() >= kNames + 4 * 40 - 3);
+  strip.setMaking(std::nullopt);
+  CHECK(changedIn(strip.getLocalBounds()) == 0);
+  // A host whose project is not known has no place in the song.
+  doing.pid = 7;
+  CHECK_FALSE(Sweep::of(doing, scene.snapshot).has_value());
+}
+
+TEST_CASE("while the agent mixes the song, that is said and shown, and no instrument is recorded", "[ui][live][hear]") {
+  LiveWindowFixture f;
+  live::changeSettings([](live::Settings& settings) { settings.sound = true; });
+  Mixed mixed(f.live.outside() / "song");
+  HostFiles host(11, f.violinos, mixed.project);
+  host.status["part"] = "";
+  host.status["dir"] = files::toUtf8(mixed.folder);
+  host.running().write();
+  LiveComponent& window = f.openWith("Samuel");
+  f.waitFor([&] { return window.picture().lanes().size() == 5; });
+  window.setSize(1100, 760);
+  const auto red = [&](juce::Component& component) {
+    return countPixels(imageOf(component), component.getLocalBounds().withTrimmedLeft(window.picture().scale().names), [](juce::Colour colour) { return colour == look::record; });
+  };
+  Growing recording;
+  recording.add(3, 0.25f);
+  makes(host, recording, "Violinos, Violas and 3 more", {"Violinos", "Violas", "Baixo", "Bateria", "Piano"}, 0, 20, {{"mix", true}, {"ofSong", true}, {"beat", 10}});
+  f.waitFor([&] { return f.playing() == recording.id; });
+  CHECK(window.thought().headline() == "Mixing the song");
+  CHECK(window.player().state().label == "Live: the song");
+  CHECK(red(window.strip()) > 20);
+  CHECK(window.picture().laneAtWork().empty());
+  CHECK(red(window.picture()) == 0);
+
+  // Of one instrument it is the other way round.
+  Growing violas;
+  violas.add(3, 0.25f);
+  makes(host, violas, "Violas", {"Violas"});
+  f.waitFor([&] { return window.thought().headline() == "Recording Violas"; });
+  CHECK(red(window.strip()) == 0);
+  CHECK_FALSE(window.picture().laneAtWork().empty());
+  CHECK(red(window.picture()) > 20);
 }
 
 TEST_CASE("what the agent thinks is in one place, whichever host it speaks from", "[ui][live][widgets]") {
@@ -1097,11 +1193,11 @@ TEST_CASE("a passage of the song that is recorded leaves alone what the human ha
   solo ? window.hearAlone("violas") : window.mute("violas");
   Growing recording;
   recording.add(3, 0.25f);
-  makes(host, recording, "Samuel", {"Violinos", "Violas", "Baixo", "Bateria", "Piano"}, 4, 12);
+  makes(host, recording, "Violinos, Violas and 3 more", {"Violinos", "Violas", "Baixo", "Bateria", "Piano"}, 4, 12, {{"ofSong", true}});
   f.waitFor([&] { return f.playing() == recording.id && window.player().state().level > 0.01f; });
   CHECK((solo ? window.hearing().soloed : window.hearing().muted) == violas);
   CHECK((solo ? window.hearing().muted : window.hearing().soloed).empty());
-  f.waitFor([&] { return f.only<PlayBar>().label() == "Live: Samuel"; });  // not muted
+  f.waitFor([&] { return f.only<PlayBar>().label() == "Live: the song"; });  // not muted
   // It is of no line, so a click is for the song.
   window.hearAll();
   window.mute("piano");

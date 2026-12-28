@@ -37,6 +37,7 @@ class RecordingWriter final : public RenderMonitor {
     std::string what;
     bool mix = false;
     bool alone = false;
+    bool ofSong = false;  // it is the song that is being mixed, all of it or some bars
     std::vector<std::string> sounding;  // names of tracks
     double startSec = 0;
     double seconds = 0;

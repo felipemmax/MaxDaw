@@ -64,8 +64,9 @@ build-me/bin/maxdaw-host.exe --live            # the window, on the screen; sile
 ```
 
 `maxdaw live` and a window that comes up by itself do have sound: they start without the
-`MAXDAW_AUDIO` of whoever asked. No command closes the window; end the one you opened. Delete the
-folder afterwards, with the copy of the program in it.
+`MAXDAW_AUDIO` of whoever asked. `maxdaw-host --live` ends at once: the window is a process of its
+own. No command closes the window; end the one you opened. Delete the folder afterwards, with the
+copy of the program in it.
 
 A host started by an older build keeps running the old code: `host stop` it after a rebuild.
 If several people share the machine, each uses their own build directory and instance, stops

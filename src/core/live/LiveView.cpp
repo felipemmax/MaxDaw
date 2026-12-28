@@ -9,6 +9,7 @@
 #include <system_error>
 
 #include "core/live/ActivityWords.h"
+#include "core/live/Instruments.h"
 #include "core/live/Language.h"
 #include "core/model/ProjectJson.h"
 #include "core/rpc/InstanceDiscovery.h"
@@ -274,7 +275,7 @@ LiveReader::HostFile LiveReader::parseHost(const json& status) {
       doing.endBeat = valueOr(*exported, "endBeat", 0.0);
       doing.beat = valueOr(*exported, "beat", 0.0);
       doing.what = valueOr(*exported, "what", doing.what);
-      doing.sounding = valueOr(*exported, "sounding", std::vector<std::string>());
+      if (exported->contains("sounding")) doing.sounding = valueOr(*exported, "sounding", std::vector<std::string>());
       if (const std::string copy = valueOr(*exported, "copy", std::string()); !copy.empty()) {
         Take& take = doing.take;
         take.id = files::toUtf8(files::fromUtf8(copy).filename());
@@ -290,6 +291,12 @@ LiveReader::HostFile LiveReader::parseHost(const json& status) {
         take.endBeat = doing.endBeat;
         take.startSec = valueOr(*exported, "startSec", 0.0);
         take.seconds = valueOr(*exported, "seconds", 0.0);
+      }
+      // A MaxDaw of before said no more than that it is a mix, which a section can have too.
+      doing.ofSong = valueOr(*exported, "ofSong", valueOr(*exported, "mix", false) && familyOf(host.part) == Family::Other);
+      if (doing.ofSong) {
+        doing.text = say("mixing the song", "mixando a música");
+        doing.what.clear();
       }
     }
     out.doing.push_back(std::move(doing));

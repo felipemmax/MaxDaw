@@ -39,11 +39,14 @@ Follow your agent while it works: MaxDaw Live
   itself. "Live" plays each recording while the agent makes it. "Send" tells the agent
   something while it works, and "Stop and send" makes it stop and read. None of it disturbs
   the agent's MaxDaw.
+  Closed it? "Options -> Icon on the desktop" in that window (or maxdaw live.shortcut) gives
+  you an icon that opens it at any time. The window can also be pinned to the taskbar.
 
 Command line
   maxdaw help                 list the commands (docs\COMMANDS.md has all of them)
   maxdaw open <folder>        show a project in a window, as a double-click does
   maxdaw live                 open MaxDaw Live
+  maxdaw live.shortcut        put an icon for it on the desktop
   maxdaw host list            which MaxDaws are running, and with which projects
   maxdaw project.prepare --dir <folder> --recursive
                               give older projects their "Open in MaxDaw.exe"
@@ -59,11 +62,12 @@ Updates
   New versions: https://github.com/felipemmax/MaxDaw/releases
   To be told about them, click "Watch -> Custom -> Releases" on the GitHub page.
   To update, replace this folder with the new one; your projects and settings live
-  elsewhere (%USERPROFILE%\.maxdaw and your project folders). If you keep the old folder,
-  open the new MaxDaw-App.exe once: "Open in MaxDaw.exe" starts the MaxDaw you opened last.
+  elsewhere (%USERPROFILE%\.maxdaw and your project folders). Then open the new
+  MaxDaw-App.exe once: "Open in MaxDaw.exe" and the icon of MaxDaw Live start the MaxDaw
+  you opened last.
   A MaxDaw Live window that is open stays the old one: close it and open it again with
-  View -> Follow the agents (MaxDaw Live). Once closed, it does not come back by itself
-  for 12 hours.
+  its icon or View -> Follow the agents (MaxDaw Live). Once closed, it does not come back by
+  itself for 12 hours.
 
 License: GNU AGPL-3.0 (LICENSE.txt). Built with JUCE.
 
@@ -105,13 +109,16 @@ Acompanhar o agente enquanto ele trabalha: MaxDaw Live
   instrumento sozinho. "Ao vivo" toca cada gravacao enquanto o agente a faz. "Enviar" fala
   com o agente durante o trabalho, e "Parar e enviar" faz o agente parar e ler. Nada disso
   atrapalha o MaxDaw do agente.
+  Fechou a janela? "Opcoes -> Icone na area de trabalho", nela (ou maxdaw live.shortcut), cria
+  um icone que a abre quando voce quiser. A janela tambem pode ser fixada na barra de tarefas.
 
 Atualizacoes
   Novas versoes: https://github.com/felipemmax/MaxDaw/releases
   Para ser avisado, clique em "Watch -> Custom -> Releases" na pagina do GitHub.
   Para atualizar, troque esta pasta pela nova; seus projetos e configuracoes ficam
-  em outro lugar (%USERPROFILE%\.maxdaw e as pastas dos seus projetos). Se guardar a pasta
-  antiga, abra uma vez o MaxDaw-App.exe novo: o "Open in MaxDaw.exe" usa o ultimo MaxDaw
-  que voce abriu. Uma janela do MaxDaw Live que ja esta aberta continua sendo a antiga:
-  feche-a e abra de novo em View -> Follow the agents (MaxDaw Live). Depois de fechada, ela
+  em outro lugar (%USERPROFILE%\.maxdaw e as pastas dos seus projetos). Depois abra uma vez
+  o MaxDaw-App.exe novo: o "Open in MaxDaw.exe" e o icone do MaxDaw Live usam o ultimo
+  MaxDaw que voce abriu.
+  Uma janela do MaxDaw Live que ja esta aberta continua sendo a antiga: feche-a e abra de
+  novo pelo icone dela ou em View -> Follow the agents (MaxDaw Live). Depois de fechada, ela
   nao volta sozinha por 12 horas.

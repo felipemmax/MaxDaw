@@ -33,6 +33,10 @@ struct PreparedFolder {
   std::vector<std::string> problems;  // what could not be written, and why
 };
 
+// Copies maxdaw-open.exe, which sits next to this program, to `target`, unless that is the same
+// already: false. Throws E_IO, also when there is none.
+bool copyLauncher(const std::filesystem::path& target);
+
 // Creates what is missing in `projectDirectory`. Never throws: a project that was saved
 // is saved, whatever happens to these.
 PreparedFolder prepareProjectFolder(const std::filesystem::path& projectDirectory);
@@ -41,6 +45,7 @@ PreparedFolder prepareProjectFolder(const std::filesystem::path& projectDirector
 // starts. One that a human opened goes first: after an update "open the new MaxDaw once" is
 // all it takes. The others (an agent's, a build of its own) only go to the end, when they
 // are not listed yet: an agent does not decide which MaxDaw opens the human's projects.
-void rememberApp(const std::filesystem::path& hostExecutable, bool openedByHuman);
+// `data`: another data directory than that of this process.
+void rememberApp(const std::filesystem::path& hostExecutable, bool openedByHuman, const std::filesystem::path& data = {});
 
 }  // namespace maxdaw
