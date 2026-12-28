@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -24,6 +25,7 @@ class NowRenderer {
     double fraction = -1;  // negative: unknown
     juce::String error;    // why there is nothing to listen to
     std::optional<live::Take> take;  // done
+    std::map<std::string, live::Take> tracks;  // of it, by the id of the track
   };
 
   // `program`: what to start as that MaxDaw; it is given `--headless --instance ... --project ...`.
@@ -32,8 +34,8 @@ class NowRenderer {
   NowRenderer(const NowRenderer&) = delete;
   NowRenderer& operator=(const NowRenderer&) = delete;
 
-  // Not while it is at work.
-  void start(const live::HostSeen& host, const juce::String& title);
+  // Not while it is at work. `tracks`: also each of them by itself, to be muted and heard alone.
+  void start(const live::HostSeen& host, const juce::String& title, bool tracks);
   void cancel();
   Status status() const;
   // And has not been cancelled: then another can be started, however long this one takes to end.
@@ -45,12 +47,14 @@ class NowRenderer {
   static bool usesPlugins(const Project& project);
   // Why this computer cannot load the agent's instruments a second time just now; empty: it can.
   static juce::String memoryProblem(const live::HostSeen& host, const Project& project);
-  // Copies and files of earlier times. When the window comes up.
+  // Whether there is the room to have each track in a file of its own.
+  static bool canHaveTracks(const live::HostSeen& host, const Project& project);
+  // Copies and files of earlier times. When the window comes up, and when it closes.
   static void removeOld();
 
  private:
   struct Child;
-  void run(live::HostSeen host, juce::String title);
+  void run(live::HostSeen host, juce::String title, bool tracks);
   void say(const juce::String& text, double fraction = -1);
   bool cancelled() const { return cancelled_.load(); }
 

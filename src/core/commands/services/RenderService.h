@@ -45,6 +45,7 @@ class RenderMonitor {
     double sampleRate = 48000;
     double startBeat = 0;
     double endBeat = 0;
+    double startSec = 0;  // where the range begins, on the song's own clock
     double seconds = 0;  // of the range; a tail follows
     bool wholeSong = false;  // all tracks that are not muted, from the start to (nearly) the last clip's end
     std::string project;     // its name

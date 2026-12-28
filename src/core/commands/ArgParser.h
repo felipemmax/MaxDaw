@@ -14,6 +14,7 @@
 //   --name=Piano            same
 //   --mute / --no-mute      boolean true / false (also --mute true|false)
 //   --ids '["c1","c2"]'     arrays and objects as JSON; arrays also as a,b,c
+//                            or with the flag repeated: --ids c1 --ids c2
 //   --volume-db -6          kebab-case is accepted for camelCase params
 //   --json '{"name":"x"}'   whole params object; individual flags override its keys
 //

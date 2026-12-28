@@ -6,6 +6,7 @@
 
 #include <juce_core/juce_core.h>
 
+#include "core/Version.h"
 #include "core/commands/CoreCommands.h"
 #include "core/commands/Schema.h"
 #include "core/live/LiveFolder.h"
@@ -97,18 +98,19 @@ json liveSay(CommandContext& context, const json& params) {
   said.instance = song.instance;
   said.title = song.title;
   said.text = trimmed(params, "message");
+  said.next = trimmed(params, "next");
   said.step = params.value("step", 0);
   said.of = params.value("of", 0);
   said.part = trimmed(params, "part");
   said.mix = params.value("mix", false);
   const std::string file = trimmed(params, "file");
-  if (said.text.size() > kMaxTextBytes) throw CommandError(errc::invalid, "live.say: 'message' is too long", "Keep it to one or two sentences.");
+  if (said.text.size() > kMaxTextBytes || said.next.size() > kMaxTextBytes) throw CommandError(errc::invalid, "live.say: 'message' is too long", "Keep it to one or two sentences.");
   if (said.mix && !said.part.empty()) throw CommandError(errc::invalid, "live.say: a file is either a part or the mix", "Pass --part <name> or --mix.");
   if (!file.empty() && !said.mix && said.part.empty())
     throw CommandError(errc::invalid, "live.say: what is in the file?", "Pass --part \"Violas\" for one finished track, or --mix for the whole song.");
   if (file.empty() && (said.mix || !said.part.empty()))
     throw CommandError(errc::invalid, "live.say: --part and --mix need the audio", "Pass --file <finished audio file>; the human then listens to it.");
-  if (said.text.empty() && file.empty() && said.step == 0)
+  if (said.text.empty() && said.next.empty() && file.empty() && said.step == 0)
     throw CommandError(errc::invalid, "live.say: nothing to say", "Pass --message, --step 3 --of 8, or a --file.");
   said = live::tell(std::move(said), files::fromUtf8(file));
   if (!file.empty()) live::cleanDaily();  // no window and no host may be there to do it
@@ -248,25 +250,42 @@ json liveStatus(CommandContext&, const json&) {
   return live::viewJson(reader.read());
 }
 
+// The window of 0.4.0 can still be open, and knows nothing of single instruments: it would play all
+// of them, and the caller believe that it does not.
+void requireWindowWithLines(const char* param) {
+  if (live::viewerVersion() == "0.4.0")
+    throw CommandError(errc::state, std::string("The window that is open is that of MaxDaw 0.4.0, which has no ") + param,
+                       std::string("Once the human has closed it, live.show opens the one of ") + kVersion + ".");
+}
+
 json liveShow(CommandContext& context, const json&) {
   requireLive();
   const bool running = live::viewerRuns();
+  const std::string version = live::viewerVersion();
   live::changeSettings([](live::Settings& settings) { settings.closedAt = 0; });
   live::request({{"do", "show"}, {"by", context.caller().kind}});
   live::startWindow(/*automatic=*/!context.caller().isHuman());
-  return {{"started", !running}};
+  json result = {{"started", !running}};
+  // It keeps its place until the human closes it.
+  if (running && version != kVersion)
+    result["note"] = "The window that is open is that of MaxDaw " + version + ". To see the one of " + kVersion + ", close it and open MaxDaw Live again.";
+  return result;
 }
 
 json liveSet(CommandContext&, const json& params) {
   requireLive();
+  if (params.value("withSong", false)) requireWindowWithLines("--withSong");
+  live::Settings known;  // of the opposite, so that what is said here is written in any case
+  if (params.contains("withSong")) known.withSong = !params.at("withSong").get<bool>();
   live::changeSettings([&](live::Settings& settings) {
     settings.sound = params.value("sound", settings.sound);
+    settings.withSong = params.value("withSong", settings.withSong);
     settings.volume = params.value("volume", settings.volume);
     settings.automatic = params.value("automatic", settings.automatic);
     settings.onTop = params.value("onTop", settings.onTop);
-  });
+  }, known);
   const live::Settings now = live::settings();
-  return {{"sound", now.sound}, {"volume", now.volume}, {"automatic", now.automatic}, {"onTop", now.onTop}};
+  return {{"sound", now.sound}, {"withSong", now.withSong}, {"volume", now.volume}, {"automatic", now.automatic}, {"onTop", now.onTop}};
 }
 
 json liveListen(CommandContext& context, const json& params) {
@@ -275,7 +294,16 @@ json liveListen(CommandContext& context, const json& params) {
     live::request({{"do", "stop"}});
     return {{"stopped", true}};
   }
-  live::request({{"do", "listen"}, {"what", params.at("what")}, {"keys", songOf(context, params).keys}});
+  json request = {{"do", "listen"}, {"what", params.at("what")}, {"keys", songOf(context, params).keys}};
+  for (const char* which : {"only", "without"})
+    if (const auto names = params.find(which); names != params.end() && !names->empty()) request[which] = *names;
+  if (request.contains("only") && request.contains("without"))
+    throw CommandError(errc::invalid, "live.listen: either some instruments only, or all without some", "Pass --only or --without.");
+  if ((request.contains("only") || request.contains("without")) && request.at("what") == "recording")
+    throw CommandError(errc::invalid, "live.listen: a recording is heard as it is, without choosing instruments", "Leave out --what, or --only and --without.");
+  for (const char* which : {"only", "without"})
+    if (request.contains(which)) requireWindowWithLines(which == std::string("only") ? "--only" : "--without");
+  live::request(request);
   live::startWindow(/*automatic=*/!context.caller().isHuman());
   return {{"asked", params.at("what")}};
 }
@@ -295,13 +323,15 @@ void registerLiveCommands(CommandRegistry& registry) {
     CommandSpec spec = worker("live.say", "Tell the human who follows you what you do, or hand over a part or mix");
     spec.details =
         "Shown at once in MaxDaw Live, the window in which the human follows the agents. MaxDaw tells them by itself of "
-        "edits and recordings; say what it cannot know: the step you are at (step, of), a decision, that you write or put "
-        "recordings together outside MaxDaw. Hand over every finished part (part + file) and every mix (mix + file): the "
+        "edits and recordings; say what it cannot know. The window has one place for your thought, for the whole song: "
+        "message is what you do now and why (\"I record the violas softer, so that the oboe comes through\"), next what comes "
+        "then, step and of how far you are. Say so too when you write or put recordings together outside MaxDaw. Hand over every finished part (part + file) and every mix (mix + file): the "
         "human's 'Hear the song' plays the newest mix, else all the parts together, each from the start of the song. The file "
         "is copied, so you may change or delete yours. Works without a host, and never starts one. `unread` in the result: "
         "messages of the human that you have not read (live.messages).";
     spec.params = schema::object({
-        schema::str("message", "One or two sentences, in the human's language"),
+        schema::str("message", "What you do now and why: one or two sentences, in the human's language"),
+        schema::str("next", "What you will do after that, in a few words"),
         schema::integer("step", "Number of the step you begin").min(1),
         schema::integer("of", "How many steps there are").min(1),
         schema::str("part", "The file is this finished part, from the start of the song: name it like its track. Given again it replaces the one before"),
@@ -309,7 +339,7 @@ void registerLiveCommands(CommandRegistry& registry) {
         schema::path("file", "Finished audio file (wav, flac, mp3, ...)"),
         songParam(),
     });
-    spec.examples = {"maxdaw live.say --message \"Vou gravar as cordas agora\" --step 3 --of 8",
+    spec.examples = {"maxdaw live.say --message \"Vou gravar as cordas mais suaves, para o oboé aparecer\" --next \"os metais\" --step 3 --of 8",
                      "maxdaw live.say --song Samuel --part Violas --file D:/take/violas.wav",
                      "maxdaw live.say --song Samuel --mix --file D:/take/mix.wav"};
     registry.add(std::move(spec), liveSay);
@@ -368,7 +398,8 @@ void registerLiveCommands(CommandRegistry& registry) {
     CommandSpec spec = worker("live.show", "Open MaxDaw Live, the window that shows the agents at work");
     spec.details =
         "It comes up by itself when an agent begins to work without a MaxDaw window on screen (live.set --automatic false: "
-        "not any more). When the human has closed it, it stays closed for 12 hours or until this.";
+        "not any more). When the human has closed it, it stays closed for 12 hours or until this. `note`: the window that is "
+        "open is that of another version of MaxDaw, and stays until the human closes it.";
     spec.params = schema::none();
     spec.examples = {"maxdaw live"};
     registry.add(std::move(spec), liveShow);
@@ -376,22 +407,28 @@ void registerLiveCommands(CommandRegistry& registry) {
   {
     CommandSpec spec = worker("live.listen", "Play the song as it is now in MaxDaw Live, without touching any host");
     spec.details =
-        "what=song: the newest mix, else all finished parts together, else the last recording; but when a running host has "
+        "what=song: the newest mix, else all finished parts together, else the audio tracks of the song, else the last "
+        "recording; but when a running host has "
         "the whole song open with built-in sounds only, and there is no mix or the song has changed since, what is there "
         "now. recording: the last recording. now: a copy of the open project is rendered by a MaxDaw of its own, then "
-        "played. For the human: do it when they ask for it. While they write to the agents of another song it is offered.";
+        "played. only and without name instruments as the window's lines do, and what is heard then are the parts, not the "
+        "mix; without either all are heard. For the human: do it when they ask for it. While they write to the agents of "
+        "another song it is offered.";
     spec.params = schema::object({
         schema::str("what", "What to play").oneOf({"song", "recording", "now"}).def("song"),
+        schema::array("only", "Only these instruments of it (solo)").items({{"type", "string"}}),
+        schema::array("without", "All but these instruments (mute)").items({{"type", "string"}}),
         schema::boolean("stop", "Stop playing").def(false),
         songParam(),
     });
-    spec.examples = {"maxdaw live.listen", "maxdaw live.listen --stop"};
+    spec.examples = {"maxdaw live.listen", "maxdaw live.listen --only Violas --only \"Oboé\"", "maxdaw live.listen --stop"};
     registry.add(std::move(spec), liveListen);
   }
   {
-    CommandSpec spec = worker("live.set", "Settings of MaxDaw Live: sound of the recordings, volume, automatic");
+    CommandSpec spec = worker("live.set", "Settings of MaxDaw Live: hearing the recordings, volume, automatic");
     spec.params = schema::object({
-        schema::boolean("sound", "Play every recording of the agents when it is made"),
+        schema::boolean("sound", "Live: play every recording of the agents while it is made"),
+        schema::boolean("withSong", "And with it the parts of the song that there are already"),
         schema::num("volume", "0 to 1").min(0).max(1),
         schema::boolean("automatic", "The window comes up when an agent begins to work"),
         schema::boolean("onTop", "Keep the window above the others"),

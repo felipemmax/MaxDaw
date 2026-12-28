@@ -96,7 +96,9 @@ json convertValue(const std::string& flag, const std::string& type, const json& 
     std::size_t start = 0;
     while (start <= textValue.size()) {
       const auto comma = textValue.find(',', start);
-      const std::string element = textValue.substr(start, comma == std::string::npos ? std::string::npos : comma - start);
+      std::string element = textValue.substr(start, comma == std::string::npos ? std::string::npos : comma - start);
+      element.erase(0, element.find_first_not_of(' '));  // "Violas, Cellos"
+      element.erase(element.find_last_not_of(' ') + 1);
       if (!element.empty())
         list.push_back(itemType.empty() ? guessValue(element) : convertValue(flag, itemType, json::object(), element));
       if (comma == std::string::npos) break;
@@ -200,7 +202,11 @@ json parseFlagArgs(const json& paramsSchema, const std::vector<std::string>& arg
       continue;
     }
 
-    flags[key] = convertValue(name, type, *property, takeValue());
+    json value = convertValue(name, type, *property, takeValue());
+    if (const auto before = flags.find(key); type == "array" && before != flags.end())
+      before->insert(before->end(), value.begin(), value.end());
+    else
+      flags[key] = std::move(value);
   }
 
   base.update(flags);

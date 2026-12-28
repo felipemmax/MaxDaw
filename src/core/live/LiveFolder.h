@@ -98,6 +98,7 @@ std::string viewerLockName();
 void writeViewer(bool sound);  // this process; throws E_IO
 void removeViewer();
 bool viewerRuns();
+std::string viewerVersion();  // of the MaxDaw whose window runs; empty: none does
 // Asks the window for something: {"do": "show" | "listen" | "stop", ...}.
 void request(const json& what);  // throws E_IO
 std::vector<json> takeRequests();
@@ -111,15 +112,18 @@ bool onHumansDesktop();
 
 struct Settings {
   bool automatic = true;       // the window comes up when an agent works
-  bool sound = false;          // recordings are heard when they are made
+  bool sound = false;          // recordings are heard while they are made
+  bool withSong = false;       // and with them the rest of the song
   double volume = 0.8;         // 0..1
   bool onTop = false;
   std::string bounds;          // window position, as the window wrote it
   std::int64_t closedAt = 0;   // ms since 1970: the human closed it; 0 = they opened it since
   bool operator==(const Settings&) const = default;
 };
-Settings settings();
-void changeSettings(const std::function<void(Settings&)>& change);  // throws E_IO
+// `known`: what holds for a setting that the file does not have. An earlier version writes only
+// those that it knows, and a change of others does not make up for it.
+Settings settings(const Settings& known = {});
+void changeSettings(const std::function<void(Settings&)>& change, const Settings& known = {});  // throws E_IO
 
 std::filesystem::path recordingsDirectory();
 // A name for a new file, sorted by time and unique among all processes.

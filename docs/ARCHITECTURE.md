@@ -189,7 +189,8 @@ src/core/                 lib maxdaw_core   (juce_core, juce_audio_basics, juce_
   midi/                   Standard MIDI File import/export
   rpc/                    protocol, RpcServer, RpcClient, instance discovery, RunningHost
   live/                   MaxDaw Live (section 12): the live folder, HostLink (a host's side of it),
-                          activity in words, messages, copies of recordings, LiveReader
+                          activity in words, messages, copies of recordings, LiveReader, families of
+                          instruments
 src/engine/               lib maxdaw_engine (juce_audio_processors, _devices, _formats, _utils, _dsp)
   Engine.h, EngineModules.h   the frame: owns one object per module, built by its factory
   plugins/                PluginHost: scan, cache, instantiate, state, params, editors,
@@ -796,7 +797,7 @@ maxdaw live                                            the window of MaxDaw Live
 ```
 
 Flags are derived from the JSON schema (`--volumeDb -6`, booleans as `--mute` /
-`--no-mute`, arrays/objects as JSON). Relative `format: path` values are resolved against
+`--no-mute`, arrays/objects as JSON, arrays also as `a,b,c` or with the flag repeated). Relative `format: path` values are resolved against
 the CLI's working directory. stdout is the JSON result only (compact; `--pretty` to
 indent; `--text` for commands that have a human rendering). Errors go to stderr as
 `{"error":{"code","message","hint"}}` with exit code 1 (2 = usage, 3 = host unreachable), and so
@@ -1018,14 +1019,14 @@ working. So nothing here depends on a host that runs, on its message thread or o
 
 | In the live folder | Written by | Holds |
 |---|---|---|
-| `hosts/<pid>.json` | a host, from the first work of an agent in it on; stays after its end (`ended`) | whose song it is, which of its projects this is (`number`), the `agents` that work in it and since when they do on this song, what runs (with an export's position), the last 80 things that happened in this project (of an export `file`, `what`, `mix`, `alone`, `silent`), from when to when agents `worked` on it, and the projects worked on `before` |
+| `hosts/<pid>.json` | a host, from the first work of an agent in it on; stays after its end (`ended`) | whose song it is, which of its projects this is (`number`), the `agents` that work in it and since when they do on this song, what runs (with an export's position and the `copy` that is being made of it), what it works on (`about`), its `media` folder when it has audio, the last 80 things that happened in this project (of an export `file`, `what`, `mix`, `alone`, `silent`), from when to when agents `worked` on it, and the projects worked on `before` |
 | `projects/<pid>.json` | the same, at most once a second | its project, for the picture |
-| `said/<id>.json`, `audio/` | whoever runs `live.say` | a sentence, a step, a finished part or mix, and a copy of its audio; the `instance` it was said in, and the project that was open `beside` it |
-| `recordings/<id>.json`, `.wav` | a host, while the window runs | a copy of each export of a host in which something sounds, `what` it is and the `part` its host is about |
+| `said/<id>.json`, `audio/` | whoever runs `live.say` | a sentence, what comes `next`, a step, a finished part or mix, and a copy of its audio; the `instance` it was said in, and the project that was open `beside` it |
+| `recordings/<id>.json`, `.wav` | a host, while the window runs | a copy of each export of a host in which something sounds, `what` it is, the `part` its host is about and where in the song it begins (`startSec`). While it is made it is `<id>.part`: a header without a length, and what there is so far; the host names it as `copy` from its first block on, for before that its instruments settle |
 | `messages/m12.json`, `last` | sender, and the hosts and clients that deliver, read or answer | what the human said, `delivered` and `told` (to whom), `readers`, `replies`, `hold`, when it was `released` and whether that was a mere *Go on* (`goOn`); `resumes` is the word that released one. A comment also says where it is: `comment`, `instance`, `project`, `folder`. Ids are never reused |
 | `requests/<id>.json` | `live.show`, `live.listen` | what the window is asked to do; it deletes them |
-| `viewer.json` | the window | its process: `live::viewerRuns()` |
-| `settings.json` | the window, `live.set`, `live.show` | sound, volume, automatic, on top, position, when the human closed it |
+| `viewer.json` | the window | its process and version: `live::viewerRuns()`, `live::viewerVersion()` |
+| `settings.json` | the window, `live.set`, `live.show` | sound (*Live*), with the song, volume, automatic, on top, position, when the human closed it |
 | `app/`, `listen/` | whoever starts the window; the window | a copy of the program; what the version of now needs |
 
 Every `.json` is replaced as a whole, those that several processes change under an inter-process
@@ -1106,10 +1107,20 @@ itself and ignores an agent's `live.show`.
 
 It shows the song agents work on. When they turn to another one it follows, but not while the human
 selects, writes, listens or waits for an answer (ten minutes), and a song they chose themselves stays for
-half an hour. `LiveModel` joins the hosts of a song into its parts: the newest project with music of each
-instance, so one host per instrument is one picture. What is selected is a part, a track and its bars, not
-a row and seconds: it stays when lanes come and go, when the tempo changes and when the project gets a
-folder. One line above the message box says what wants an answer: first the answer to what the human did
+half an hour. `SongLines` makes one line for each instrument out of all the hosts of a song. The project
+last worked on in which at least four tracks have music is the song itself; other such projects are earlier
+states of it and are left out. A host whose part is an instrument or a section (`Cordas`, by
+`live::familyOf`) is neither, unless there is no other and its project is named after the song. To its tracks come the newest project with music of each other instance,
+and what was handed over without a project; what is called the same is one line, so the host that records the
+violas and the violas of the mix are one, also when its only track is called `Violas Legato`, and `Trompas` of the
+mix is the track `Trompas` of the host for the brass. Tracks through which others only go (buses) have no line, and
+the muted notes from which an audio track was recorded (`MIDI - Violas`) belong to that track's. Lines stand
+by families (`live::familyOf`, by the words of the name) and keep their places whichever host is at work.
+`SongStrip`, the song itself, and `LivePicture`, the lines, have the same time scale (`look::TimeScale`);
+`SongWaves` looks at the audio files on a thread of its own. What is selected is a line and its bars, not
+a row and seconds: it stays when lines come and go, when the tempo changes and when the project gets a
+folder. `LiveThought` is the one place for what the agent does and thinks, for the whole song: the newest of
+its sentences and answers, whichever host it came from. One line above the message box says what wants an answer: first the answer to what the human did
 last, then that the work waits for them (with the version of now, if one is being made), else that version
 or a message nobody has read. `live.listen` for another song does not change songs while they write or
 select: it is offered.
@@ -1120,14 +1131,28 @@ host, writes the copies as 32-bit float WAV of the mix before `normalize`. An ex
 is a mix when two tracks sound in it, or when it is a named project of a host that is about no single
 part (named like the song, when the song was given a name); every other one is a recording, and one in
 which nothing sounds is neither. Recordings play by themselves only when that is switched on (`sound`;
-off at first) and they are at most five minutes old: one after the other, of those that wait only the
-newest. *Hear the song* (`live.listen`) plays the newest mix, else all finished parts together, else the
-last recording. When a running host has the whole song open and there is no mix, or it was edited since,
+off at first): each while it is made, or, when the window came later, if it is at most five minutes old; one
+after the other, of those that wait only the newest. `GrowingFile` reads the `.part` that `RecordingWriter`
+writes, opened so that its host can rename and delete it, and the player waits where there is no more of it
+yet. `withSong` adds the other lines, with the recording where it belongs in the song. *Hear the song* (`live.listen`) plays the newest mix, else all finished parts together, else the
+audio tracks of the project that is the song, else the last recording. When a running host has the whole song open and there is no mix, or it was edited since,
 it renders the version of now first if all its instruments and effects are built in, and else offers to. For a song that was not shown before, that
 waits until its projects have been read (`Snapshot::followed`). The parts are those that were handed over,
 and of every other instrument the newest recording from the beginning that is not a mere try
 (`Song::together()`). A recording is of a part that was handed over when its track or its host has that
 name, or when the part was made of the same file. When one of them is newer than the mix, the window offers to play them instead.
+
+**Single instruments.** An item of the player has a take for each line and, if there is one, the mix of
+them. As long as nothing is muted or alone (`TakePlayer::Hearing`, kept for each song) the mix is heard, else
+the lines, as loud together as the mix is; the change is heard at once and the song goes on. The takes of
+the lines are the tracks of the version of now when that is what plays, else, in the project that is the song,
+its audio tracks as they are there (`TrackSound`: clips, fades, faders, automation of volume and pan, but
+no effects), which needs no host and no memory; else the parts and recordings. One recording of a
+section is a single voice for all of its lines (`Voices::with`), which are muted together; heard while it
+is made, it is silent only when all of them are muted, and what the human has chosen stays as it is
+(`TakePlayer::Item::with`). A passage of the whole song is of no line. A line that has none of these
+is only in the mix: the window says so instead of muting it, and offers the version of now with each track by
+itself when a host has the song open and there is the memory for it.
 
 **The version of now** (`NowRenderer`). The window asks the agent's host for `project.snapshot`: a copy
 of the project as it sounds, saved or not, with the states of the live plugins, audio by its full path
@@ -1140,7 +1165,7 @@ else or is at another song by the time it is ready, the window says so instead o
 third-party plugins this is refused when less memory is free than the agent's host uses, plus 4 GB.
 
 **What it does not do.** The window does not edit: *Open in MaxDaw* shows a saved project in the
-agent's own host. Recordings are heard once they are made, not while; without the window none is
-copied, and only the agent's own files, as long as they are unchanged, can be played. An agent that runs
+agent's own host, and nothing that is muted or alone in it changes the project. Without the window no
+recording is copied, and only the agent's own files, as long as they are unchanged, can be played. An agent that runs
 no command hears nothing until it asks with `live.messages`. Messages are not part of the project: they
 do not go into Git, and not to another computer.

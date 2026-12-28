@@ -251,8 +251,9 @@ TEST_CASE("live commands that cannot be done say why, without a host", "[e2e][li
   CHECK_THAT(refused.err, ContainsSubstring("MAXDAW_LIVE=off"));
 
   CHECK(song.human({"live", "set", "--sound", "--volume", "0.5"}).result() ==
-        json{{"sound", true}, {"volume", 0.5}, {"automatic", false}, {"onTop", false}});
-  CHECK(song.human({"live", "set", "--no-sound"}).result().at("volume") == 0.5);
+        json{{"sound", true}, {"withSong", false}, {"volume", 0.5}, {"automatic", false}, {"onTop", false}});
+  CHECK(song.human({"live", "set", "--no-sound", "--withSong"}).result().at("volume") == 0.5);
+  CHECK(song.human({"live", "set"}).result().at("withSong") == true);
   CHECK(song.noHostRuns());
 }
 

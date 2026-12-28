@@ -10,6 +10,7 @@
 
 #include "core/commands/CommandError.h"
 #include "core/model/Comments.h"
+#include "core/model/TempoMap.h"
 #include "core/music/Theory.h"
 #include "core/session/MediaFolder.h"
 #include "core/util/Files.h"
@@ -327,6 +328,7 @@ class Renderer::ExportScope {
     recording.sampleRate = range.sampleRate;
     recording.startBeat = range.startBeat;
     recording.endBeat = range.endBeat;
+    recording.startSec = beatsToSeconds(project, range.startBeat);
     recording.seconds = range.seconds;
     recording.project = project.name;
     double endOfClips = 0;

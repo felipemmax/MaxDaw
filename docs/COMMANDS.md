@@ -957,16 +957,19 @@ maxdaw instrument.save --slot p1 --name "Phoenix Rhodes" --category keys --tags 
 
 Play the song as it is now in MaxDaw Live, without touching any host. *(long-running, not allowed in batch)*
 
-what=song: the newest mix, else all finished parts together, else the last recording; but when a running host has the whole song open with built-in sounds only, and there is no mix or the song has changed since, what is there now. recording: the last recording. now: a copy of the open project is rendered by a MaxDaw of its own, then played. For the human: do it when they ask for it. While they write to the agents of another song it is offered.
+what=song: the newest mix, else all finished parts together, else the audio tracks of the song, else the last recording; but when a running host has the whole song open with built-in sounds only, and there is no mix or the song has changed since, what is there now. recording: the last recording. now: a copy of the open project is rendered by a MaxDaw of its own, then played. only and without name instruments as the window's lines do, and what is heard then are the parts, not the mix; without either all are heard. For the human: do it when they ask for it. While they write to the agents of another song it is offered.
 
 | Param | Type | Default | Description |
 |---|---|---|---|
+| `only` | array |  | Only these instruments of it (solo) |
 | `song` | string |  | Name of the song, when the instance's name does not say it (or set MAXDAW_SONG once) |
 | `stop` | boolean | `false` | Stop playing |
 | `what` | song \| recording \| now | `"song"` | What to play |
+| `without` | array |  | All but these instruments (mute) |
 
 ```
 maxdaw live.listen
+maxdaw live.listen --only Violas --only "Oboé"
 maxdaw live.listen --stop
 ```
 
@@ -1007,34 +1010,36 @@ maxdaw live.reply --id m12 --message "Certo: violinos mais suaves, regravo a par
 
 Tell the human who follows you what you do, or hand over a part or mix. *(long-running, not allowed in batch)*
 
-Shown at once in MaxDaw Live, the window in which the human follows the agents. MaxDaw tells them by itself of edits and recordings; say what it cannot know: the step you are at (step, of), a decision, that you write or put recordings together outside MaxDaw. Hand over every finished part (part + file) and every mix (mix + file): the human's 'Hear the song' plays the newest mix, else all the parts together, each from the start of the song. The file is copied, so you may change or delete yours. Works without a host, and never starts one. `unread` in the result: messages of the human that you have not read (live.messages).
+Shown at once in MaxDaw Live, the window in which the human follows the agents. MaxDaw tells them by itself of edits and recordings; say what it cannot know. The window has one place for your thought, for the whole song: message is what you do now and why ("I record the violas softer, so that the oboe comes through"), next what comes then, step and of how far you are. Say so too when you write or put recordings together outside MaxDaw. Hand over every finished part (part + file) and every mix (mix + file): the human's 'Hear the song' plays the newest mix, else all the parts together, each from the start of the song. The file is copied, so you may change or delete yours. Works without a host, and never starts one. `unread` in the result: messages of the human that you have not read (live.messages).
 
 | Param | Type | Default | Description |
 |---|---|---|---|
 | `file` | path |  | Finished audio file (wav, flac, mp3, ...) |
-| `message` | string |  | One or two sentences, in the human's language |
+| `message` | string |  | What you do now and why: one or two sentences, in the human's language |
 | `mix` | boolean | `false` | The file is a mix of the whole song |
+| `next` | string |  | What you will do after that, in a few words |
 | `of` | integer |  | How many steps there are; min 1 |
 | `part` | string |  | The file is this finished part, from the start of the song: name it like its track. Given again it replaces the one before |
 | `song` | string |  | Name of the song, when the instance's name does not say it (or set MAXDAW_SONG once) |
 | `step` | integer |  | Number of the step you begin; min 1 |
 
 ```
-maxdaw live.say --message "Vou gravar as cordas agora" --step 3 --of 8
+maxdaw live.say --message "Vou gravar as cordas mais suaves, para o oboé aparecer" --next "os metais" --step 3 --of 8
 maxdaw live.say --song Samuel --part Violas --file D:/take/violas.wav
 maxdaw live.say --song Samuel --mix --file D:/take/mix.wav
 ```
 
 ### live.set
 
-Settings of MaxDaw Live: sound of the recordings, volume, automatic. *(long-running, not allowed in batch)*
+Settings of MaxDaw Live: hearing the recordings, volume, automatic. *(long-running, not allowed in batch)*
 
 | Param | Type | Default | Description |
 |---|---|---|---|
 | `automatic` | boolean |  | The window comes up when an agent begins to work |
 | `onTop` | boolean |  | Keep the window above the others |
-| `sound` | boolean |  | Play every recording of the agents when it is made |
+| `sound` | boolean |  | Live: play every recording of the agents while it is made |
 | `volume` | number |  | 0 to 1; min 0; max 1 |
+| `withSong` | boolean |  | And with it the parts of the song that there are already |
 
 ```
 maxdaw live.set --sound false
@@ -1045,7 +1050,7 @@ maxdaw live.set --automatic false
 
 Open MaxDaw Live, the window that shows the agents at work. *(long-running, not allowed in batch)*
 
-It comes up by itself when an agent begins to work without a MaxDaw window on screen (live.set --automatic false: not any more). When the human has closed it, it stays closed for 12 hours or until this.
+It comes up by itself when an agent begins to work without a MaxDaw window on screen (live.set --automatic false: not any more). When the human has closed it, it stays closed for 12 hours or until this. `note`: the window that is open is that of another version of MaxDaw, and stays until the human closes it.
 
 ```
 maxdaw live

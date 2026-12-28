@@ -176,6 +176,7 @@ Song& LiveReader::songOf(View& view, const std::vector<std::string>& keys, const
     found->lastWork = std::max(found->lastWork, song.lastWork);
     if (song.saidAt > found->saidAt) {
       found->saidText = song.saidText;
+      found->saidNext = song.saidNext;
       found->saidAt = song.saidAt;
       found->step = song.step;
       found->of = song.of;
@@ -205,6 +206,7 @@ LiveReader::HostFile LiveReader::parseHost(const json& status) {
   host.instances = files::fromUtf8(valueOr(status, "instances", std::string()));
   host.data = files::fromUtf8(valueOr(status, "data", std::string()));
   host.directory = files::fromUtf8(valueOr(status, "dir", std::string()));
+  host.media = files::fromUtf8(valueOr(status, "media", std::string()));
   host.project = valueOr(status, "project", std::string());
   host.number = valueOr(status, "number", 0);
   host.part = valueOr(status, "part", std::string());
@@ -255,12 +257,13 @@ LiveReader::HostFile LiveReader::parseHost(const json& status) {
     out.feed.push_back(std::move(line));
   }
 
+  const std::string about = valueOr(status, "about", host.part);
   const auto exported = status.find("export");
   for (const json& work : valueOr(log, "running", json::array())) {
     Doing doing;
     doing.pid = host.pid;
     doing.text = valueOr(work, "text", std::string());
-    doing.what = host.part;
+    doing.what = about;
     doing.by = valueOr(work, "by", std::string());
     doing.since = valueOr(work, "since", std::int64_t{0});
     doing.fraction = valueOr(work, "fraction", -1.0);
@@ -270,6 +273,24 @@ LiveReader::HostFile LiveReader::parseHost(const json& status) {
       doing.startBeat = valueOr(*exported, "startBeat", 0.0);
       doing.endBeat = valueOr(*exported, "endBeat", 0.0);
       doing.beat = valueOr(*exported, "beat", 0.0);
+      doing.what = valueOr(*exported, "what", doing.what);
+      doing.sounding = valueOr(*exported, "sounding", std::vector<std::string>());
+      if (const std::string copy = valueOr(*exported, "copy", std::string()); !copy.empty()) {
+        Take& take = doing.take;
+        take.id = files::toUtf8(files::fromUtf8(copy).filename());
+        take.kind = valueOr(*exported, "mix", false) ? Take::Kind::Mix : Take::Kind::Recording;
+        take.what = doing.what;
+        take.part = host.part;
+        take.by = doing.by;
+        take.at = doing.since;
+        take.file = recordingsDirectory() / files::fromUtf8(take.id + ".part");
+        take.growing = true;
+        take.alone = valueOr(*exported, "alone", false);
+        take.startBeat = doing.startBeat;
+        take.endBeat = doing.endBeat;
+        take.startSec = valueOr(*exported, "startSec", 0.0);
+        take.seconds = valueOr(*exported, "seconds", 0.0);
+      }
     }
     out.doing.push_back(std::move(doing));
   }
@@ -366,6 +387,7 @@ void LiveReader::readTakes(View& view) {
     take.peak = valueOr(content, "peak", 0.0);
     take.startBeat = valueOr(content, "startBeat", 0.0);
     take.endBeat = valueOr(content, "endBeat", 0.0);
+    take.startSec = valueOr(content, "startSec", 0.0);
     take.alone = valueOr(content, "alone", false);
     take.source = valueOr(content, "source", std::string());
     std::error_code ec;
@@ -417,11 +439,16 @@ void LiveReader::readTakes(View& view) {
       else if (!said.part.empty())
         line.text = said.part + say(": ready", ": parte pronta");
     }
-    if (!said.text.empty() || said.step > 0) {
-      song.saidText = said.text;
-      song.saidAt = said.at;
-      song.step = said.step;
-      song.of = said.of;
+    if (!said.text.empty() || !said.next.empty() || said.step > 0) {
+      // A step, or what comes next, without a sentence: the thought is still the one before.
+      const bool thought = !said.text.empty();
+      if (thought) song.saidText = said.text;
+      if (thought || !said.next.empty() || said.step != song.step) song.saidNext = said.next;
+      if (thought || song.saidText.empty()) song.saidAt = said.at;
+      if (thought || said.step > 0) {
+        song.step = said.step;
+        song.of = said.of;
+      }
     }
     if (!line.text.empty()) song.feed.push_back(std::move(line));
   }
@@ -539,8 +566,9 @@ json viewJson(const View& view) {
       doing.push_back(std::move(entry));
     }
     if (!doing.empty()) row["doing"] = std::move(doing);
-    if (!song.saidText.empty() || song.step > 0) {
+    if (!song.saidText.empty() || !song.saidNext.empty() || song.step > 0) {
       row["said"] = {{"text", song.saidText}, {"at", song.saidAt}};
+      if (!song.saidNext.empty()) row["said"]["next"] = song.saidNext;
       if (song.step > 0) row["said"]["step"] = song.step;
       if (song.of > 0) row["said"]["of"] = song.of;
     }
@@ -568,6 +596,7 @@ std::string viewText(const View& view) {
     out += text::join(now, "; ");
     if (song.step > 0) out += say("; step ", "; etapa ") + std::to_string(song.step) + (song.of > 0 ? "/" + std::to_string(song.of) : std::string());
     if (!song.saidText.empty()) out += "; \"" + song.saidText + "\"";
+    if (!song.saidNext.empty()) out += say("; then \"", "; depois \"") + song.saidNext + "\"";
     if (!song.parts.empty()) out += "; " + std::to_string(song.parts.size()) + (song.parts.size() == 1 ? say(" part", " parte") : say(" parts", " partes"));
     out += "\n";
   }

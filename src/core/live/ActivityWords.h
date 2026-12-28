@@ -28,6 +28,8 @@ std::optional<ActivityEvent> describeResult(std::string_view command, const json
 
 // "Kontakt 8" for "vst3:Kontakt 8", "synth" for "builtin:synth".
 std::string pluginName(std::string_view pluginId);
+// Whether a name tells the human something: the agents' scripts often call everything "k".
+bool saysSomething(const std::string& name);
 // "Violas", "Violas and Cellos", "Violas, Cellos and 3 more".
 std::string nameList(const std::vector<std::string>& names);
 // "bars 1-8": every bar the stretch touches.

@@ -7,7 +7,7 @@
 namespace maxdaw::ui {
 
 // The application's dark look, built on the shared palette in ui/Theme.h.
-class MaxDawLookAndFeel final : public juce::LookAndFeel_V4 {
+class MaxDawLookAndFeel : public juce::LookAndFeel_V4 {
  public:
   MaxDawLookAndFeel();
 

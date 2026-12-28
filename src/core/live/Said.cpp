@@ -46,6 +46,7 @@ Said saidFromJson(const std::string& id, const json& content) {
   out.instances = valueOr(content, "instances", std::string());
   out.title = valueOr(content, "title", std::string());
   out.text = valueOr(content, "text", std::string());
+  out.next = valueOr(content, "next", std::string());
   out.step = valueOr(content, "step", 0);
   out.of = valueOr(content, "of", 0);
   out.part = valueOr(content, "part", std::string());
@@ -72,6 +73,7 @@ Said tell(Said what, const std::filesystem::path& audio) {
   json content = {{"at", what.at}, {"by", what.by}, {"keys", what.keys}, {"instance", what.instance}, {"instances", what.instances}, {"title", what.title}};
   if (!what.beside.empty()) content["beside"] = what.beside;
   if (!what.text.empty()) content["text"] = what.text;
+  if (!what.next.empty()) content["next"] = what.next;
   if (what.step > 0) content["step"] = what.step;
   if (what.of > 0) content["of"] = what.of;
   if (!what.part.empty()) content["part"] = what.part;

@@ -6,6 +6,7 @@
 #include "core/live/ActivityWords.h"
 #include "core/live/Language.h"
 #include "ui/Theme.h"
+#include "ui/live/LiveLook.h"
 #include "ui/util/UiText.h"
 
 namespace maxdaw::ui {
@@ -17,18 +18,22 @@ constexpr int kPlayWidth = 24;
 constexpr int kGap = 5;
 constexpr int kBubblePad = 7;
 constexpr float kTextSize = 13.0f;
+constexpr int kFoldHeight = 18;
+constexpr std::size_t kStepsShown = 3;  // in a row
 
 bool isTalk(const live::FeedLine& line) { return line.kind == "message" || line.kind == "reply" || line.kind == "say"; }
 
 juce::Colour colourOf(const live::FeedLine& line) {
-  if (line.kind == "message" && line.human) return theme::accent;
-  if (line.kind == "message" || line.kind == "reply" || line.kind == "say") return theme::commentAgent;
-  if (line.kind == "recording") return theme::record;
-  if (line.kind == "sound") return theme::commentAny;
-  if (line.kind == "project") return theme::meterLow;
-  if (line.kind == "measure") return theme::commentDone;
-  return line.human ? theme::accent : theme::solo;
+  if (line.kind == "message" && line.human) return look::cyan;
+  if (line.kind == "message" || line.kind == "reply" || line.kind == "say") return look::violet;
+  if (line.kind == "recording") return look::record;
+  if (line.kind == "project") return look::good;
+  if (line.kind == "measure") return look::textDim;
+  return line.human ? look::cyan : look::violet.withMultipliedSaturation(0.6f);
 }
+
+// A small one: neither words nor anything to listen to.
+bool isStep(const live::FeedLine& line) { return !isTalk(line) && line.take.empty(); }
 
 }  // namespace
 
@@ -77,6 +82,15 @@ void LiveFeed::show(const live::Song* song) {
       row.clock = clockText(line.at);
       next.push_back(std::move(row));
     }
+    // Scripts open the same project again for every export: once is news.
+    std::string opened;
+    for (std::size_t i = next.size(); i-- > 0;) {
+      if (next[i].line.kind != "project") continue;
+      if (next[i].line.text == opened)
+        next.erase(next.begin() + static_cast<std::ptrdiff_t>(i));
+      else
+        opened = next[i].line.text;
+    }
     for (Row& row : next) {
       row.text = toJuce(row.line.text);
       if (row.line.count > 1) row.text += juce::String::fromUTF8("  \xc3\x97") + juce::String(row.line.count);
@@ -100,6 +114,7 @@ void LiveFeed::show(const live::Song* song) {
   std::vector<std::string> keys = song != nullptr ? song->keys : std::vector<std::string>();
   const bool another = std::none_of(keys.begin(), keys.end(), [this](const std::string& each) { return std::find(song_.begin(), song_.end(), each) != song_.end(); });
   song_ = std::move(keys);
+  if (another) unfolded_.clear();
   if (key == shown_ && !another) return;
   const bool toEnd = another || isAtEnd();
   shown_ = std::move(key);
@@ -130,14 +145,33 @@ bool LiveFeed::isAtEnd() const { return viewport_.getViewPositionY() + viewport_
 void LiveFeed::layOut(bool toEnd) {
   const int width = std::max(80, viewport_.getMaximumVisibleWidth() > 0 ? viewport_.getWidth() - viewport_.getScrollBarThickness() - 2 : getWidth());
   int y = kGap;
-  for (Row& row : all_) {
+  folds_.clear();
+  std::size_t folded = 0;  // of those that come next
+  for (std::size_t i = 0; i < all_.size(); ++i) {
+    Row& row = all_[i];
+    if (isStep(row.line) && (i == 0 || !isStep(all_[i - 1].line))) {
+      std::size_t end = i;
+      while (end < all_.size() && isStep(all_[end].line)) ++end;
+      // One line that says "1 more" takes as much room as that one.
+      if (end - i > kStepsShown + 1 && unfolded_.count(row.line.at) == 0) {
+        folded = end - i - kStepsShown;
+        folds_.push_back({row.line.at, static_cast<int>(folded), y});
+        y += kFoldHeight + kGap;
+      }
+    }
+    if (folded > 0) {
+      --folded;
+      row.top = y;
+      row.height = 0;
+      continue;
+    }
     const bool talk = isTalk(row.line);
     const int clockWidth = row.clock.length() > 5 ? kClockWidth + 34 : kClockWidth;
     const int textWidth = width - clockWidth - 12 - (row.line.take.empty() ? 0 : kPlayWidth) - (talk ? 2 * kBubblePad : 0) - 4;
     juce::AttributedString text;
     text.setWordWrap(juce::AttributedString::byWord);
-    text.append(row.text, theme::font(kTextSize, row.line.kind == "say"), talk ? theme::text : theme::text.withAlpha(0.85f));
-    if (row.below.isNotEmpty()) text.append("\n" + row.below, theme::font(11.0f), theme::textDim);
+    text.append(row.text, theme::font(kTextSize), talk ? look::text : look::text.withAlpha(0.72f));
+    if (row.below.isNotEmpty()) text.append("\n" + row.below, theme::font(11.0f), look::textDim);
     row.layout = juce::TextLayout();
     row.layout.createLayout(text, static_cast<float>(std::max(40, textWidth)));
     row.top = y;
@@ -155,23 +189,35 @@ const LiveFeed::Row* LiveFeed::rowAt(int y) const {
   return nullptr;
 }
 
+const LiveFeed::Fold* LiveFeed::foldAt(int y) const {
+  for (const Fold& fold : folds_)
+    if (y >= fold.top && y < fold.top + kFoldHeight) return &fold;
+  return nullptr;
+}
+
 void LiveFeed::Rows::paint(juce::Graphics& g) {
   if (owner_.all_.empty()) {
-    g.setColour(theme::textDim);
+    g.setColour(look::textDim);
     g.setFont(theme::font(13.0f));
     g.drawFittedText(toJuce(live::say("What the agent does shows here, step by step.", "O que o agente faz aparece aqui, passo a passo.")),
                      getLocalBounds().reduced(16), juce::Justification::centred, 3);
     return;
   }
   const auto clip = g.getClipBounds();
+  for (const Fold& fold : owner_.folds_) {
+    g.setColour(look::textDim);
+    g.setFont(theme::font(11.5f));
+    g.drawText(juce::String::fromUTF8("\xe2\x8b\xaf  ") + juce::String(fold.count) + toJuce(live::say(" more steps", " passos a mais")), kClockWidth + 12, fold.top, getWidth() - kClockWidth - 12, kFoldHeight, juce::Justification::centredLeft, true);
+  }
   for (const Row& row : owner_.all_) {
+    if (row.height == 0) continue;
     if (row.top + row.height < clip.getY() || row.top > clip.getBottom()) continue;
     juce::Rectangle<int> area(0, row.top, getWidth(), row.height);
     const bool talk = isTalk(row.line);
     const juce::Colour colour = colourOf(row.line);
     const bool playing = !row.line.take.empty() && row.line.take == owner_.playing_;
     auto clock = area.removeFromLeft(row.clock.length() > 5 ? kClockWidth + 34 : kClockWidth);
-    g.setColour(theme::textDim.withAlpha(0.7f));
+    g.setColour(look::textFaint);
     g.setFont(theme::font(11.0f));
     g.drawText(row.clock, clock.withTrimmedLeft(8).withHeight(talk ? 18 + kBubblePad : 18), juce::Justification::centredLeft, false);
     if (talk) {
@@ -188,14 +234,12 @@ void LiveFeed::Rows::paint(juce::Graphics& g) {
     }
     if (!row.line.take.empty()) {
       const auto box = area.removeFromRight(kPlayWidth).withHeight(18).toFloat().withSizeKeepingCentre(9.0f, 10.0f);
-      g.setColour(playing ? theme::meterLow : theme::textDim);
+      g.setColour(playing ? look::good : look::textDim);
       if (playing) {
         g.fillRect(box.withWidth(3.0f));
         g.fillRect(box.withLeft(box.getX() + 6.0f));
       } else {
-        juce::Path arrow;
-        arrow.addTriangle(box.getX(), box.getY(), box.getX(), box.getBottom(), box.getRight(), box.getCentreY());
-        g.fillPath(arrow);
+        g.fillPath(look::arrow(box));
       }
     }
     row.layout.draw(g, area.toFloat());
@@ -204,10 +248,15 @@ void LiveFeed::Rows::paint(juce::Graphics& g) {
 
 void LiveFeed::Rows::mouseMove(const juce::MouseEvent& event) {
   const Row* row = owner_.rowAt(event.y);
-  setMouseCursor(row != nullptr && !row->line.take.empty() ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
+  setMouseCursor((row != nullptr && !row->line.take.empty()) || owner_.foldAt(event.y) != nullptr ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
 }
 
 void LiveFeed::Rows::mouseUp(const juce::MouseEvent& event) {
+  if (const Fold* fold = owner_.foldAt(event.y)) {
+    owner_.unfolded_.insert(fold->first);
+    owner_.layOut(false);
+    return;
+  }
   const Row* row = owner_.rowAt(event.y);
   if (row != nullptr && !row->line.take.empty() && event.getDistanceFromDragStart() < 6 && owner_.onPlay) owner_.onPlay(row->line.take);
 }

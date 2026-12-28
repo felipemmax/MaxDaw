@@ -11,6 +11,33 @@ notified of new versions, click **Watch → Custom → Releases** on the
 
 ## [Unreleased]
 
+**After updating:** a MaxDaw Live window that is open stays the one of 0.4.0. Close it and open it again with
+*View > Follow the agents (MaxDaw Live)* or `maxdaw live`; once closed, it does not come back by itself for 12
+hours. MaxDaws that agents have started before go on as they are; their recordings are heard when they are finished.
+
+### Added
+
+- **MaxDaw Live has a new window.** The song itself is at the top, with its waveform, its bars and one
+  large button that plays it. Below it is one line for each instrument, by families, whichever of
+  the agents' many MaxDaws works on it: its notes or its waveform, what is recorded and what is not.
+- **Mute, solo, or play one instrument by itself**, also while the song plays: the buttons on each line.
+  It works with the parts and recordings of the agents and, in a project that was put together of audio, at
+  once with its tracks, also when no MaxDaw has it open any more. For agents: `live.listen --only`
+  and `--without`.
+- ***Live* plays a recording while the agent makes it**, from its first seconds on, and its waveform grows
+  on its line. *With the song* lets the other instruments play along (`live.set --sound --withSong`).
+- **What the agent thinks is in one place** for the whole song: what it does, why, what comes next and at
+  which step it is. For agents: `live.say --next`.
+- A click in the song's waveform goes to that place and plays from there.
+
+### Changed
+
+- *Recordings* is now called *Live*. The version of now of a song is rendered with each
+  instrument by itself when some have no recording of their own and there is the memory for it.
+- Runs of small steps in what happened are folded to the last three; a click shows them all.
+- Closing MaxDaw Live deletes the version of now that it has rendered.
+- A flag that takes a list can be given more than once: `--only Violas --only "Oboé"`. Before, the last one counted.
+
 ## [0.4.0] - 2026-12-28
 
 ### Added

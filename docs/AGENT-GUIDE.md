@@ -605,21 +605,31 @@ What the human says *while* you work comes to you by itself: section 12.
 
 MaxDaw Live is a small window of its own in which the human sees what agents do while they do
 it: the notes as you write them, what is being recorded and how far it is, what you say. They
-can listen to the song there, without touching your host, and write to you. Your edits and
+can listen to the song there, to one instrument, or to a recording while you make it, without
+touching your host, and write to you. Your edits and
 recordings show by themselves, also from headless hosts. The rest is up to you.
 
 ### Say what you do
 
 ```
 export MAXDAW_SONG=Samuel                                                     # PowerShell: $env:MAXDAW_SONG = "Samuel"
-maxdaw live.say --message "Vou gravar os violinos agora" --step 3 --of 8      # -> {"song":"Samuel","window":true}
+maxdaw live.say --message "Gravo os violinos mais suaves, para o oboé aparecer" --next "as violas" --step 3 --of 8   # -> {"song":"Samuel","window":true}
 maxdaw live.say --part Violinos --file D:/take/violinos.wav                   # a finished part
 maxdaw live.say --mix --file D:/take/mix.wav --message "Primeira mixagem"     # the whole song
 ```
 
-* **When a step begins**, one sentence in the human's language, with `--step` and `--of`. Say too
+* **When a step begins, say what you do and why**, in one or two sentences in the human's language, with
+  `--next` (what comes after it), `--step` and `--of`. The window has one place for your thought, for the
+  whole song and not for each instrument: the newest sentence replaces the one before, from whichever
+  host you say it, and it is how the human notices early that something goes the wrong way. Say too
   what MaxDaw cannot see: that you are writing a script, or putting recordings together elsewhere.
   Not every edit: those are shown already.
+* **Call things by their instrument.** The window has a line for each instrument of the song, and finds
+  it by name: the track of the mix, the track or instance it is recorded in and the part you hand over
+  are one line when they are called the same ("Violas"). There the human mutes it or hears it alone.
+  An instance for a whole section ("ni-samuel-cordas") has a line for each of its tracks; when you hand over
+  one recording of all of it, they can only be muted together.
+  The project in which you put the parts together, with a track for each, is the song itself.
 * **Hand over every finished part and every mix.** The human's *Ouvir a música* plays the newest
   mix, else all finished parts together, so each file begins where the song begins. It is copied:
   yours may change or go. A part given again replaces the one before. What you render of an
@@ -688,7 +698,8 @@ What must be done at an exact place, or later, is still a comment (section 9);
 
 It comes up by itself when an agent begins to edit or record and no MaxDaw window shows that
 project, unless the human has closed it or switched that off. Never open or close it unasked:
-run `live.show` (or `maxdaw live`) when they want to see it, and `live.listen` and `live.set`
-when they ask for what these do. While a game or a film fills their screen it stays out of the
+run `live.show` (or `maxdaw live`) when they want to see it, and `live.listen` (`--only Violas` for
+single instruments) and `live.set` when they ask for what these do. While a game or a film fills their screen it stays out of the
 way. `live.tell` is for a human at a terminal, or for writing to
-other agents. `maxdaw live.status --text` tells what is going on in every song.
+other agents. `maxdaw live.status --text` tells what is going on in every song. When `live.show` answers with a
+`note`, the open window is that of another version of MaxDaw: tell the human to close it, then run it again.

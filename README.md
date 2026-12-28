@@ -212,9 +212,11 @@ at [`AGENTS.md`](AGENTS.md).
 Agents often work out of sight, in several MaxDaws without a window at once. **MaxDaw Live** shows
 all of it in one place, and nothing you do in it holds them up:
 
-- **See** what is being written and recorded, how far it is, and what the agent says it is doing.
-- **Hear the song** plays the newest mix, or the finished parts together. *Recordings* switches on
-  hearing each recording as soon as it is made; it starts muted.
+- **See** the song and below it a line for each instrument, whichever MaxDaw works on it: what is being
+  written and recorded and how far it is; and in one place what the agent does, why, and what comes next.
+- **Hear the song**: the newest mix, or the parts together. *M* mutes an instrument, *S* lets you hear it
+  alone among the lines, the arrow plays it by itself; a click in the waveform goes to that place.
+- **Live** lets you hear each recording while the agent makes it, alone or *With the song*; it starts off.
 - **Talk to the agent**: write in the box at the bottom and press *Send*. It gets the message with its
   next command and can answer. *Stop and send* also ends the recording that runs, and the agent cannot
   go on before it has read you; with nothing written it waits for your next word. Drag over the notes first to say which bars you mean.

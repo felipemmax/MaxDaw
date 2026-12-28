@@ -20,9 +20,6 @@ constexpr std::size_t kPast = 20;
 constexpr double kTailSeconds = 60;
 constexpr std::uintmax_t kStaysFree = 3ull << 30;  // of the drive: exports and saves need it more than a copy
 
-// A name that tells something; the agents' scripts often call everything "k".
-bool saysSomething(const std::string& name) { return name.size() >= 3; }
-
 std::string whatIsHeard(const RenderMonitor::Recording& recording, const Identity& who) {
   std::vector<std::string> names;
   for (const std::string& name : recording.sounding)
@@ -97,7 +94,20 @@ void RecordingWriter::recordingBegins(const Recording& recording) {
   const Identity who = identity();
   about_ = {{}, whatIsHeard(recording, who), isMix(recording, who), isAlone(recording), /*silent=*/true};
   active_ = viewerRuns() && hasRoom(recording);
-  if (active_) push({Job::Kind::Begin, recording, {}, {}});
+  const std::string id = active_ ? newId() : std::string();
+  {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    running_ = {id, about_.what, about_.mix, about_.alone, recording.sounding, recording.startSec, recording.seconds};
+  }
+  if (active_) push({Job::Kind::Begin, recording, {}, {}, id});
+}
+
+std::optional<RecordingWriter::Running> RecordingWriter::running() const {
+  const std::lock_guard<std::mutex> lock(mutex_);
+  std::optional<Running> out = running_;
+  // Instruments are loaded and settle before the first sound: until then there is no file to hear.
+  if (out && out->id != begun_) out->id.clear();
+  return out;
 }
 
 void RecordingWriter::recordingAudio(const float* left, const float* right, int numSamples) {
@@ -116,10 +126,11 @@ void RecordingWriter::recordingAudio(const float* left, const float* right, int 
 }
 
 void RecordingWriter::recordingEnds(const std::string& file) {
-  if (active_) push({Job::Kind::End, {}, {}, file});
+  if (active_) push({Job::Kind::End, {}, {}, file, {}});
   active_ = false;
-  if (file.empty()) return;
   const std::lock_guard<std::mutex> lock(mutex_);
+  running_.reset();
+  if (file.empty()) return;
   std::erase_if(past_, [&](const About& one) { return one.file == file; });
   about_.file = file;
   past_.push_back(about_);
@@ -174,7 +185,7 @@ void RecordingWriter::write(const Job& job) {
   if (job.kind == Job::Kind::Begin) {
     giveUp();
     recording_ = job.recording;
-    id_ = newId();
+    id_ = job.id;
     files::createDirectories(recordingsDirectory());
     part_ = recordingsDirectory() / (id_ + ".part");
     out_ = std::ofstream(part_, std::ios::binary | std::ios::trunc);
@@ -188,9 +199,14 @@ void RecordingWriter::write(const Job& job) {
   if (part_.empty()) return;
   if (job.kind == Job::Kind::Audio) {
     out_.write(reinterpret_cast<const char*>(job.samples.data()), static_cast<std::streamsize>(job.samples.size() * sizeof(float)));
+    if (frames_ == 0) out_.flush();
     if (!out_) {
       giveUp();
       return;
+    }
+    if (frames_ == 0) {
+      const std::lock_guard<std::mutex> lock(mutex_);
+      begun_ = id_;
     }
     for (std::size_t i = 0; i < job.samples.size(); ++i) {
       const float level = std::abs(job.samples[i]);
@@ -239,6 +255,7 @@ void RecordingWriter::write(const Job& job) {
                                                         {"soundTo", static_cast<double>(lastSound_) / recording_.sampleRate},
                                                         {"peak", peak_},
                                                         {"startBeat", recording_.startBeat},
+                                                        {"startSec", recording_.startSec},
                                                         {"endBeat", recording_.endBeat}});
 }
 

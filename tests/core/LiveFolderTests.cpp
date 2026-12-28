@@ -10,6 +10,7 @@
 #include <catch2/generators/catch_generators.hpp>
 
 #include "LiveTestSupport.h"
+#include "core/Version.h"
 #include "core/live/LiveView.h"
 #include "core/live/Messages.h"
 #include "core/live/Said.h"
@@ -402,17 +403,38 @@ TEST_CASE("the window's settings stay as the human left them", "[live]") {
 
   live::changeSettings([](live::Settings& now) {
     now.sound = true;
+    now.withSong = true;
     now.bounds = "10 20 300 400";
   });
   live::changeSettings([](live::Settings& now) { now.closedAt = 5; });
   live::Settings expected;
   expected.sound = true;
+  expected.withSong = true;
   expected.bounds = "10 20 300 400";
   expected.closedAt = 5;
   CHECK(live::settings() == expected);
 
   live::changeSettings([](live::Settings& now) { now.volume = 7; });
   CHECK(live::settings().volume == 1);
+  // What this version does not know stays, and what an earlier one has not written is as before.
+  json content = live::readObject(live::directory() / "settings.json");
+  content["later"] = 5;
+  content.erase("withSong");
+  live::writeObject(live::directory() / "settings.json", content);
+  live::Settings known;
+  known.withSong = true;
+  CHECK_FALSE(live::settings().withSong);
+  CHECK(live::settings(known).withSong);
+  live::changeSettings([](live::Settings& now) { now.volume = 0.5; });
+  CHECK_FALSE(live::readObject(live::directory() / "settings.json").contains("withSong"));
+  live::changeSettings([](live::Settings& now) { now.volume = 1; });
+  live::changeSettings([](live::Settings& now) { now.onTop = !now.onTop; }, known);
+  CHECK(live::settings().withSong);
+  CHECK(live::readObject(live::directory() / "settings.json").at("later") == 5);
+  live::changeSettings([](live::Settings& now) {
+    now.withSong = false;
+    now.onTop = !now.onTop;
+  });
 
   // Edited by hand, and wrongly: what can be understood of it counts.
   const auto file = live::directory() / "settings.json";
@@ -442,12 +464,14 @@ TEST_CASE("the window runs while its process does", "[live]") {
   live::writeViewer(true);
   CHECK(live::viewerRuns());
   CHECK(live::readObject(live::directory() / "viewer.json").at("sound") == true);
+  CHECK(live::viewerVersion() == kVersion);
 
   // It crashed, and Windows gave its number to another program.
   json content = live::readObject(live::directory() / "viewer.json");
   content["startedAt"] = content["startedAt"].get<long long>() + 1;
   live::writeObject(live::directory() / "viewer.json", content);
   CHECK_FALSE(live::viewerRuns());
+  CHECK(live::viewerVersion().empty());
   files::writeTextAtomic(live::directory() / "viewer.json", "{");
   CHECK_FALSE(live::viewerRuns());
 
@@ -644,6 +668,7 @@ TEST_CASE("above its limit the oldest audio goes first, and the newest mix of a 
 TEST_CASE("what an agent says is written down for whoever looks", "[live]") {
   const LiveScope scope;
   live::Said what = said(named("ni-samuel-violinos"), "Vou gravar as cordas: \"refrão\"");
+  what.next = "os metais";
   what.step = 3;
   what.of = 8;
   const std::int64_t before = live::nowMs();
@@ -659,6 +684,7 @@ TEST_CASE("what an agent says is written down for whoever looks", "[live]") {
   CHECK(read.keys == what.keys);
   CHECK(read.title == "Samuel");
   CHECK(read.text == what.text);
+  CHECK(read.next == "os metais");
   CHECK(read.step == 3);
   CHECK(read.of == 8);
   CHECK(read.part.empty());
@@ -1213,6 +1239,55 @@ TEST_CASE("the hosts of the agents become songs", "[live]") {
   CHECK(view.find(named("faraoni").keys) == nullptr);
 }
 
+TEST_CASE("a recording can be heard while it is made", "[live]") {
+  const LiveScope scope;
+  const std::int64_t now = live::nowMs();
+  json status = runningHost(named("ni-samuel-vnl"), now);
+  status["about"] = "Violinos";
+  status["media"] = "E:/Mídia/Samuel";
+  status["log"]["running"] = {{{"command", "render"}, {"text", "recording"}, {"by", "composer"}, {"since", now - 100}}};
+  status["export"] = {{"by", "composer"}, {"fraction", 0.25}, {"startBeat", 8}, {"endBeat", 32}, {"beat", 14}, {"what", "Violinos"}, {"mix", false},
+                      {"alone", true},    {"sounding", {"Violinos"}}, {"startSec", 4.0},  {"seconds", 12.0}, {"copy", "1798-7-000001"}};
+  writeHost(status);
+
+  live::View view = look();
+  REQUIRE(view.songs.size() == 1);
+  CHECK(view.songs[0].hosts.at(0).media == files::fromUtf8("E:/Mídia/Samuel"));
+  REQUIRE(view.songs[0].doing.size() == 1);
+  const live::Doing doing = view.songs[0].doing[0];
+  CHECK(doing.what == "Violinos");
+  CHECK(doing.sounding == Strings{"Violinos"});
+  CHECK(doing.take.id == "1798-7-000001");
+  CHECK(doing.take.growing);
+  CHECK(doing.take.alone);
+  CHECK(doing.take.kind == live::Take::Kind::Recording);
+  CHECK(doing.take.file == live::recordingsDirectory() / "1798-7-000001.part");
+  CHECK(doing.take.startSec == 4.0);
+  CHECK(doing.take.seconds == 12.0);
+  // It is not one of those that there are.
+  CHECK(view.songs[0].together().empty());
+
+  // From somebody who means harm: never a file outside the folder.
+  status["export"]["copy"] = "../../secret";
+  writeHost(status);
+  view = look();
+  CHECK(view.songs.at(0).doing.at(0).take.file == live::recordingsDirectory() / "secret.part");
+
+  // No window ran when it began, so there is no copy.
+  status["export"].erase("copy");
+  writeHost(status);
+  view = look();
+  CHECK(view.songs.at(0).doing.at(0).take.id.empty());
+  CHECK(view.songs[0].doing[0].recording);
+
+  // Between two recordings it is about its instrument all the same.
+  status.erase("export");
+  status["log"]["running"] = {{{"command", "plugin.scan"}, {"text", "looking for plugins"}, {"by", "composer"}, {"since", now}}};
+  writeHost(status);
+  view = look();
+  CHECK(view.songs.at(0).doing.at(0).what == "Violinos");
+}
+
 TEST_CASE("a song is found by the first of its names that there is", "[live]") {
   live::View view;
   view.songs.resize(2);
@@ -1292,6 +1367,29 @@ TEST_CASE("names that turn out to be one song bring everything together", "[live
     CHECK(view.songs[0].saidText == "Gravando as cordas");  // the last that was said
     CHECK(view.songs[0].step == 2);
     CHECK(namesOf(view.songs[0].parts) == Strings{"Violas"});
+  }
+  SECTION("a step or what comes next, without a sentence, leaves the last one") {
+    live::Said first = said(saved, "As cordas respiram com a voz");
+    first.step = 2;
+    first.next = "Os metais";
+    tells(first);
+    live::Said next = said(saved, "");
+    next.next = "As madeiras";
+    tells(next);
+    live::View view = look();
+    REQUIRE(view.songs.size() == 1);
+    CHECK(view.songs[0].saidText == "As cordas respiram com a voz");
+    CHECK(view.songs[0].saidNext == "As madeiras");
+    CHECK(view.songs[0].step == 2);
+    const std::int64_t at = view.songs[0].saidAt;
+    live::Said step = said(saved, "");
+    step.step = 3;
+    tells(step);
+    view = look();
+    CHECK(view.songs[0].saidText == "As cordas respiram com a voz");
+    CHECK(view.songs[0].saidAt == at);
+    CHECK(view.songs[0].saidNext.empty());  // that is what it does now
+    CHECK(view.songs[0].step == 3);
   }
 }
 
@@ -1705,6 +1803,12 @@ TEST_CASE("live.status says in a line what goes on in a song", "[live]") {
   const auto own = audioFile(scope.outside(), "a.wav");
   handOver(song, "Violas", own);
   CHECK(live::viewText(look()) == "Samuel: recording Violinos 25%; step 3/8; \"Gravando as cordas\"; 1 part\n");
+  live::Said then = step;
+  then.next = "os metais";
+  tells(then);
+  CHECK(live::viewText(look()) == "Samuel: recording Violinos 25%; step 3/8; \"Gravando as cordas\"; then \"os metais\"; 1 part\n");
+  CHECK(live::viewJson(look()).at("songs").at(0).at("said").at("next") == "os metais");
+  tells(step);  // what came next is over when the next sentence does not say it again
   handOver(song, "Trompas", own);
   toAgents(song, "Mais suave");
   toAgents(song, "Mais lento");

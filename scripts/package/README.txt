@@ -33,10 +33,12 @@ Use it with an AI agent (MCP)
 
 Follow your agent while it works: MaxDaw Live
   This window opens by itself when an agent begins to work without a window on screen;
-  or open it with View -> Follow the agents (MaxDaw Live). It shows what is being written
-  and recorded. "Hear the song" plays it so far, "Recordings" mutes or unmutes each new
-  recording, "Send" tells the agent something while it works, and "Stop and send" makes it
-  stop and read. None of it disturbs the agent's MaxDaw.
+  or open it with View -> Follow the agents (MaxDaw Live). It shows the song, a line for each
+  instrument, and what the agent does and why. The large button plays the song so far; on
+  each line M mutes, S lets you hear it alone among the others, and the arrow plays it by
+  itself. "Live" plays each recording while the agent makes it. "Send" tells the agent
+  something while it works, and "Stop and send" makes it stop and read. None of it disturbs
+  the agent's MaxDaw.
 
 Command line
   maxdaw help                 list the commands (docs\COMMANDS.md has all of them)
@@ -59,6 +61,9 @@ Updates
   To update, replace this folder with the new one; your projects and settings live
   elsewhere (%USERPROFILE%\.maxdaw and your project folders). If you keep the old folder,
   open the new MaxDaw-App.exe once: "Open in MaxDaw.exe" starts the MaxDaw you opened last.
+  A MaxDaw Live window that is open stays the old one: close it and open it again with
+  View -> Follow the agents (MaxDaw Live). Once closed, it does not come back by itself
+  for 12 hours.
 
 License: GNU AGPL-3.0 (LICENSE.txt). Built with JUCE.
 
@@ -94,10 +99,12 @@ Usar com um agente de IA (MCP)
 
 Acompanhar o agente enquanto ele trabalha: MaxDaw Live
   Esta janela abre sozinha quando um agente comeca a trabalhar sem janela na tela; ou abra
-  em View -> Follow the agents (MaxDaw Live). Ela mostra o que esta sendo escrito e gravado.
-  "Ouvir a musica" toca como esta ficando, "Gravacoes" liga ou desliga o som de cada nova
-  gravacao, "Enviar" fala com o agente durante o trabalho, e "Parar e enviar" faz o agente
-  parar e ler. Nada disso atrapalha o MaxDaw do agente.
+  em View -> Follow the agents (MaxDaw Live). Ela mostra a musica, uma linha para cada
+  instrumento, e o que o agente faz e por que. O botao grande toca a musica como esta
+  ficando; em cada linha, M silencia, S deixa so ela entre as outras, e a seta toca aquele
+  instrumento sozinho. "Ao vivo" toca cada gravacao enquanto o agente a faz. "Enviar" fala
+  com o agente durante o trabalho, e "Parar e enviar" faz o agente parar e ler. Nada disso
+  atrapalha o MaxDaw do agente.
 
 Atualizacoes
   Novas versoes: https://github.com/felipemmax/MaxDaw/releases
@@ -105,4 +112,6 @@ Atualizacoes
   Para atualizar, troque esta pasta pela nova; seus projetos e configuracoes ficam
   em outro lugar (%USERPROFILE%\.maxdaw e as pastas dos seus projetos). Se guardar a pasta
   antiga, abra uma vez o MaxDaw-App.exe novo: o "Open in MaxDaw.exe" usa o ultimo MaxDaw
-  que voce abriu.
+  que voce abriu. Uma janela do MaxDaw Live que ja esta aberta continua sendo a antiga:
+  feche-a e abra de novo em View -> Follow the agents (MaxDaw Live). Depois de fechada, ela
+  nao volta sozinha por 12 horas.

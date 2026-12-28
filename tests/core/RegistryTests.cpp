@@ -470,6 +470,8 @@ TEST_CASE("flag arguments are typed by the schema", "[cli][args]") {
 
   CHECK(parse({"--ids", "[\"c1\",\"c2\"]"}) == json{{"ids", {"c1", "c2"}}});
   CHECK(parse({"--ids", "c1,c2"}) == json{{"ids", {"c1", "c2"}}});
+  CHECK(parse({"--ids", " c1, c 2 , "}) == json{{"ids", {"c1", "c 2"}}});
+  CHECK(parse({"--ids", "c1", "--name", "x", "--ids=c2,c3"}) == json{{"ids", {"c1", "c2", "c3"}}, {"name", "x"}});
   CHECK(parse({"--pitches", "60,64,67"}) == json{{"pitches", {60, 64, 67}}});
   CHECK(parse({"--options", "{\"swing\":0.6}"}) == json{{"options", {{"swing", 0.6}}}});
   CHECK(parse({"--value", "12"}) == json{{"value", 12}});

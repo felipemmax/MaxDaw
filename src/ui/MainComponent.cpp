@@ -830,7 +830,9 @@ bool MainComponent::perform(const InvocationInfo& info) {
     case cmdToggleComments:
       state_.setLowerPane(state_.lowerPane() == Pane::Comments ? Pane::None : Pane::Comments);
       break;
-    case cmdLive: runner_.run("live.show"); break;
+    case cmdLive:
+      if (const auto shown = runner_.run("live.show"); shown && shown->contains("note")) tell(juce::MessageBoxIconType::InfoIcon, "MaxDaw Live", toJuce(shown->at("note").get<std::string>()));
+      break;
     case cmdShowResolved: state_.setShowResolvedComments(!state_.showResolvedComments()); break;
     case cmdYourName: askUserName(); break;
     default: return false;

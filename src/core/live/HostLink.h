@@ -123,6 +123,8 @@ class HostLink final : private Session::Listener {
     std::shared_ptr<const Project> project;
     std::uint64_t revision = 0;  // ActivityLog::revision of it
     std::filesystem::path directory;
+    std::filesystem::path media;  // where its clips' files are; empty: it has none yet
+    std::filesystem::path mediaRoot;
     int number = 0;  // Session::projectNumber
     bool window = false;
     bool sound = false;
@@ -130,6 +132,7 @@ class HostLink final : private Session::Listener {
   std::mutex mutex_;
   Seen seen_;
   Identity identity_;
+  std::int64_t mediaLookedAt_ = 0;  // message thread
   int savedAs_ = 0;           // how often a project has gone on in another folder
   std::vector<json> before_;  // the projects that agents have worked on here before this one
   std::vector<Message> messages_;     // about this song

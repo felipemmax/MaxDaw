@@ -12,7 +12,7 @@ namespace maxdaw::ui {
 namespace {
 constexpr auto kTick = std::chrono::milliseconds(200);
 constexpr auto kCleanEvery = std::chrono::minutes(30);
-constexpr std::size_t kMostParts = 24;
+constexpr std::size_t kMostParts = 48;
 constexpr int kLookBack = 4;
 
 bool hasMusic(const Project& project) {
@@ -119,6 +119,14 @@ void LiveModel::handleAsyncUpdate() {
 
 void LiveModel::loop() {
   live::LiveReader reader;
+  // By what they were found with: looking for their files takes a moment.
+  struct Sounds {
+    std::shared_ptr<const Project> project;
+    std::filesystem::path directory;
+    std::filesystem::path media;
+    std::map<std::string, std::shared_ptr<const TrackSound>> tracks;
+  };
+  std::map<long long, Sounds> sounds;
   std::vector<std::string> followed;
   auto cleanAt = std::chrono::steady_clock::now();
   bool first = true;
@@ -143,6 +151,18 @@ void LiveModel::loop() {
         if (song != nullptr) {
           next->followed = song->keys;
           next->projects = projectsOf(*song, reader);
+          std::erase_if(sounds, [&](const auto& entry) { return next->projects.count(entry.first) == 0; });
+          for (const live::HostSeen& host : song->hosts) {
+            const auto project = next->projects.find(host.pid);
+            if (project == next->projects.end()) continue;
+            auto& known = sounds[host.pid];
+            if (known.project != project->second || known.directory != host.directory || known.media != host.media) {
+              known = {project->second, host.directory, host.media, {}};
+              for (const Track& track : project->second->tracks)
+                if (auto sound = TrackSound::of(*project->second, track, host)) known.tracks[track.id] = std::move(sound);
+            }
+            if (!known.tracks.empty()) next->sounds[host.pid] = known.tracks;
+          }
         }
       }
       if (next != nullptr || !requests.empty()) {

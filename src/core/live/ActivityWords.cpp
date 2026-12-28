@@ -21,18 +21,15 @@ namespace {
 
 constexpr std::size_t kMaxParts = 3;  // of one event: "New track Violas; tempo 92 BPM; ..."
 
-// Scripts that record one instrument after the other call every project and track "k". What
-// such a host is about is in its own name then.
-constexpr std::size_t kTellingName = 3;
-
+// What a host is about is in its own name when nothing in its project says so.
 std::string trackName(const Track& track) {
-  if (track.name.size() < kTellingName)
+  if (!saysSomething(track.name))
     if (const std::string part = identity().part; !part.empty()) return part;
   return track.name.empty() ? say("Track ", "Pista ") + track.id : track.name;
 }
 
 std::string projectName(const Project& project) {
-  if (project.name.size() < kTellingName)
+  if (!saysSomething(project.name))
     if (const std::string part = identity().part; !part.empty()) return part;
   return project.name;
 }
@@ -277,6 +274,8 @@ std::string pluginName(std::string_view pluginId) {
   const auto colon = pluginId.find(':');
   return std::string(colon == std::string_view::npos ? pluginId : pluginId.substr(colon + 1));
 }
+
+bool saysSomething(const std::string& name) { return name.size() >= 3; }
 
 std::string nameList(const std::vector<std::string>& names) {
   if (names.empty()) return {};

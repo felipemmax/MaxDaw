@@ -1,7 +1,9 @@
 #pragma once
 
 #include <functional>
+#include <cstdint>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -13,7 +15,8 @@ namespace maxdaw::ui {
 
 // Everything that happened to a song, newest at the bottom: what the agents did, what they
 // said, what the human wrote to them and what became of it. A line with something to listen to
-// plays it when it is clicked.
+// plays it when it is clicked. Of many small steps in a row the last ones are shown, and the others
+// when one asks for them: what is said must not get lost among them.
 class LiveFeed final : public juce::Component {
  public:
   LiveFeed();
@@ -36,8 +39,14 @@ class LiveFeed final : public juce::Component {
     juce::String below;  // small, under a message
     juce::String clock;
     int top = 0;
-    int height = 0;
+    int height = 0;  // 0: it is one of the steps that are folded away
     juce::TextLayout layout;
+  };
+  // Stands for steps that are folded away, by the time of the first.
+  struct Fold {
+    std::int64_t first = 0;
+    int count = 0;
+    int top = 0;
   };
   class Rows final : public juce::Component {
    public:
@@ -53,10 +62,13 @@ class LiveFeed final : public juce::Component {
   bool isAtEnd() const;
   void layOut(bool toEnd);
   const Row* rowAt(int y) const;
+  const Fold* foldAt(int y) const;
 
   juce::Viewport viewport_;
   Rows rows_{*this};
   std::vector<Row> all_;
+  std::vector<Fold> folds_;
+  std::set<std::int64_t> unfolded_;
   std::string shown_;
   std::vector<std::string> song_;  // its names
   std::string playing_;

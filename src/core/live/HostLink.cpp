@@ -21,6 +21,7 @@ namespace maxdaw::live {
 
 namespace {
 
+constexpr std::int64_t kLookForMediaEveryMs = 30000;  // its drive can come back
 constexpr int kLookMs = 500;
 constexpr auto kTick = std::chrono::milliseconds(250);       // with somebody watching
 constexpr auto kIdleTick = std::chrono::milliseconds(1000);  // without
@@ -37,6 +38,14 @@ constexpr std::int64_t kSaidBeforeMs = 15 * 60 * 1000;  // before there was a ho
 constexpr std::int64_t kAdoptForMs = 60000;
 constexpr std::int64_t kAdoptEveryMs = 2000;
 constexpr std::int64_t kNoVersion = std::numeric_limits<std::int64_t>::min();
+
+// What a host works on: its one instrument by the name that has in the project, for scripts call
+// their hosts after shorthands, else the part that the host's own name says.
+std::string workedOn(const Project* project, const Identity& who) {
+  if (who.part.empty()) return {};
+  if (project != nullptr && project->tracks.size() == 1 && saysSomething(project->tracks.front().name)) return project->tracks.front().name;
+  return who.part;
+}
 
 bool showsComments(const std::string& method) { return method == "comment.get" || method == "comment.list" || method == "comment.wait"; }
 bool answersComment(const std::string& method) { return method == "comment.reply" || method == "comment.resolve"; }
@@ -160,11 +169,24 @@ void HostLink::look() {
   now.sound = hooks_.hasSound();
   const std::string name = session_.project().name;
   bool copy = false;
+  now.mediaRoot = session_.mediaRoot();
+  bool media = nowMs() - mediaLookedAt_ >= kLookForMediaEveryMs;
   {
     const std::lock_guard<std::mutex> lock(mutex_);
     copy = seen_.project == nullptr || seen_.revision != now.revision;
+    media = media || copy || now.number != seen_.number || now.directory != seen_.directory || now.mediaRoot != seen_.mediaRoot;
+    now.media = seen_.media;
   }
   if (copy) now.project = std::make_shared<const Project>(session_.project());
+  // Only of one that has audio, for asking for the folder makes one; and not every time, for it can
+  // be on a drive that sleeps or is not there.
+  if (media) {
+    mediaLookedAt_ = nowMs();
+    const auto& tracks = session_.project().tracks;
+    const auto isAudio = [](const Clip& clip) { return clip.type == ClipType::Audio; };
+    const bool audio = std::any_of(tracks.begin(), tracks.end(), [&](const Track& track) { return std::any_of(track.clips.begin(), track.clips.end(), isAudio); });
+    now.media = audio ? session_.mediaDirectory() : std::filesystem::path();
+  }
   const std::lock_guard<std::mutex> lock(mutex_);
   if (!copy) now.project = seen_.project;
   // A project that gets a folder is still the one it was before; one that is saved to another
@@ -643,10 +665,12 @@ void HostLink::publish(bool ended) {
                  {"keys", who.keys},
                  {"title", who.title},
                  {"part", who.part},
+                 {"about", workedOn(seen.project.get(), who)},
                  {"song", who.song},
                  {"window", seen.window && !ended},
                  {"sound", seen.sound},
                  {"dir", files::toUtf8(seen.directory)},
+                 {"media", files::toUtf8(seen.media)},
                  {"number", seen.number},
                  {"agents", agents},
                  {"project", seen.project ? seen.project->name : std::string()},
@@ -655,10 +679,16 @@ void HostLink::publish(bool ended) {
   if (!before.empty()) status["before"] = before;
   if (!who.awaited.empty()) status["awaited"] = who.awaited;
   if (renderer_ != nullptr)
-    if (const ExportStatus status2 = renderer_->exportStatus(); status2.active)
-      status["export"] = {{"id", status2.id},           {"by", status2.byName},       {"byKind", status2.byKind},
-                          {"fraction", status2.fraction}, {"startBeat", status2.startBeat}, {"endBeat", status2.endBeat},
-                          {"beat", status2.beat},         {"message", status2.message}};
+    if (const ExportStatus status2 = renderer_->exportStatus(); status2.active) {
+      json exported = {{"id", status2.id},           {"by", status2.byName},       {"byKind", status2.byKind},
+                       {"fraction", status2.fraction}, {"startBeat", status2.startBeat}, {"endBeat", status2.endBeat},
+                       {"beat", status2.beat},         {"message", status2.message}};
+      if (const auto copy = recordings_.running()) {
+        exported.update({{"what", copy->what}, {"mix", copy->mix}, {"alone", copy->alone}, {"sounding", copy->sounding}, {"startSec", copy->startSec}, {"seconds", copy->seconds}});
+        if (!copy->id.empty()) exported["copy"] = copy->id;
+      }
+      status["export"] = std::move(exported);
+    }
   if (ended) status["ended"] = nowMs();
   // The project first: whoever sees that something was done finds it there.
   if (seen.project != nullptr && seen.revision != publishedRevision_ && (ended || nowMs() - projectWrittenAt_ >= kProjectEveryMs)) {

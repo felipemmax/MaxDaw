@@ -12,8 +12,9 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "" FORCE)
 endif()
 
-# Every executable (and the DLLs it needs) lands in <build>/bin.
-set(MAXDAW_BIN_DIR "${CMAKE_BINARY_DIR}/bin")
+# Every executable (and the DLLs it needs) lands in <build>/bin. Another folder leaves programs
+# alone that somebody is working with.
+set(MAXDAW_BIN_DIR "${CMAKE_BINARY_DIR}/bin" CACHE PATH "Where the programs are written")
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${MAXDAW_BIN_DIR}")
 foreach(cfg IN ITEMS DEBUG RELEASE RELWITHDEBINFO MINSIZEREL)
   set(CMAKE_RUNTIME_OUTPUT_DIRECTORY_${cfg} "${MAXDAW_BIN_DIR}")

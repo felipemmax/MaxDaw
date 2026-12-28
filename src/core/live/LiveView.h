@@ -36,7 +36,9 @@ struct Take {
   double peak = 0;       // linear; 0 = not known
   double startBeat = 0;  // of a recording
   double endBeat = 0;
+  double startSec = 0;   // where it begins, on the song's own clock
   bool alone = false;    // one instrument, or one part: it can be played together with others
+  bool growing = false;  // it is still being made: `file` gets longer, then its name ends in .wav
   std::string source;    // where the agent has it, or had it
 };
 
@@ -52,6 +54,8 @@ struct Doing {
   double startBeat = 0;  // of a recording, and where it is
   double endBeat = 0;
   double beat = 0;
+  std::vector<std::string> sounding;  // names of the tracks that are heard in it
+  Take take;  // of a recording: what there is of it so far; without an id there is no copy to listen to
 };
 
 struct HostSeen {
@@ -60,6 +64,7 @@ struct HostSeen {
   std::filesystem::path instances;  // where port and token are
   std::filesystem::path data;
   std::filesystem::path directory;  // of the project; empty: not saved
+  std::filesystem::path media;      // where the audio of its clips is, besides `directory`
   std::string project;
   int number = 0;  // which of the projects this host has had open: Session::projectNumber
   std::string part;
@@ -98,7 +103,8 @@ struct Song {
   std::vector<Take> parts;      // one of each name
   std::vector<Take> recordings;
   std::vector<Message> messages;  // oldest first
-  std::string saidText;  // what the agent said last, and when
+  std::string saidText;  // what the agent said last, what it said would come then, and when
+  std::string saidNext;
   std::int64_t saidAt = 0;
   int step = 0;
   int of = 0;

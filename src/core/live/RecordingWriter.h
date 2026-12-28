@@ -31,6 +31,18 @@ class RecordingWriter final : public RenderMonitor {
   void recordingAudio(const float* left, const float* right, int numSamples) override;
   void recordingEnds(const std::string& file) override;
 
+  // The export that is being made, for whoever wants to hear it meanwhile.
+  struct Running {
+    std::string id;  // of the copy: <id>.part while it grows, <id>.wav afterwards. Empty: there is none (yet)
+    std::string what;
+    bool mix = false;
+    bool alone = false;
+    std::vector<std::string> sounding;  // names of tracks
+    double startSec = 0;
+    double seconds = 0;
+  };
+  std::optional<Running> running() const;
+
   // Returns when what has ended so far is written.
   void flush();
   // What the last export to this file was, whether or not there is a copy of it.
@@ -49,6 +61,7 @@ class RecordingWriter final : public RenderMonitor {
     Recording recording;
     std::vector<float> samples;  // interleaved
     std::string file;
+    std::string id;
   };
   void push(Job job);
   void run();
@@ -60,6 +73,8 @@ class RecordingWriter final : public RenderMonitor {
   mutable std::mutex mutex_;
   std::condition_variable wake_;
   std::vector<About> past_;  // the last ones, the newest at the end
+  std::optional<Running> running_;
+  std::string begun_;  // the last copy that has some sound in its file
   std::vector<Job> queue_;
   bool busy_ = false;
   bool ending_ = false;

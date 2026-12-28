@@ -6,7 +6,9 @@
 #include "LiveTestSupport.h"
 #include "core/live/ActivityLog.h"
 #include "core/live/ActivityWords.h"
+#include "core/live/Instruments.h"
 #include "core/live/Language.h"
+#include "core/util/Files.h"
 
 using namespace maxdaw;
 using namespace maxdaw::test;
@@ -271,6 +273,57 @@ TEST_CASE("the window speaks the language it is told to", "[live]") {
   CHECK(live::say("section", "seção") == "seção");
   scope.speak("en-US");
   CHECK_FALSE(live::speaksPortuguese());
+}
+
+TEST_CASE("accented letters have a small and a capital form", "[files]") {
+  CHECK(files::lowerCase("CANÇÃO do Óscar 2") == "canção do óscar 2");
+  CHECK(files::upperCase("Percussão e metais") == "PERCUSSÃO E METAIS");
+  CHECK(files::upperCase("").empty());
+}
+
+TEST_CASE("an instrument is of the family that its name says", "[live]") {
+  using live::Family;
+  using live::familyOf;
+  CHECK(familyOf("Violas") == Family::Strings);
+  CHECK(familyOf("Violas suaves") == Family::Strings);
+  CHECK(familyOf("Contrabaixos, graves") == Family::Strings);
+  CHECK(familyOf("Viola caipira") == Family::Plucked);
+  CHECK(familyOf("VIOLÃO de aço") == Family::Plucked);
+  CHECK(familyOf("Baixo elétrico") == Family::Bass);
+  CHECK(familyOf("Sub 808") == Family::Bass);
+  CHECK(familyOf("Oboé") == Family::Woodwinds);
+  CHECK(familyOf("Trumpets Legato (long)") == Family::Brass);
+  CHECK(familyOf("Órgão") == Family::Keys);
+  CHECK(familyOf("Coro feminino") == Family::Voices);
+  CHECK(familyOf("Tambores graves") == Family::Percussion);
+  CHECK(familyOf("Pratos a dois") == Family::Percussion);
+  CHECK(familyOf("Riser") == Family::Effects);
+  // What a voice or another instrument is called too.
+  CHECK(familyOf("Tenor Sax") == Family::Woodwinds);
+  CHECK(familyOf("Tenor") == Family::Voices);
+  CHECK(familyOf("Bass Trombone") == Family::Brass);
+  CHECK(familyOf("Bass Clarinet") == Family::Woodwinds);
+  CHECK(familyOf("Bass Drum") == Family::Percussion);
+  CHECK(familyOf("Bass Guitar") == Family::Bass);
+  CHECK(familyOf("Double Bass") == Family::Strings);
+  CHECK(familyOf("Celli") == Family::Strings);
+  CHECK(familyOf("Corno inglês") == Family::Woodwinds);
+  CHECK(familyOf("Cor anglais") == Family::Woodwinds);
+  CHECK(familyOf("Lead Guitar") == Family::Plucked);
+  CHECK(familyOf("Lead Vocals") == Family::Voices);
+  CHECK(familyOf("Acordeom") == Family::Keys);
+  CHECK(familyOf("Zabumba") == Family::Percussion);
+  CHECK(familyOf("Chimbau") == Family::Percussion);
+  // The first word that says it counts, and only where a word begins.
+  CHECK(familyOf("01 - Pad das cordas") == Family::Synths);
+  CHECK(familyOf("Subida") == Family::Other);
+  CHECK(familyOf("k") == Family::Other);
+  CHECK(familyOf("") == Family::Other);
+
+  LiveScope scope;
+  CHECK(live::familyName(Family::Strings) == "Strings");
+  scope.speak("pt");
+  CHECK(live::familyName(Family::Percussion) == "Percussão");
 }
 
 TEST_CASE("names, times and bars are said as people say them", "[live]") {

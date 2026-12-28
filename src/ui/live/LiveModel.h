@@ -12,6 +12,7 @@
 #include <juce_events/juce_events.h>
 
 #include "core/live/LiveView.h"
+#include "ui/live/TrackSound.h"
 
 namespace maxdaw::ui {
 
@@ -24,6 +25,8 @@ class LiveModel final : private juce::AsyncUpdater {
     live::View view;
     std::vector<std::string> followed;  // the keys of the song that was followed then
     Projects projects;                  // of that song: one for each of its parts
+    // What there is to hear in the projects themselves: the tracks made of audio, by their id.
+    std::map<long long, std::map<std::string, std::shared_ptr<const TrackSound>>> sounds;
   };
 
   LiveModel();

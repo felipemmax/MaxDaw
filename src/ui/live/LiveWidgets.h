@@ -8,46 +8,33 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include "core/live/LiveView.h"
-#include "ui/live/LiveModel.h"
 #include "ui/live/TakePlayer.h"
 
 namespace maxdaw::ui {
 
-// "Recordings" with a loudspeaker, crossed out when they are not to be heard.
-class SoundButton final : public juce::Button {
+// Turns something on or off, with a lamp that is lit while it is on.
+class LampButton final : public juce::Button {
  public:
-  SoundButton();
+  struct Words {
+    juce::String on;  // what it says when the mouse is over it
+    juce::String off;
+  };
+  LampButton(const juce::String& text, juce::Colour colour, Words words);
   void setOn(bool on);
   bool isOn() const { return on_; }
+  // Something is heard through it at this moment: the lamp beats.
+  void setBusy(bool busy);
+  int widthNeeded() const;
 
  private:
   void paintButton(juce::Graphics&, bool highlighted, bool down) override;
+  const juce::Colour colour_;
+  const Words words_;
   bool on_ = false;
+  bool busy_ = false;
 };
 
-// What is being done to the song at this moment, in large letters, how far it is, the step the
-// agent says it is at, and what else runs side by side.
-class NowPanel final : public juce::Component {
- public:
-  void show(const live::Song* song, const LiveModel::Snapshot& snapshot);
-  const juce::String& headline() const { return headline_; }
-  const juce::String& detail() const { return detail_; }
-  // With less than that it says how much more goes on instead of what.
-  int heightNeeded() const;
-  int leastHeight() const;
-  void paint(juce::Graphics&) override;
-
- private:
-  juce::String headline_;
-  juce::String detail_;
-  juce::String said_;
-  juce::StringArray others_;
-  double fraction_ = -1;
-  bool working_ = false;
-  bool recording_ = false;
-};
-
-// Names in a row that wrap around; clicking one chooses it: the songs, the finished parts.
+// Names in a row that wrap around; clicking one chooses it: the songs.
 // Those for which its height has no room are behind a last one, "+3", that opens a menu. It has
 // the lamp when one of them does.
 class ChipRow final : public juce::Component {
@@ -59,9 +46,9 @@ class ChipRow final : public juce::Component {
     bool lamp = false;  // something goes on there
     bool operator==(const Chip&) const = default;
   };
-  explicit ChipRow(bool playable) : playable_(playable) {}
   void show(const juce::String& caption, std::vector<Chip> chips);
   bool isEmpty() const { return chips_.empty(); }
+  const std::vector<Chip>& chips() const { return chips_; }
   int heightFor(int width) const;  // for all of them
   static int heightOfRows(int rows);
   static int rowsIn(int height);
@@ -85,7 +72,6 @@ class ChipRow final : public juce::Component {
     std::string id;  // empty: the rest
     juce::Rectangle<int> box;
   };
-  const bool playable_;
   juce::String caption_;
   std::vector<Chip> chips_;
   std::optional<Pressed> pressed_;

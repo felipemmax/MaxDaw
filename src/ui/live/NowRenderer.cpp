@@ -13,6 +13,7 @@
 
 #include "core/commands/CommandError.h"
 #include "core/live/Language.h"
+#include "core/model/TempoMap.h"
 #include "core/rpc/InstanceDiscovery.h"
 #include "core/rpc/RpcClient.h"
 #include "core/util/DetachedProcess.h"
@@ -31,6 +32,10 @@ constexpr auto kStartWithin = std::chrono::minutes(5);  // sample players load b
 constexpr int kConnectMs = 1000;  // cannot be cancelled
 constexpr int kAuthMs = 5000;
 constexpr double kSpareGb = 4.0;  // that has to stay free besides what the instruments take
+constexpr double kSpareForTracksGb = 2.0;
+constexpr double kSpareOnDiskGb = 10.0;
+constexpr double kGb = 1024.0 * 1024.0 * 1024.0;
+constexpr double kFrameGb = 2 * 4 / kGb;
 
 struct Cancelled {};
 
@@ -45,12 +50,29 @@ void removeSoon(const std::filesystem::path& file) {
     std::this_thread::sleep_for(std::chrono::milliseconds(30));
 }
 
-// The versions of before: each is as large as a mix. One that plays goes with the next.
+// How much the plugins of a project take, by the host that has them loaded.
+double usedByHost(const live::HostSeen& host) {
+  double used = 0;
+#if defined(_WIN32)
+  if (const HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, FALSE, static_cast<DWORD>(host.pid)); process != nullptr) {
+    PROCESS_MEMORY_COUNTERS counters{};
+    if (GetProcessMemoryInfo(process, &counters, sizeof(counters)) != 0) used = static_cast<double>(counters.WorkingSetSize);
+    CloseHandle(process);
+  }
+#else
+  juce::ignoreUnused(host);
+#endif
+  return used / kGb;
+}
+
+// The versions of before: each is as large as a mix. One that plays goes with the next. The tracks
+// of a version are called like it.
 void removeAllBut(const std::filesystem::path& file) {
   std::error_code ec;
   for (std::filesystem::directory_iterator it(listenDirectory(), ec), end; !ec && it != end; it.increment(ec)) {
     std::error_code ignored;
-    if (files::toUtf8(it->path().filename()).rfind(kPrefix, 0) == 0 && it->path() != file) std::filesystem::remove_all(it->path(), ignored);
+    const std::string name = files::toUtf8(it->path().filename());
+    if (name.starts_with(kPrefix) && !name.starts_with(files::toUtf8(file.stem()))) std::filesystem::remove_all(it->path(), ignored);
   }
 }
 
@@ -107,14 +129,7 @@ juce::String NowRenderer::memoryProblem(const live::HostSeen& host, const Projec
   MEMORYSTATUSEX memory{};
   memory.dwLength = sizeof(memory);
   if (GlobalMemoryStatusEx(&memory) == 0) return {};
-  double used = 0;
-  if (const HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, FALSE, static_cast<DWORD>(host.pid)); process != nullptr) {
-    PROCESS_MEMORY_COUNTERS counters{};
-    if (GetProcessMemoryInfo(process, &counters, sizeof(counters)) != 0) used = static_cast<double>(counters.WorkingSetSize);
-    CloseHandle(process);
-  }
-  constexpr double kGb = 1024.0 * 1024.0 * 1024.0;
-  const double needed = used / kGb + kSpareGb;
+  const double needed = usedByHost(host) + kSpareGb;
   const double free = static_cast<double>(memory.ullAvailPhys) / kGb;
   if (free >= needed) return {};
   return speak("Not enough memory to load the instruments a second time: ", "Falta memória para carregar os instrumentos outra vez: ") + juce::String(free, 1) +
@@ -123,6 +138,30 @@ juce::String NowRenderer::memoryProblem(const live::HostSeen& host, const Projec
   juce::ignoreUnused(host, project);
   return {};
 #endif
+}
+
+bool NowRenderer::canHaveTracks(const live::HostSeen& host, const Project& project) {
+  std::size_t tracks = 0;
+  double seconds = 0;
+  for (const Track& track : project.tracks) {
+    if (!track.clips.empty()) ++tracks;
+    for (const Clip& clip : track.clips) seconds = std::max(seconds, beatsToSeconds(project, clip.end()));
+  }
+  if (tracks < 2) return false;
+  // All of them are in memory until they are written.
+  const double needed = static_cast<double>(project.tracks.size()) * seconds * project.sampleRate * kFrameGb;
+#if defined(_WIN32)
+  MEMORYSTATUSEX memory{};
+  memory.dwLength = sizeof(memory);
+  // Besides the instruments, which are still there then.
+  const double instruments = usesPlugins(project) ? usedByHost(host) : 0.0;
+  if (GlobalMemoryStatusEx(&memory) == 0 || static_cast<double>(memory.ullAvailPhys) / kGb < 1.3 * needed + instruments + kSpareForTracksGb) return false;
+#else
+  juce::ignoreUnused(host);
+#endif
+  std::error_code ec;
+  const auto space = std::filesystem::space(live::directory(), ec);
+  return !ec && static_cast<double>(space.available) / kGb >= needed + kSpareOnDiskGb;
 }
 
 void NowRenderer::removeOld() {
@@ -134,7 +173,7 @@ void NowRenderer::removeOld() {
   }
 }
 
-void NowRenderer::start(const live::HostSeen& host, const juce::String& title) {
+void NowRenderer::start(const live::HostSeen& host, const juce::String& title, bool tracks) {
   if (isAtWork()) return;
   if (thread_.joinable()) thread_.join();
   cancelled_ = false;
@@ -144,7 +183,7 @@ void NowRenderer::start(const live::HostSeen& host, const juce::String& title) {
     status_.running = true;
     status_.text = speak("Copying the project", "Copiando o projeto");
   }
-  thread_ = std::thread([this, host, title] { run(host, title); });
+  thread_ = std::thread([this, host, title, tracks] { run(host, title, tracks); });
 }
 
 void NowRenderer::cancel() {
@@ -162,6 +201,7 @@ void NowRenderer::taken() {
   const std::lock_guard<std::mutex> lock(mutex_);
   status_.error.clear();
   status_.take.reset();
+  status_.tracks.clear();
 }
 
 void NowRenderer::say(const juce::String& text, double fraction) {
@@ -170,7 +210,7 @@ void NowRenderer::say(const juce::String& text, double fraction) {
   status_.fraction = fraction;
 }
 
-void NowRenderer::run(live::HostSeen host, juce::String title) {
+void NowRenderer::run(live::HostSeen host, juce::String title, bool tracks) {
   const auto pause = [&](std::chrono::milliseconds time) {
     for (auto left = time; left > std::chrono::milliseconds(0) && !cancelled(); left -= kPoll) std::this_thread::sleep_for(std::min(left, std::chrono::milliseconds(kPoll)));
     if (cancelled()) throw Cancelled{};
@@ -179,6 +219,7 @@ void NowRenderer::run(live::HostSeen host, juce::String title) {
   const std::filesystem::path file = listenDirectory() / files::fromUtf8(files::toUtf8(folder.filename()) + ".wav");
   const std::filesystem::path data = listenDirectory() / "data";
   std::optional<live::Take> take;
+  std::map<std::string, live::Take> parts;
   juce::String error;
   try {
     // --- the copy ---
@@ -239,7 +280,9 @@ void NowRenderer::run(live::HostSeen host, juce::String title) {
     renderer.giveUpWhen([this] { return cancelled(); });
     renderer.connect(info->port, info->token, kConnectMs, kAuthMs);
     say(speak("Rendering", "Renderizando"), 0);
-    const json result = renderer.call("render", {{"file", files::toUtf8(file)}, {"analyze", false}, {"bitDepth", 32}}, 0,
+    json request = {{"file", files::toUtf8(file)}, {"analyze", false}, {"bitDepth", 32}};
+    if (tracks) request["tracks"] = json::array({"*"});
+    const json result = renderer.call("render", request, 0,
                                       [&](double fraction, const std::string&) { say(speak("Rendering", "Renderizando"), fraction); });
     live::Take done;
     done.kind = live::Take::Kind::Mix;
@@ -248,6 +291,14 @@ void NowRenderer::run(live::HostSeen host, juce::String title) {
     done.at = at;
     done.file = file;
     done.seconds = live::valueOr(result, "durationSec", 0.0);
+    for (const auto& [track, path] : live::valueOr(result, "stems", std::map<std::string, std::string>())) {
+      live::Take part = done;
+      part.kind = live::Take::Kind::Part;
+      part.id = done.id + ":" + track;
+      part.file = files::fromUtf8(path);
+      part.alone = true;
+      parts[track] = std::move(part);
+    }
     take = std::move(done);
   } catch (const Cancelled&) {
   } catch (const CommandError& failure) {
@@ -259,17 +310,23 @@ void NowRenderer::run(live::HostSeen host, juce::String title) {
     const std::lock_guard<std::mutex> lock(mutex_);
     child_.reset();
   }
-  if (take && !cancelled())
-    removeAllBut(file);  // the copy of the project too
-  else
-    removeSoon(file);
   std::error_code ec;
+  if (take && !cancelled()) {
+    removeAllBut(file);  // the copy of the project too
+  } else {
+    // What a MaxDaw had begun that was ended in the middle of it: the file and those of its tracks.
+    std::vector<std::filesystem::path> begun;
+    for (std::filesystem::directory_iterator it(listenDirectory(), ec), end; !ec && it != end; it.increment(ec))
+      if (it->path() != folder && files::toUtf8(it->path().filename()).starts_with(files::toUtf8(folder.filename()))) begun.push_back(it->path());
+    for (const std::filesystem::path& each : begun) removeSoon(each);
+  }
   std::filesystem::remove_all(folder, ec);
   const std::lock_guard<std::mutex> lock(mutex_);
   status_ = {};
   if (cancelled()) return;
   status_.error = error;
   status_.take = std::move(take);
+  status_.tracks = std::move(parts);
 }
 
 }  // namespace maxdaw::ui

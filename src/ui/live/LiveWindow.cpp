@@ -10,8 +10,8 @@
 
 #include "core/live/LiveFolder.h"
 #include "core/util/AppPaths.h"
-#include "ui/Theme.h"
 #include "ui/live/LiveComponent.h"
+#include "ui/live/LiveLook.h"
 #include "ui/util/UiText.h"
 
 namespace maxdaw {
@@ -34,7 +34,7 @@ bool screenIsTaken() {
 class LiveWindow final : public juce::DocumentWindow {
  public:
   LiveWindow(const juce::File& program, bool automatic, std::unique_ptr<juce::InterProcessLock> lock, std::function<void()> done)
-      : juce::DocumentWindow("MaxDaw Live", theme::background, juce::DocumentWindow::allButtons), lock_(std::move(lock)), done_(std::move(done)) {
+      : juce::DocumentWindow("MaxDaw Live", look::night, juce::DocumentWindow::allButtons), lock_(std::move(lock)), done_(std::move(done)) {
     live::writeViewer(live::settings().sound);
     setUsingNativeTitleBar(true);
     ui::LiveComponent::Options options;
@@ -49,6 +49,7 @@ class LiveWindow final : public juce::DocumentWindow {
     };
     content->onTitle = [this](const juce::String& song) { setName(song.isEmpty() ? juce::String("MaxDaw Live") : song + " - MaxDaw Live"); };
     content->onAlwaysOnTop = [this](bool onTop) { setAlwaysOnTop(onTop); };
+    content_ = content.get();
     setContentOwned(content.release(), true);
     setResizable(true, false);
     setResizeLimits(kLeastWidth, kLeastHeight, 10000, 10000);
@@ -68,6 +69,8 @@ class LiveWindow final : public juce::DocumentWindow {
 
   ~LiveWindow() override {
     clearContentComponent();
+    // A version of now with each instrument by itself takes gigabytes, and nobody plays it any more.
+    ui::NowRenderer::removeOld();
     live::removeViewer();
   }
 
@@ -82,13 +85,14 @@ class LiveWindow final : public juce::DocumentWindow {
       live::changeSettings([&](live::Settings& settings) {
         settings.bounds = bounds;
         if (closedAt > 0) settings.closedAt = closedAt;
-      });
+      }, content_->settings());
     } catch (const std::exception&) {
       // It comes up where it was before.
     }
   }
 
  private:
+  ui::LiveComponent* content_ = nullptr;  // as long as the window
   std::unique_ptr<juce::InterProcessLock> lock_;
   std::function<void()> done_;
 };

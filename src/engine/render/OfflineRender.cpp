@@ -249,7 +249,9 @@ OfflineRenderOutput renderOffline(const OfflineRenderInput& input) {
     return buffer;
   };
   output.mix = cut(mixLeft, mixRight, latency);
-  for (const auto& [index, stem] : tap.stems) output.stems[index] = cut(stem.left, stem.right, graph.trackLatency(index));
+  // Each goes as soon as it is cut: of many tracks there is hardly room for two of each.
+  for (auto stem = tap.stems.begin(); stem != tap.stems.end(); stem = tap.stems.erase(stem))
+    output.stems[stem->first] = cut(stem->second.left, stem->second.right, graph.trackLatency(stem->first));
   return output;
 }
 

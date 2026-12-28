@@ -8,7 +8,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
-#include "UiTestSupport.h"
+#include "LiveUiSupport.h"
 #include "core/LiveTestSupport.h"
 #include "core/Version.h"
 #include "core/live/LiveView.h"
@@ -32,437 +32,6 @@ using namespace maxdaw::ui;
 using Catch::Approx;
 
 namespace fs = std::filesystem;
-
-namespace {
-
-using Kind = live::Take::Kind;
-
-struct LiveUi {
-  WindowFixture::OwnDesktop ownDesktop;
-  juce::ScopedJuceInitialiser_GUI gui;
-  LiveScope live;
-};
-
-juce::String utf8(const char* text) {
-  return juce::String::fromUTF8(text);
-}
-
-// --- sound ---
-
-using Wave = std::function<float(double seconds, int channel)>;
-
-Wave steady(float level) {
-  return [level](double, int) { return level; };
-}
-
-fs::path writeSound(const fs::path& file, double seconds, const Wave& wave, int channels = 1,
-                    double rate = 48000) {
-  files::createDirectories(file.parent_path());
-  std::unique_ptr<juce::OutputStream> stream =
-      juce::File(toJuce(files::toUtf8(file))).createOutputStream();
-  auto writer = juce::WavAudioFormat().createWriterFor(stream, juce::AudioFormatWriterOptions()
-                                                                   .withSampleRate(rate)
-                                                                   .withNumChannels(channels)
-                                                                   .withBitsPerSample(16));
-  REQUIRE(writer != nullptr);
-  juce::AudioBuffer<float> sound(channels, static_cast<int>(std::lround(seconds * rate)));
-  for (int channel = 0; channel < channels; ++channel)
-    for (int i = 0; i < sound.getNumSamples(); ++i)
-      sound.setSample(channel, i, wave(i / rate, channel));
-  REQUIRE(writer->writeFromAudioSampleBuffer(sound, 0, sound.getNumSamples()));
-  return file;
-}
-
-live::Take takeOf(const std::string& id, const fs::path& file, Kind kind = Kind::Mix) {
-  live::Take take;
-  take.kind = kind;
-  take.id = id;
-  take.what = id;
-  take.at = live::nowMs();
-  take.file = file;
-  return take;
-}
-
-TakePlayer::Item itemOf(const live::Take& take) {
-  return {take.id, toJuce("the " + take.what), {take}, true};
-}
-
-// A player and what its sound device would get.
-struct Ear {
-  static constexpr int kBlock = 480;
-
-  TakePlayer player{false};
-  std::vector<float> left;
-  std::vector<float> right;
-  std::vector<std::string> ids;  // of all that was played, in turn
-
-  void listen() {
-    float l[kBlock];
-    float r[kBlock];
-    float* const channels[] = {l, r};
-    const double before = player.state().position;
-    player.pull(channels, 2, kBlock);
-    const TakePlayer::State state = player.state();
-    if (!state.id.empty() && (ids.empty() || ids.back() != state.id)) ids.push_back(state.id);
-    // The file is read by a thread of its own: a block can be there in part, or not yet.
-    const auto count =
-        std::clamp<long>(std::lround((state.position - before) * TakePlayer::kRate), 0, kBlock);
-    left.insert(left.end(), l, l + count);
-    right.insert(right.end(), r, r + count);
-  }
-  void until(const std::function<bool()>& done,
-             std::source_location from = std::source_location::current()) {
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-    while (!done()) {
-      if (std::chrono::steady_clock::now() > deadline)
-        FAIL("what line " << from.line() << " listens for did not happen");
-      const std::size_t before = left.size();
-      listen();
-      if (left.size() == before) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
-  }
-  void untilPlaying(const std::string& id,
-                    std::source_location from = std::source_location::current()) {
-    INFO(id);
-    until([&] { return player.state().id == id && player.state().length > 0; }, from);
-  }
-  void untilSilent(std::source_location from = std::source_location::current()) {
-    until([&] { return player.state().id.empty(); }, from);
-  }
-  // The next `seconds` of sound, and nothing of what was before.
-  void hear(double seconds, std::source_location from = std::source_location::current()) {
-    left.clear();
-    right.clear();
-    until([&] { return static_cast<double>(left.size()) >= seconds * TakePlayer::kRate; }, from);
-  }
-  float at(double seconds) const {
-    return left.at(static_cast<std::size_t>(seconds * TakePlayer::kRate));
-  }
-  float rightAt(double seconds) const {
-    return right.at(static_cast<std::size_t>(seconds * TakePlayer::kRate));
-  }
-};
-
-// --- the mouse ---
-
-juce::MouseEvent mouseAt(juce::Component& target, juce::Point<int> at, juce::Point<int> pressed) {
-  return {juce::Desktop::getInstance().getMainMouseSource(),
-          at.toFloat(),
-          juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier),
-          juce::MouseInputSource::defaultPressure,
-          juce::MouseInputSource::defaultOrientation,
-          juce::MouseInputSource::defaultRotation,
-          juce::MouseInputSource::defaultTiltX,
-          juce::MouseInputSource::defaultTiltY,
-          &target,
-          &target,
-          juce::Time::getCurrentTime(),
-          pressed.toFloat(),
-          juce::Time::getCurrentTime(),
-          1,
-          at != pressed};
-}
-
-void clickAt(juce::Component& target, juce::Point<int> at) {
-  target.mouseDown(mouseAt(target, at, at));
-  target.mouseUp(mouseAt(target, at, at));
-}
-
-// The second half of a double click, wherever the first one was.
-void clickAgainAt(juce::Component& target, juce::Point<int> at) {
-  const juce::MouseEvent one = mouseAt(target, at, at);
-  const juce::MouseEvent two{one.source,        one.position,    one.mods,           one.pressure,
-                             one.orientation,   one.rotation,    one.tiltX,          one.tiltY,
-                             one.eventComponent, one.originalComponent, one.eventTime, one.mouseDownPosition,
-                             one.mouseDownTime, 2,               false};
-  target.mouseDown(two);
-  target.mouseUp(two);
-}
-
-void drag(juce::Component& target, juce::Point<int> from, juce::Point<int> to) {
-  target.mouseDown(mouseAt(target, from, from));
-  target.mouseDrag(mouseAt(target, to, from));
-  target.mouseUp(mouseAt(target, to, from));
-}
-
-// Where the mouse becomes a hand, along the line `from`..`to`: the middle of each such place.
-std::vector<juce::Point<int>> hands(juce::Component& target, juce::Point<int> from,
-                                    juce::Point<int> to) {
-  std::vector<juce::Point<int>> found;
-  const int steps = std::max(std::abs(to.x - from.x), std::abs(to.y - from.y));
-  int first = -1;
-  const auto point = [&](int step) { return from + (to - from) * step / std::max(1, steps); };
-  for (int step = 0; step <= steps + 1; ++step) {
-    bool hand = false;
-    if (step <= steps) {
-      target.mouseMove(mouseAt(target, point(step), point(step)));
-      hand = target.getMouseCursor() == juce::MouseCursor::PointingHandCursor;
-    }
-    if (hand && first < 0) first = step;
-    if (!hand && first >= 0) {
-      found.push_back(point((first + step - 1) / 2));
-      first = -1;
-    }
-  }
-  return found;
-}
-
-std::vector<juce::Point<int>> chipsIn(ChipRow& row) {
-  return hands(row, {0, 12}, {row.getWidth(), 12});
-}
-
-// Like WindowFixture::waitFor, for what a test can go on without: false after three seconds.
-bool soon(const std::function<bool()>& done) {
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
-  WindowFixture::waitFor([&] { return done() || std::chrono::steady_clock::now() > deadline; });
-  return done();
-}
-
-// --- songs, as LiveReader makes them of the files ---
-
-// One beat is one second: `beats` of music in a project with one track.
-Project oneTrack(const std::string& project, const std::string& track, double beats) {
-  Project out = smallProject(project);
-  out.tempo = {{0, 60}};
-  addNotes(out, addTrack(out, track), 0, beats, static_cast<int>(beats));
-  return out;
-}
-
-struct Scene {
-  live::Song song;
-  LiveModel::Snapshot snapshot;
-
-  Scene() {
-    song.keys = {"song:samuel"};
-    song.title = "Samuel";
-    song.lastWork = live::nowMs();
-  }
-  // A host that has worked after all the others.
-  live::HostSeen& add(long long pid, const std::string& part, Project project) {
-    live::HostSeen host;
-    host.pid = pid;
-    host.instance = part.empty() ? "estudio" : "ni-samuel-" + part;
-    host.part = part;
-    host.project = project.name;
-    host.running = true;
-    host.lastWork = live::nowMs();
-    snapshot.projects[pid] = std::make_shared<const Project>(std::move(project));
-    return *song.hosts.insert(song.hosts.begin(), std::move(host));
-  }
-  live::FeedLine& tell(const std::string& kind, const std::string& text,
-                       const std::string& by = "opus") {
-    live::FeedLine line;
-    line.at = live::nowMs();
-    line.kind = kind;
-    line.by = by;
-    line.text = text;
-    return song.feed.emplace_back(std::move(line));
-  }
-};
-
-std::vector<std::string> namesOf(const LivePicture& picture) {
-  std::vector<std::string> names;
-  for (const auto& lane : picture.lanes())
-    names.push_back(toStd(lane.name));
-  return names;
-}
-
-// Where things are in a LivePicture of 32 seconds, eight bars of oneTrack(): in front are the
-// names, 132 wide, with an arrow at the end of those that can be heard.
-constexpr int kNames = 132;
-constexpr int kPictureWidth = kNames + 8 * 40 + 6;
-constexpr int kRuler = 20;
-constexpr int kLane = 40;
-int heightOf(int lanes) {
-  return kRuler + lanes * kLane;
-}
-int laneMiddle(const LivePicture& picture, int lane) {
-  const int height = std::clamp(
-      (picture.getHeight() - kRuler) / std::max(1, static_cast<int>(picture.lanes().size())), 22,
-      64);
-  return kRuler + lane * height + height / 2;
-}
-juce::Point<int> inBar(const LivePicture& picture, int bar, int lane) {
-  return {kNames + static_cast<int>((bar - 0.5) * (picture.getWidth() - kNames - 6) / 8),
-          laneMiddle(picture, lane)};
-}
-juce::Point<int> onName(const LivePicture& picture, int lane) {
-  return {40, laneMiddle(picture, lane)};
-}
-juce::Point<int> onArrow(const LivePicture& picture, int lane) {
-  return {kNames - 9, laneMiddle(picture, lane)};
-}
-
-// What the component looks like. Drawn without the graphics card, which takes its time.
-juce::Image imageOf(juce::Component& component) {
-  juce::Image image(juce::Image::ARGB, component.getWidth(), component.getHeight(), true,
-                    juce::SoftwareImageType());
-  juce::Graphics g(image);
-  component.paintEntireComponent(g, true);
-  return image;
-}
-
-int countPixels(const juce::Image& image, juce::Rectangle<int> area,
-                const std::function<bool(juce::Colour)>& matches) {
-  int count = 0;
-  for (int y = area.getY(); y < area.getBottom(); ++y)
-    for (int x = area.getX(); x < area.getRight(); ++x)
-      count += matches(image.getPixelAt(x, y)) ? 1 : 0;
-  return count;
-}
-
-// --- the live folder ---
-
-// A host of an agent's and its project, as the files it keeps there.
-struct HostFiles {
-  json status;
-  Project project;
-
-  HostFiles(long long pid, const live::Identity& who, Project shown,
-            std::int64_t lastWork = live::nowMs())
-      : status(hostStatus(pid, who, lastWork)), project(std::move(shown)) {
-    status["project"] = project.name;
-  }
-  // It runs as long as the test does. Only one of them can.
-  HostFiles& running() {
-    status["pid"] = currentProcessId();
-    status["startedAt"] = processStartTime(currentProcessId());
-    return *this;
-  }
-  HostFiles& did(const std::string& kind, const std::string& text,
-                 std::int64_t at = live::nowMs()) {
-    status["log"]["events"].push_back(
-        {{"at", at}, {"kind", kind}, {"by", "opus"}, {"byKind", "agent"}, {"text", text}});
-    return *this;
-  }
-  HostFiles& does(const std::string& text, double fraction = -1) {
-    status["log"]["running"].push_back({{"command", "track.setInstrument"},
-                                        {"text", text},
-                                        {"by", "opus"},
-                                        {"since", live::nowMs()},
-                                        {"fraction", fraction}});
-    return *this;
-  }
-  HostFiles& works(std::int64_t at = live::nowMs()) {
-    status["log"]["lastAgentWork"] = at;
-    return *this;
-  }
-  void write() const {
-    live::writeObject(live::directory() / "projects" /
-                          (std::to_string(status.at("pid").get<long long>()) + ".json"),
-                      {{"revision", 1}, {"project", projectToJson(project)}});
-    writeHost(status);
-  }
-};
-
-// What RecordingWriter leaves there. Returns the id of the take.
-std::string record(const live::Identity& who, const std::string& what, double seconds,
-                   bool mix = false, std::int64_t at = live::nowMs(), bool wholePart = false) {
-  const std::string id = live::newId();
-  writeSound(live::recordingsDirectory() / (id + ".wav"), seconds, steady(0.25f), 1, 8000);
-  live::writeObject(live::recordingsDirectory() / (id + ".json"), {{"at", at},
-                                                                   {"by", "opus"},
-                                                                   {"keys", who.keys},
-                                                                   {"title", who.title},
-                                                                   {"what", what},
-                                                                   {"mix", mix},
-                                                                   {"audio", id + ".wav"},
-                                                                   {"alone", wholePart},
-                                                                   {"startBeat", 0},
-                                                                   {"endBeat", wholePart ? 32 : 0},
-                                                                   {"seconds", seconds}});
-  return id;
-}
-
-// What `live.say --part` or `--mix` does.
-std::string handOver(const live::Identity& who, const std::string& part, const fs::path& audio) {
-  live::Said said;
-  said.by = "opus";
-  said.keys = who.keys;
-  said.title = who.title;
-  said.part = part;
-  said.mix = part.empty();
-  return live::tell(said, audio).id;
-}
-
-struct LiveWindowFixture : LiveUi {
-  live::Identity violinos = live::identityFromNames("ni-samuel-violinos", {});
-  live::Identity violas = live::identityFromNames("ni-samuel-violas", {});
-  live::Identity refrao = live::identityFromNames("default", "Refrão");
-  std::unique_ptr<LiveComponent> window;
-  juce::String title;
-  int shown = 0;
-  std::vector<bool> onTop;
-  bool quiet = false;
-
-  LiveWindowFixture() { UiSettings().setUserName("Félix"); }
-  ~LiveWindowFixture() {
-    window.reset();
-    std::error_code ec;
-    fs::remove(appDataDirectory() / "ui.json", ec);
-  }
-
-  LiveComponent& open() {
-    LiveComponent::Options options;
-    options.program =
-        juce::File(toJuce(files::toUtf8(live.outside() / "maxdaw-host.exe")));  // there is none
-    options.sound = false;
-    options.quiet = [this] { return quiet; };
-    window = std::make_unique<LiveComponent>(std::move(options));
-    window->onTitle = [this](const juce::String& song) { title = song; };
-    window->onShow = [this] { ++shown; };
-    window->onAlwaysOnTop = [this](bool on) { onTop.push_back(on); };
-    return *window;
-  }
-  // Opens it and waits until it shows the song.
-  LiveComponent& openWith(const std::string& song) {
-    open();
-    waitForSong(song);
-    return *window;
-  }
-  std::string shownSong() const {
-    return window->song() == nullptr ? std::string() : window->song()->title;
-  }
-  void waitForSong(const std::string& song) {
-    INFO(song);
-    waitFor([&] { return shownSong() == song; });
-  }
-  static void waitFor(const std::function<bool()>& done,
-                      std::source_location from = std::source_location::current()) {
-    WindowFixture::waitFor(done, from);
-  }
-
-  // The window has read what the folder holds now, and done what was asked of it so far.
-  void waitUntilRead() {
-    const int before = shown;
-    live::request({{"do", "show"}});
-    waitFor([&] { return shown > before; });
-  }
-
-  std::string playing() const { return window->player().state().id; }
-  template <typename Type>
-  Type& only(const std::function<bool(Type&)>& matches = {}) {
-    auto* found = WindowFixture::find<Type>(*window, matches);
-    REQUIRE(found != nullptr);
-    return *found;
-  }
-  ChipRow& songChips() { return only<ChipRow>(); }
-  ChipRow& partChips() {
-    return only<ChipRow>([this](ChipRow& row) { return &row != &songChips(); });
-  }
-  juce::Button& button(const char* text) { return WindowFixture::button(*window, utf8(text)); }
-  void waitForButton(const char* text) {
-    waitFor([&] {
-      return WindowFixture::find<juce::Button>(*window, [&](juce::Button& each) {
-               return each.getButtonText() == utf8(text);
-             }) != nullptr;
-    });
-  }
-  void press(const char* text) { WindowFixture::click(*window, utf8(text)); }
-  void type(const char* text) { window->messageField().insertTextAtCaret(utf8(text)); }
-};
-
-}  // namespace
 
 // --- TakePlayer --------------------------------------------------------------------------
 
@@ -876,10 +445,10 @@ TEST_CASE("hosts that record one instrument each build up the picture part by pa
   scene.song.recordings = {recording, other};
   picture.show(&scene.song, scene.snapshot);
   REQUIRE(namesOf(picture) ==
-          std::vector<std::string>{"Violinos", "Violas", "Metais: Trompas", "Metais: Tuba"});
-  CHECK(picture.lanes()[0].take == "s1");  // the finished part, not an attempt at it
-  CHECK(picture.lanes()[1].take == "r2");
-  CHECK(picture.lanes()[2].take.empty());
+          std::vector<std::string>{"Metais: Trompas", "Metais: Tuba", "Violinos", "Violas"});
+  CHECK(picture.lanes()[0].take.empty());
+  CHECK(picture.lanes()[2].take == "s1");  // the finished part, not an attempt at it
+  CHECK(picture.lanes()[3].take == "r2");
   CHECK(picture.lanes()[0].colour != picture.lanes()[1].colour);
   CHECK(picture.lanes()[1].colour != picture.lanes()[2].colour);
 
@@ -892,7 +461,8 @@ TEST_CASE("hosts that record one instrument each build up the picture part by pa
   const auto lane = std::find_if(picture.lanes().begin(), picture.lanes().end(),
                                  [](const auto& each) { return each.name == "Violinos"; });
   REQUIRE(lane != picture.lanes().end());
-  CHECK(lane->pid == 4);
+  REQUIRE_FALSE(lane->sources.empty());
+  CHECK(lane->sources[0].pid == 4);
 
   // A host whose project has not been read yet is left out until it is.
   live::HostSeen starting;
@@ -963,9 +533,9 @@ TEST_CASE("dragging over the picture says what the human points at", "[ui][live]
   Project fast = oneTrack("k", "k", 64);
   fast.tempo = {{0, 120}};
   scene.add(2, "Violas", fast);
-  scene.add(3, "Tuba", oneTrack("k", "k", 32));
+  scene.add(3, "Baixo", oneTrack("k", "k", 32));
   picture.show(&scene.song, scene.snapshot);
-  // Some room below the lanes, which are 64 high at most.
+  // Some room below the lanes, which are not higher than that at most.
   picture.setSize(kPictureWidth, heightOf(3));
   CHECK(picture.about().isEmpty());
 
@@ -984,12 +554,12 @@ TEST_CASE("dragging over the picture says what the human points at", "[ui][live]
   CHECK(picture.about() == "everything, bars 1-2");
   // Out of the picture is its edge.
   drag(picture, inBar(picture, 7, 2), {kPictureWidth + 500, 900});
-  CHECK(picture.about() == "Tuba, bars 7-8");
+  CHECK(picture.about() == "Baixo, bars 7-8");
   // A name stands for all of the track.
   clickAt(picture, onName(picture, 1));
   CHECK(picture.about() == "Violas");
   drag(picture, onName(picture, 1), onName(picture, 2));
-  CHECK(picture.about() == "Violas and Tuba");
+  CHECK(picture.about() == "Violas and Baixo");
 
   told = 0;
   clickAt(picture, inBar(picture, 4, 0));  // beside it
@@ -1037,7 +607,7 @@ TEST_CASE("the bars that the human points at stay the same when the tempo change
     const juce::Image image = imageOf(picture);
     const juce::Image without = imageOf(plain);
     for (int x = 0; x < picture.getWidth(); ++x)
-      if (image.getPixelAt(x, kRuler + 10) != without.getPixelAt(x, kRuler + 10)) return x;
+      if (image.getPixelAt(x, 10) != without.getPixelAt(x, 10)) return x;
     return -1;
   };
   const int before = selectedFrom();
@@ -1088,7 +658,7 @@ TEST_CASE("the arrow of a lane plays what there is of the track", "[ui][live][pi
   LiveUi f;
   LivePicture picture;
   std::vector<std::string> played;
-  picture.onPlay = [&](const std::string& take) { played.push_back(take); };
+  picture.onPlay = [&](const std::string& line) { played.push_back(line); };
   Scene scene;
   scene.add(1, "Violinos", oneTrack("k", "k", 32));
   scene.add(2, "Violas", oneTrack("k", "k", 32));
@@ -1099,12 +669,13 @@ TEST_CASE("the arrow of a lane plays what there is of the track", "[ui][live][pi
   picture.show(&scene.song, scene.snapshot);
   const auto hand =
       hands(picture, {0, onName(picture, 0).y}, {kPictureWidth, onName(picture, 0).y});
-  REQUIRE(hand.size() == 1);
-  CHECK(std::abs(hand[0].x - onArrow(picture, 0).x) < 10);
-  clickAt(picture, hand[0]);
-  CHECK(played == std::vector<std::string>{"s1"});
+  REQUIRE(hand.size() == 3);  // mute, alone, play
+  CHECK(picture.playOf(0).contains(hand[2]));
+  clickAt(picture, hand[2]);
+  CHECK(played == std::vector<std::string>{"violinos"});
   CHECK(picture.about().isEmpty());
-  CHECK(hands(picture, {0, onName(picture, 1).y}, {kPictureWidth, onName(picture, 1).y}).empty());
+  CHECK(picture.playOf(1).isEmpty());
+  CHECK(hands(picture, {0, onName(picture, 1).y}, {kPictureWidth, onName(picture, 1).y}).size() == 2);
   clickAt(picture, onArrow(picture, 1));
   CHECK(played.size() == 1);
 }
@@ -1119,7 +690,7 @@ TEST_CASE("what an agent has just changed lights up, and a recording sweeps acro
   picture.setSize(kPictureWidth, heightOf(2));
   const auto image = [&] { return imageOf(picture); };
   const auto lane = [](int index) {
-    return juce::Rectangle<int>(0, kRuler + index * kLane, kPictureWidth, kLane);
+    return juce::Rectangle<int>(0, index * kLane, kPictureWidth, kLane);
   };
   const auto differ = [&](const juce::Image& a, const juce::Image& b, juce::Rectangle<int> area) {
     int count = 0;
@@ -1131,7 +702,7 @@ TEST_CASE("what an agent has just changed lights up, and a recording sweeps acro
   picture.show(&scene.song, scene.snapshot);
   const juce::Image quiet = image();
   // There are notes in it.
-  CHECK(countPixels(quiet, {kNames, kRuler, 320, kLane},
+  CHECK(countPixels(quiet, {kNames, 0, 320, kLane},
                     [](juce::Colour colour) { return colour.getBrightness() > 0.6f; }) > 50);
 
   live::FeedLine& change = scene.tell("edit", "Violas: 32 notes in bars 1-8");
@@ -1162,10 +733,9 @@ TEST_CASE("what an agent has just changed lights up, and a recording sweeps acro
   // The line glides to where the recording is: the end of bar 4.
   const auto lineAt = [&] {
     const juce::Image now = image();
+    // Beside the light that says who is at work there.
     for (int x = kNames; x < kPictureWidth; ++x)
-      if (countPixels(now, {x, kRuler + 2, 1, kLane - 4},
-                      [](juce::Colour colour) { return colour == theme::record; }) > kLane / 2)
-        return x;
+      if (countPixels(now, {x, 2, 1, 6}, [](juce::Colour colour) { return colour == look::record; }) == 6) return x;
     return -1;
   };
   WindowFixture::waitFor([&] { return lineAt() >= kNames + 4 * 40 - 3; });
@@ -1303,7 +873,7 @@ TEST_CASE("a line with something to listen to plays it", "[ui][live][feed]") {
   const auto image = [&] { return imageOf(rows); };
   const auto marks = [&] {
     return countPixels(image(), rows.getLocalBounds().withLeft(rows.getWidth() - 40),
-                       [](juce::Colour colour) { return colour == theme::meterLow; });
+                       [](juce::Colour colour) { return colour == look::good; });
   };
   CHECK(marks() == 0);
   feed.setPlaying("r1");
@@ -1319,7 +889,7 @@ TEST_CASE("the feed follows the newest line unless the human reads further up",
   feed.setSize(400, 200);
   Scene scene;
   for (int i = 0; i < 40; ++i)
-    scene.tell("edit", "Violas: " + std::to_string(i) + " notes");
+    scene.tell("say", "Violas: " + std::to_string(i) + " notes");
   feed.show(&scene.song);
   juce::Viewport& view = *WindowFixture::find<juce::Viewport>(feed);
   const auto atEnd = [&] {
@@ -1327,16 +897,16 @@ TEST_CASE("the feed follows the newest line unless the human reads further up",
   };
   REQUIRE(view.getViewedComponent()->getHeight() > 400);
   CHECK(atEnd());
-  scene.tell("edit", "one more");
+  scene.tell("say", "one more");
   feed.show(&scene.song);
   CHECK(atEnd());
 
   view.setViewPosition(0, 100);
-  scene.tell("edit", "and another");
+  scene.tell("say", "and another");
   feed.show(&scene.song);
   CHECK(view.getViewPositionY() == 100);
   view.setViewPosition(0, 100000);
-  scene.tell("edit", "the last");
+  scene.tell("say", "the last");
   feed.show(&scene.song);
   CHECK(atEnd());
 }
@@ -1347,7 +917,7 @@ TEST_CASE("the feed stays at its newest line when it gets less room", "[ui][live
   feed.setSize(400, 300);
   Scene scene;
   for (int i = 0; i < 40; ++i)
-    scene.tell("edit", "Violas: " + std::to_string(i) + " notes");
+    scene.tell("say", "Violas: " + std::to_string(i) + " notes");
   feed.show(&scene.song);
   juce::Viewport& view = *WindowFixture::find<juce::Viewport>(feed);
   const auto atEnd = [&] {
@@ -1376,8 +946,8 @@ TEST_CASE("the feed of another song begins at its newest line", "[ui][live][feed
   first.song.keys = {"name:samuel"};
   second.song.keys = {"name:refrao"};
   for (int i = 0; i < 40; ++i) {
-    first.tell("edit", "Violas: " + std::to_string(i) + " notes");
-    second.tell("edit", "Baixo: " + std::to_string(i) + " notes");
+    first.tell("say", "Violas: " + std::to_string(i) + " notes");
+    second.tell("say", "Baixo: " + std::to_string(i) + " notes");
   }
   feed.show(&first.song);
   juce::Viewport& view = *WindowFixture::find<juce::Viewport>(feed);
@@ -1390,8 +960,8 @@ TEST_CASE("the feed of another song begins at its newest line", "[ui][live][feed
 
 TEST_CASE("the panel says in large letters what is being done", "[ui][live][widgets]") {
   LiveUi f;
-  NowPanel panel;
-  panel.setSize(500, 140);
+  LiveThought panel;
+  panel.setSize(500, 240);
   Scene scene;
   const auto show = [&] {
     panel.show(&scene.song, scene.snapshot);
@@ -1399,7 +969,7 @@ TEST_CASE("the panel says in large letters what is being done", "[ui][live][widg
   };
   panel.show(nullptr, scene.snapshot);
   CHECK(panel.headline() == "No agent is at work");
-  const int alone = panel.heightNeeded();
+  const int alone = panel.heightFor(500);
 
   scene.song.lastWork = live::nowMs() - 60000;
   show();
@@ -1411,7 +981,7 @@ TEST_CASE("the panel says in large letters what is being done", "[ui][live][widg
   scene.add(1, "Violas", oneTrack("k", "k", 32));
   show();
   CHECK(panel.headline() == "The agent is thinking");
-  CHECK(panel.heightNeeded() == alone);
+  CHECK(panel.heightFor(500) == alone);
 
   live::Doing recording;
   recording.pid = 1;
@@ -1430,13 +1000,13 @@ TEST_CASE("the panel says in large letters what is being done", "[ui][live][widg
   loading.text = "loading Kontakt 8";
   scene.song.doing.push_back(loading);
   show();
-  const int withOne = panel.heightNeeded();
+  const int withOne = panel.heightFor(500);
   CHECK(withOne > alone);
   // With a dozen side by side there is still room for the song.
   for (int i = 0; i < 10; ++i)
     scene.song.doing.push_back(loading);
   show();
-  CHECK(panel.heightNeeded() <= alone + 3 * (withOne - alone));
+  CHECK(panel.heightFor(500) <= alone + 3 * (withOne - alone));
   scene.song.doing = {loading};
   show();
   CHECK(panel.headline() == "Loading Kontakt 8");
@@ -1446,7 +1016,7 @@ TEST_CASE("the panel says in large letters what is being done", "[ui][live][widg
   scene.song.step = 3;
   scene.song.of = 8;
   show();
-  CHECK(panel.heightNeeded() > alone);
+  CHECK(panel.heightFor(500) > alone);
 
   f.live.speak("pt");
   scene.song.doing = {recording};
@@ -1461,7 +1031,7 @@ TEST_CASE("the panel says in large letters what is being done", "[ui][live][widg
 
 TEST_CASE("chips wrap around and are chosen with a click", "[ui][live][widgets]") {
   LiveUi f;
-  ChipRow row(true);
+  ChipRow row;
   std::vector<std::string> chosen;
   row.onChoose = [&](const std::string& id) { chosen.push_back(id); };
   CHECK(row.isEmpty());
@@ -1519,7 +1089,7 @@ TEST_CASE("chips wrap around and are chosen with a click", "[ui][live][widgets]"
 
 TEST_CASE("chips for which there is no room are behind a last one", "[ui][live][widgets]") {
   LiveUi f;
-  ChipRow row(false);
+  ChipRow row;
   std::vector<std::string> chosen;
   row.onChoose = [&](const std::string& id) { chosen.push_back(id); };
   std::vector<ChipRow::Chip> songs;
@@ -1554,7 +1124,7 @@ TEST_CASE("chips for which there is no room are behind a last one", "[ui][live][
 
 TEST_CASE("work on a song for which there is no chip shows at the last one", "[ui][live][widgets]") {
   LiveUi f;
-  ChipRow row(false);
+  ChipRow row;
   const auto lit = [&](std::size_t working) {
     std::vector<ChipRow::Chip> songs;
     for (const char* name : {"Neblina", "Samuel", "Valsa", "Campos", "Cinzas"})
@@ -1562,7 +1132,7 @@ TEST_CASE("work on a song for which there is no chip shows at the last one", "[u
     row.show({}, songs);
     row.setSize(170, ChipRow::heightOfRows(1));
     return countPixels(imageOf(row), row.getLocalBounds(),
-                       [](juce::Colour colour) { return colour == theme::solo; });
+                       [](juce::Colour colour) { return colour == look::cyan; });
   };
   CHECK(lit(99) == 0);
   CHECK(lit(0) > 10);
@@ -1671,27 +1241,29 @@ TEST_CASE("a notice asks with up to two buttons and is gone without a text",
   CHECK_FALSE(first.isVisible());
 }
 
-TEST_CASE("the button for the recordings says whether they are heard", "[ui][live][widgets]") {
+TEST_CASE("a button with a lamp says whether it is on", "[ui][live][widgets]") {
   LiveUi f;
-  SoundButton button;
-  button.setSize(118, 34);
-  const auto draw = [&] { return imageOf(button); };
+  LampButton button("Live", look::record, {"You hear them", "Hear them"});
+  button.setSize(button.widthNeeded(), 32);
+  const auto lit = [&] {
+    return countPixels(imageOf(button), button.getLocalBounds(),
+                       [](juce::Colour colour) { return colour == look::record; });
+  };
   button.setOn(false);
   CHECK_FALSE(button.isOn());
-  CHECK(button.getTitle() == "Recordings: muted");
-  const juce::String muted = button.getTooltip();
-  const juce::Image off = draw();
+  CHECK(button.getTitle() == "Live: off");
+  CHECK(button.getTooltip() == "Hear them");
+  CHECK(lit() == 0);
   button.setOn(true);
   CHECK(button.isOn());
-  CHECK(button.getTitle() == "Recordings: on");
-  CHECK(button.getTooltip() != muted);
-  CHECK(draw().getPixelAt(100, 4) != off.getPixelAt(100, 4));
+  CHECK(button.getTitle() == "Live: on");
+  CHECK(button.getTooltip() == "You hear them");
+  CHECK(lit() > 10);
 
   f.live.speak("pt");
-  SoundButton human;
+  LampButton human("Ao vivo", look::record, {"", ""});
   human.setOn(false);
-  CHECK(human.getButtonText() == utf8("Gravações"));
-  CHECK(human.getTitle() == utf8("Gravações: mudas"));
+  CHECK(human.getTitle() == "Ao vivo: desligado");
 }
 
 // --- NowRenderer -------------------------------------------------------------------------
@@ -1747,7 +1319,7 @@ TEST_CASE("the live window shows the song an agent works on", "[ui][live][window
   LiveComponent& window = f.open();
   f.waitUntilRead();
   CHECK(window.song() == nullptr);
-  CHECK(window.now().headline() == "No agent is at work");
+  CHECK(window.thought().headline() == "No agent is at work");
   CHECK_FALSE(f.button("Send").isEnabled());
   CHECK_FALSE(f.button("Stop and send").isEnabled());
 
@@ -1755,10 +1327,10 @@ TEST_CASE("the live window shows the song an agent works on", "[ui][live][window
   violinos.did("edit", "Violinos: 32 notes in bars 1-8").write();
   f.waitForSong("Samuel");
   CHECK(f.title == "Samuel");
-  CHECK(window.now().headline() == "Between two recordings");
+  CHECK(window.thought().headline() == "Between two recordings");
   CHECK(namesOf(window.picture()) == std::vector<std::string>{"Violinos"});
   CHECK(window.feed().text() == "Violinos: 32 notes in bars 1-8");
-  CHECK(f.partChips().isEmpty());
+  CHECK(window.picture().playOf(0).isEmpty());
   CHECK(f.button("Send").isEnabled());
 
   // The next instrument comes from another host, which is still at it.
@@ -1769,17 +1341,16 @@ TEST_CASE("the live window shows the song an agent works on", "[ui][live][window
       .write();
   f.waitFor([&] { return window.picture().lanes().size() == 2; });
   CHECK(namesOf(window.picture()) == std::vector<std::string>{"Violinos", "Violas"});
-  CHECK(window.now().headline() == "Loading Kontakt 8 Violas");
-  CHECK(window.now().detail().startsWith("25%"));
+  CHECK(window.thought().headline() == "Loading Kontakt 8 Violas");
+  CHECK(window.thought().detail().startsWith("25%"));
   handOver(f.violinos, "Violinos",
            writeSound(f.live.outside() / "v.wav", 0.5, steady(0.2f), 1, 8000));
-  f.waitFor([&] { return !f.partChips().isEmpty(); });
-  CHECK(chipsIn(f.partChips()).size() == 1);
+  f.waitFor([&] { return !window.picture().playOf(0).isEmpty(); });
+  CHECK(window.picture().playOf(1).isEmpty());
   CHECK(window.feed().text().endsWith("\nViolinos: ready"));
   CHECK(window.picture().lanes()[0].take == window.song()->parts.at(0).id);
 
-  // Clicking the part plays it, and clicking it again stops it.
-  clickAt(f.partChips(), chipsIn(f.partChips()).at(0));
+  clickAt(window.picture(), window.picture().playOf(0).getCentre());
   f.waitFor([&] { return f.playing() == window.song()->parts.at(0).id; });
   CHECK(window.player().state().label == "Violinos");
 }
@@ -1956,7 +1527,7 @@ TEST_CASE("the chips of the songs keep their places while the agents take turns"
   CHECK(f.shownSong() == "Refrão");
 }
 
-TEST_CASE("the rows of songs and parts keep their captions when something new comes in",
+TEST_CASE("the row of songs keeps its caption when something new comes in",
           "[ui][live][window]") {
   LiveWindowFixture f;
   HostFiles(11, f.violinos, oneTrack("k", "k", 32)).write();
@@ -1965,7 +1536,7 @@ TEST_CASE("the rows of songs and parts keep their captions when something new co
            writeSound(f.live.outside() / "v.wav", 0.5, steady(0.2f), 1, 8000));
   LiveComponent& window = f.openWith("Samuel");
   window.update();
-  // "Others:" and "Finished parts:" are in front of the names.
+  // "Others:" is in front of the names.
   const auto front = [](ChipRow& row) {
     for (int x = 0; x < row.getWidth(); ++x) {
       row.mouseMove(mouseAt(row, {x, 12}, {x, 12}));
@@ -1974,7 +1545,6 @@ TEST_CASE("the rows of songs and parts keep their captions when something new co
     return -1;
   };
   CHECK(front(f.songChips()) > 20);
-  CHECK(front(f.partChips()) > 40);
 }
 
 TEST_CASE("the lanes of the picture keep their places while hosts take turns",
@@ -2013,10 +1583,10 @@ TEST_CASE("a host that begins again with an instrument does not make it disappea
   HostFiles(12, f.violinos, empty, now).write();
   f.waitUntilRead();
   REQUIRE(window.picture().lanes().size() == 1);
-  CHECK(window.picture().lanes()[0].pid == 11);
+  CHECK(window.picture().lanes()[0].sources.at(0).pid == 11);
   CHECK(window.picture().about() == "Violinos, bars 3-4");
   HostFiles(12, f.violinos, oneTrack("k", "k", 32), now + 1).write();
-  f.waitFor([&] { return window.picture().lanes()[0].pid == 12; });
+  f.waitFor([&] { return window.picture().lanes()[0].sources.at(0).pid == 12; });
   CHECK(window.picture().about() == "Violinos, bars 3-4");
 }
 
@@ -2047,9 +1617,9 @@ TEST_CASE("a drag along one track stays in it in a narrow window", "[ui][live][w
   LivePicture& picture = window.picture();
   f.waitFor([&] { return picture.lanes().size() == 7; });
   const int height = picture.getHeight();
-  // Along the lower edge of the fourth track.
-  const int lane = (laneMiddle(picture, 1) - laneMiddle(picture, 0));
-  const juce::Point<int> from{inBar(picture, 3, 3).x, kRuler + 4 * lane - 2};
+  // Along the lower edge of the fourth lane.
+  REQUIRE(picture.lanes()[3].name == "Violas");
+  const juce::Point<int> from{inBar(picture, 3, 3).x, picture.boundsOf(3).getBottom() - 2};
   const juce::Point<int> to{inBar(picture, 4, 3).x, from.y};
   picture.mouseDown(mouseAt(picture, from, from));
   for (int step = 1; step <= 4; ++step) {
@@ -2059,9 +1629,9 @@ TEST_CASE("a drag along one track stays in it in a narrow window", "[ui][live][w
     CHECK(picture.getHeight() == height);
   }
   picture.mouseUp(mouseAt(picture, to, from));
-  CHECK(picture.about() == "Cellos, bars 3-4");
+  CHECK(picture.about() == "Violas, bars 3-4");
   // The line that says so is there now.
-  CHECK(WindowFixture::saysSomewhere(window, "Cellos, bars 3-4"));
+  CHECK(WindowFixture::saysSomewhere(window, "Violas, bars 3-4"));
   juce::Label& line = f.only<juce::Label>(
       [](juce::Label& label) { return label.getText().startsWith("About: "); });
   CHECK(line.isVisible());
@@ -2166,7 +1736,7 @@ TEST_CASE("stop without words lets nobody go on before the human says so", "[ui]
   f.waitFor([&] { return window.notice().key() == "hold:m1"; });
   live::answer("m1", "opus", "Parei");
   f.waitUntilRead();
-  CHECK(f.only<NowPanel>().headline() == "The agent waits for you");
+  CHECK(f.only<LiveThought>().headline() == "The agent waits for you");
   CHECK(window.notice().key() == "hold:m1");
   SECTION("with a button") { f.press("Go on"); }
   SECTION("or with what they wanted to say") {
@@ -2256,7 +1826,7 @@ TEST_CASE("the keyboard is enough", "[ui][live][talk]") {
   CHECK(window.messageField().isEmpty());
   CHECK_FALSE(window.keyPressed(juce::KeyPress('x')));
   f.waitForButton("Hear the song");
-  for (const char* name : {"Hear the song", "Send", "Stop and send", "Options", "Recordings"})
+  for (const char* name : {"Hear the song", "Send", "Stop and send", "Options", "Live", "With the song"})
     CHECK(f.button(name).getWantsKeyboardFocus());
 }
 
@@ -2367,7 +1937,7 @@ TEST_CASE("the agent's recordings are heard only when the human wants to", "[ui]
   HostFiles(11, f.violinos, oneTrack("k", "k", 32)).write();
   record(f.violinos, "Violinos", 5, false, live::nowMs() - 3600000);
   LiveComponent& window = f.openWith("Samuel");
-  auto& button = f.only<SoundButton>();
+  auto& button = f.liveLamp();
   CHECK_FALSE(button.isOn());
   const std::string first = record(f.violinos, "Violinos", 20);
   f.waitFor([&] { return window.song()->recordings.size() == 2; });
@@ -2406,7 +1976,7 @@ TEST_CASE("turning the recordings off leaves what the human asked for alone", "[
   HostFiles(11, f.violinos, oneTrack("k", "k", 32)).write();
   const std::string mix = record(f.violinos, "Samuel", 30, true, live::nowMs() - 7200000);
   LiveComponent& window = f.openWith("Samuel");
-  CHECK(f.only<SoundButton>().isOn());
+  CHECK(f.liveLamp().isOn());
   f.waitUntilRead();
   CHECK(window.player().state().id.empty());  // it was made before anybody looked
   window.listen();
@@ -2588,13 +2158,13 @@ TEST_CASE("the window does not wait for a host that is busy", "[ui][live][hear]"
   host.instances = instances;
   host.data = f.live.outside();
   auto renderer = std::make_unique<NowRenderer>(juce::File());
-  renderer->start(host, "Version of now");
+  renderer->start(host, "Version of now", false);
   WindowFixture::waitFor([&] { return asked.load(); });
   const auto began = std::chrono::steady_clock::now();
-  renderer->start(host, "Version of now");  // pressed again: it is at work
+  renderer->start(host, "Version of now", false);  // pressed again: it is at work
   CHECK(renderer->status().running);
   renderer->cancel();
-  renderer->start(host, "Version of now");  // and once more
+  renderer->start(host, "Version of now", false);  // and once more
   CHECK(renderer->status().running);
   renderer.reset();
   CHECK(std::chrono::steady_clock::now() - began < std::chrono::seconds(3));
@@ -2711,7 +2281,7 @@ TEST_CASE("settings that are changed from outside show in the window", "[ui][liv
     settings.volume = 0.3;
     settings.onTop = true;
   });
-  f.waitFor([&] { return !f.only<SoundButton>().isOn(); });
+  f.waitFor([&] { return !f.liveLamp().isOn(); });
   CHECK(f.only<juce::Slider>().getValue() == Approx(0.3));
   CHECK(f.onTop == std::vector<bool>{true});
   f.waitFor([&] { return f.playing().empty(); });
@@ -2871,7 +2441,7 @@ TEST_CASE("a version of now that is ready does not cut off what the human listen
       takeOf("now", writeSound(f.live.outside() / "now.wav", 30, steady(0.2f), 1, 8000));
 
   SECTION("of the song that is shown, with nothing playing: it is heard") {
-    window.rendered(take, f.violinos.keys);
+    window.rendered({take, f.violinos.keys});
     f.waitFor([&] { return f.playing() == "now"; });
     CHECK(window.notice().key().empty());
     return;
@@ -2879,11 +2449,11 @@ TEST_CASE("a version of now that is ready does not cut off what the human listen
   SECTION("of the song they listen to") {
     window.listen();
     f.waitFor([&] { return f.playing() == mix; });
-    window.rendered(take, f.violinos.keys);
+    window.rendered({take, f.violinos.keys});
     CHECK(window.notice().text() == "The version of now is ready.");
   }
   SECTION("of another one") {
-    window.rendered(take, f.refrao.keys);
+    window.rendered({take, f.refrao.keys});
     CHECK(window.notice().text() == utf8("Refrão: the version of now is ready."));
     f.waitUntilRead();
     CHECK(f.playing().empty());
@@ -2904,14 +2474,14 @@ TEST_CASE("a live folder that cannot be written does not end the window", "[ui][
     std::ifstream reader(live::directory() / "settings.json");
     REQUIRE(reader.is_open());
     CHECK_NOTHROW(window.setRecordingsHeard(true));
-    CHECK(f.only<SoundButton>().isOn());
+    CHECK(f.liveLamp().isOn());
     CHECK(window.notice().key() == "error");
     f.press("Close");
     f.waitFor([&] { return !window.notice().isVisible(); });
   }
   // What they chose stays, and is written down as soon as that can be done.
   f.waitFor([] { return live::settings().sound; });
-  CHECK(f.only<SoundButton>().isOn());
+  CHECK(f.liveLamp().isOn());
   CHECK(live::settings().volume == Approx(0.5));
   std::ofstream(live::directory() / "messages") << "x";  // where a folder should be
   f.type("Mais suave");
@@ -3059,9 +2629,11 @@ TEST_CASE("the live window has room for the song also when everything happens at
         for (const std::string& problem : layoutProblems(window))
           FAIL_CHECK(language << " with " << with << " " << problem);
         INFO(language << " with " << with << " " << width << "x" << height);
-        // One track of the song can be seen, and of the feed a line.
+        // One instrument of the song can be seen, and of the feed a line; but in the smallest window
+        // a question comes before that.
         CHECK(window.picture().getParentComponent()->getHeight() >= 42);
-        CHECK(f.only<LiveFeed>().getHeight() >= 40);
+        if (const LiveFeed& feed = f.only<LiveFeed>(); feed.isVisible() || height > 480 || !window.notice().isVisible())
+          CHECK(feed.getHeight() >= 40);
         if (window.notice().isVisible())
           CHECK(window.notice().getHeight() ==
                 window.notice().heightFor(window.notice().getWidth()));

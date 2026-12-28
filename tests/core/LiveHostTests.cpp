@@ -473,12 +473,16 @@ TEST_CASE("a recording is told while it is made and when it is done", "[live][ho
   json status;
   REQUIRE(waitFor([&] {
     status = host.status();
-    return status.contains("export") && status["export"]["beat"] == 8.0;
+    return status.contains("export") && status["export"]["beat"] == 8.0 && status["export"].contains("copy");
   }));
   CHECK(status["export"]["by"] == "composer");
   CHECK(status["export"]["byKind"] == "agent");
   CHECK(status["export"]["startBeat"] == 0.0);
   CHECK(status["export"]["endBeat"] == 16.0);
+  // What there is of it so far can be heard: this is where.
+  const fs::path growing = live::recordingsDirectory() / (status["export"]["copy"].get<std::string>() + ".part");
+  CHECK(waitFor([&] { return fs::exists(growing); }));
+  CHECK(status["export"]["what"] == "Violinos");
   REQUIRE(runningOf(status).size() == 1);
   CHECK(runningOf(status)[0]["command"] == "render");
   CHECK(runningOf(status)[0]["text"] == "recording");
@@ -1154,7 +1158,7 @@ TEST_CASE("an agent does not escape a stop by saving its project", "[live][host]
   live::release(before);
   CHECK(waitFor([&] {
     const json status = host.status();
-    return status["keys"] != json(before) && !status.contains("awaited");
+    return status.contains("keys") && status["keys"] != json(before) && !status.contains("awaited");
   }));
   CHECK_NOTHROW(agent.call("track.add"));
 }
@@ -1171,11 +1175,14 @@ TEST_CASE("nor by saving it to another folder", "[live][host][messages]") {
   tellAgents("Pare: está no tom errado", /*stop=*/true, before);
   // The human saves it, or the agent has not been told with its own command.
   host.session.save(live.outside() / "Dois");
-  REQUIRE(waitFor([&] { return host.status()["keys"] != json(before); }));
+  REQUIRE(waitFor([&] { return host.status().value("keys", before) != before; }));
   CHECK_THAT(expectError([&] { agent.call("track.add"); }).what(), ContainsSubstring("está no tom errado"));
   REQUIRE(agent.call("live.messages")["messages"].size() == 1);
   CHECK_NOTHROW(agent.call("track.add"));
-  CHECK(waitFor([&] { return !host.status().contains("awaited"); }));
+  CHECK(waitFor([&] {
+    const json status = host.status();
+    return status.contains("keys") && !status.contains("awaited");
+  }));
 }
 
 TEST_CASE("a project that is saved as another one begins a song of its own", "[live][host]") {
@@ -1197,13 +1204,17 @@ TEST_CASE("a project that is saved as another one begins a song of its own", "[l
   std::vector<std::string> song;
   REQUIRE(waitFor([&] {
     song = host.status().value("keys", std::vector<std::string>());
-    return song != model;
+    return !song.empty() && song != model;  // empty while the file is being replaced
   }));
   agent.call("track.add");
   agent.call("live.say", {{"message", "Agora a música"}});
-  const live::View view = live::LiveReader().read();
+  // Its host may be replacing the file at this moment: only a reader that has read it before knows then.
+  live::View view;
+  REQUIRE(waitFor([&] {
+    view = live::LiveReader().read();
+    return view.find(song) != nullptr;
+  }));
   REQUIRE(view.find(model) != nullptr);
-  REQUIRE(view.find(song) != nullptr);
   CHECK(view.find(model) != view.find(song));
   CHECK(view.find(model)->saidText == "O modelo está pronto");
   CHECK(view.find(song)->saidText == "Agora a música");
@@ -1555,7 +1566,7 @@ TEST_CASE("live.say tells the human a step, a part or the mix", "[live][commands
 
   CHECK(
       f.run("live.say",
-            {{"message", "  Vou gravar as cordas "}, {"step", 3}, {"of", 8}, {"song", "Samuel"}}) ==
+            {{"message", "  Vou gravar as cordas "}, {"next", " os metais "}, {"step", 3}, {"of", 8}, {"song", "Samuel"}}) ==
       json{{"song", "Samuel"}, {"window", false}});
   CHECK(
       f.run("live.say", {{"part", "Violões"}, {"file", files::toUtf8(take)}, {"song", "Samuel"}}) ==
@@ -1575,6 +1586,7 @@ TEST_CASE("live.say tells the human a step, a part or the mix", "[live][commands
   });
   REQUIRE(said.size() == 3);
   CHECK(said[0].text == "Vou gravar as cordas");
+  CHECK(said[0].next == "os metais");
   CHECK(said[0].step == 3);
   CHECK(said[0].of == 8);
   CHECK(said[0].by == "agent");
@@ -1747,10 +1759,10 @@ TEST_CASE("live.set, live.show and live.listen are for the window", "[live][comm
   live::writeViewer(false);  // this process is the window: these commands would start one
 
   CHECK(f.run("live.set") ==
-        json{{"sound", false}, {"volume", 0.8}, {"automatic", true}, {"onTop", false}});
+        json{{"sound", false}, {"withSong", false}, {"volume", 0.8}, {"automatic", true}, {"onTop", false}});
   CHECK(f.run("live.set", {{"sound", true}, {"volume", 0.5}})["sound"] == true);
   CHECK(f.run("live.set", {{"automatic", false}}) ==
-        json{{"sound", true}, {"volume", 0.5}, {"automatic", false}, {"onTop", false}});
+        json{{"sound", true}, {"withSong", false}, {"volume", 0.5}, {"automatic", false}, {"onTop", false}});
   CHECK(expectError([&] { f.run("live.set", {{"volume", 1.5}}); }).code == errc::invalid);
   CHECK(live::settings().volume == 0.5);
 
@@ -1767,10 +1779,47 @@ TEST_CASE("live.set, live.show and live.listen are for the window", "[live][comm
   f.run("live.listen", {{"what", "now"}, {"song", "Cinzas"}});
   CHECK(live::takeRequests() ==
         std::vector<json>{{{"do", "listen"}, {"what", "now"}, {"keys", {"song:cinzas"}}}});
+  // As the lines of the window do: some instruments only, or all but some.
+  f.run("live.listen", {{"song", "Cinzas"}, {"only", {"Violas", "Oboé"}}});
+  CHECK(live::takeRequests() ==
+        std::vector<json>{{{"do", "listen"}, {"what", "song"}, {"keys", {"song:cinzas"}}, {"only", {"Violas", "Oboé"}}}});
+  f.run("live.listen", {{"song", "Cinzas"}, {"without", {"Trompas"}}});
+  CHECK(live::takeRequests() ==
+        std::vector<json>{{{"do", "listen"}, {"what", "song"}, {"keys", {"song:cinzas"}}, {"without", {"Trompas"}}}});
+  CHECK(expectError([&] { f.run("live.listen", {{"only", {"Violas"}}, {"without", {"Trompas"}}}); }).code == errc::invalid);
+  // A recording is heard as it is.
+  CHECK(expectError([&] { f.run("live.listen", {{"what", "recording"}, {"only", {"Violas"}}}); }).code == errc::invalid);
   CHECK(f.run("live.listen", {{"stop", true}}) == json{{"stopped", true}});
   CHECK(live::takeRequests() == std::vector<json>{{{"do", "stop"}}});
   CHECK(expectError([&] { f.run("live.listen", {{"what", "everything"}}); }).code == errc::invalid);
   CHECK(live::takeRequests().empty());
+}
+
+TEST_CASE("the window of 0.4.0 that is still open is told from this one", "[live][commands]") {
+  LiveScope live;
+  live.actAs("ni-samuel-violinos");
+  CoreFixture f;
+  live::writeViewer(false);
+  json viewer = live::readObject(live::directory() / "viewer.json");
+  viewer["version"] = "0.4.0";
+  live::writeObject(live::directory() / "viewer.json", viewer);
+
+  const json shown = f.run("live.show");
+  CHECK(shown["started"] == false);
+  CHECK_THAT(shown["note"].get<std::string>(), StartsWith("The window that is open is that of MaxDaw 0.4.0."));
+  live::takeRequests();
+  // It would play all of them, and nobody would know.
+  CHECK(expectError([&] { f.run("live.listen", {{"only", {"Violas"}}}); }).code == errc::state);
+  CHECK(expectError([&] { f.run("live.listen", {{"without", {"Violas"}}}); }).code == errc::state);
+  CHECK(expectError([&] { f.run("live.set", {{"withSong", true}}); }).code == errc::state);
+  CHECK(live::takeRequests().empty());
+  CHECK(f.run("live.listen") == json{{"asked", "song"}});
+  CHECK(f.run("live.set", {{"sound", true}})["sound"] == true);
+  // That one does not write it. Unless it is said here it is as the human chose it in the window.
+  const auto saysIt = [] { return live::readObject(live::directory() / "settings.json").contains("withSong"); };
+  CHECK_FALSE(saysIt());
+  f.run("live.set", {{"withSong", false}});
+  CHECK(saysIt());
 }
 
 TEST_CASE("live.status tells each song in a line", "[live][commands]") {
@@ -1822,11 +1871,27 @@ TEST_CASE("a recording is on disk while it is made, and described when it is don
   live.actAs("ni-samuel-violinos");
   live::writeViewer(false);
   live::RecordingWriter writer;
-  writer.recordingBegins(recordingOf("k", {"k"}));
+  CHECK_FALSE(writer.running().has_value());
+  RenderMonitor::Recording violins = recordingOf("k", {"k"});
+  violins.startSec = 4;
+  violins.seconds = 1;
+  writer.recordingBegins(violins);
+  writer.flush();
+  // Its instrument settles, for a minute maybe: there is nothing to hear yet.
+  REQUIRE(writer.running().has_value());
+  CHECK(writer.running()->what == "Violinos");
+  CHECK(writer.running()->id.empty());
   play(writer, 12000, 0.0F);
   writer.flush();
   REQUIRE(recorded(".part").size() == 1);
   const fs::path part = recorded(".part")[0];
+  // Whoever wants to hear it meanwhile finds it.
+  REQUIRE(writer.running().has_value());
+  CHECK(writer.running()->id + ".part" == files::toUtf8(part.filename()));
+  CHECK(writer.running()->what == "Violinos");
+  CHECK(writer.running()->alone);
+  CHECK(writer.running()->startSec == 4.0);
+  CHECK(writer.running()->seconds == 1.0);
   const auto before = fs::file_size(part);
   play(writer, 24000, -0.25F);
   writer.flush();
@@ -1835,7 +1900,9 @@ TEST_CASE("a recording is on disk while it is made, and described when it is don
   CHECK(recorded(".json").empty());  // the window does not take it for a finished one
 
   play(writer, 12000, 0.00001F);  // what sample players leave is silence
+  const std::string id = writer.running()->id;
   writer.recordingEnds("D:/take/violinos.wav");
+  CHECK_FALSE(writer.running().has_value());
   writer.flush();
   CHECK(recorded(".part").empty());
   REQUIRE(recorded(".wav").size() == 1);
@@ -1866,6 +1933,8 @@ TEST_CASE("a recording is on disk while it is made, and described when it is don
   CHECK(what["audio"] == files::toUtf8(recorded(".wav")[0].filename()));
   CHECK(what["source"] == "D:/take/violinos.wav");
   CHECK(what["seconds"] == 1.0);
+  CHECK(what["startSec"] == 4.0);
+  CHECK(recorded(".wav")[0].stem() == fs::path(id));  // the same name, for who follows it
   CHECK(what["soundFrom"] == 0.25);
   CHECK(what["soundTo"] == 0.75);
   CHECK(what["peak"] == 0.25);

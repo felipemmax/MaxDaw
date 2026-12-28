@@ -56,7 +56,7 @@ bool isOurName(const std::filesystem::path& file) {
 
 std::string capitalised(const std::string& text) {
   const juce::String all = juce::String::fromUTF8(text.c_str());
-  return (all.substring(0, 1).toUpperCase() + all.substring(1)).toStdString();
+  return files::upperCase(all.substring(0, 1).toStdString()) + all.substring(1).toStdString();
 }
 
 std::string lockName(const char* what) {
@@ -317,10 +317,20 @@ void removeViewer() {
   std::filesystem::remove(viewerFile(), ec);
 }
 
-bool viewerRuns() {
+namespace {
+
+bool runs(const json& viewer) {
+  const auto pid = valueOr(viewer, "pid", 0LL);
+  return pid != 0 && isSameProcess(pid, valueOr(viewer, "startedAt", 0LL));
+}
+
+}  // namespace
+
+bool viewerRuns() { return runs(readObject(viewerFile())); }
+
+std::string viewerVersion() {
   const json content = readObject(viewerFile());
-  const auto pid = valueOr(content, "pid", 0LL);
-  return pid != 0 && isSameProcess(pid, valueOr(content, "startedAt", 0LL));
+  return runs(content) ? valueOr(content, "version", std::string()) : std::string();
 }
 
 void request(const json& what) { writeObject(requestsDirectory() / (newId() + ".json"), what); }
@@ -382,11 +392,12 @@ bool onHumansDesktop() {
 #endif
 }
 
-Settings settings() {
+Settings settings(const Settings& known) {
   const json content = readObject(settingsFile());
-  Settings out;
+  Settings out = known;
   out.automatic = valueOr(content, "automatic", out.automatic);
   out.sound = valueOr(content, "sound", out.sound);
+  out.withSong = valueOr(content, "withSong", out.withSong);
   out.volume = std::clamp(valueOr(content, "volume", out.volume), 0.0, 1.0);
   out.onTop = valueOr(content, "onTop", out.onTop);
   out.bounds = valueOr(content, "bounds", out.bounds);
@@ -394,17 +405,28 @@ Settings settings() {
   return out;
 }
 
-void changeSettings(const std::function<void(Settings&)>& change) {
+void changeSettings(const std::function<void(Settings&)>& change, const Settings& known) {
   juce::InterProcessLock lock(lockName("LiveSettings"));
   const juce::InterProcessLock::ScopedLockType hold(lock);
-  Settings now = settings();
+  const auto toJson = [](const Settings& settings) {
+    return json{{"automatic", settings.automatic},
+                {"sound", settings.sound},
+                {"withSong", settings.withSong},
+                {"volume", std::clamp(settings.volume, 0.0, 1.0)},
+                {"onTop", settings.onTop},
+                {"bounds", settings.bounds},
+                {"closedAt", settings.closedAt}};
+  };
+  Settings now = settings(known);
+  const json before = toJson(now);
+  const json without = toJson(settings());  // `known`
   change(now);
-  writeObject(settingsFile(), {{"automatic", now.automatic},
-                               {"sound", now.sound},
-                               {"volume", std::clamp(now.volume, 0.0, 1.0)},
-                               {"onTop", now.onTop},
-                               {"bounds", now.bounds},
-                               {"closedAt", now.closedAt}});
+  const json after = toJson(now);
+  json content = readObject(settingsFile());  // with those that a later version has written
+  // What it lacks and nobody says here stays open: the window knows what the human has chosen.
+  for (const auto& [name, value] : after.items())
+    if (content.contains(name) || value != before.at(name) || value != without.at(name)) content[name] = value;
+  writeObject(settingsFile(), content);
 }
 
 // --- files -----------------------------------------------------------------------------

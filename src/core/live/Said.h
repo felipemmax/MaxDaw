@@ -25,6 +25,7 @@ struct Said {
   std::string instances;  // and whose; set by tell()
   std::string title;
   std::string text;
+  std::string next;  // what the agent will do then
   int step = 0;  // step 3 of 8; 0 = not given
   int of = 0;
   std::string part;             // what the audio is: a finished part, ...
