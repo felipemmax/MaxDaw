@@ -28,7 +28,7 @@ the same change.
 
 | Binary | Subsystem | Role |
 |---|---|---|
-| `maxdaw-host.exe` | GUI | Owns the session, audio engine, plugins, RPC server, and the (optional) window. Started by a client with `[--headless] [--instance <name>] [--project <dir>]` (`host.showWindow` opens the window later on the same host and project), or by a human with a project folder, its `project.json` or nothing ("Opening a project for the human" below). Ships as `MaxDaw-App.exe` too. |
+| `maxdaw-host.exe` | GUI | Owns the session, audio engine, plugins, RPC server, and the (optional) window. Started by a client with `[--headless] [--instance <name>] [--project <dir>]` (`host.showWindow` opens the window later on the same host and project), or by a human with a project folder, its `project.json` or nothing ("Opening a project for the human" below). Ships as `MaxDaw-App.exe` too. With `--live` it is the window of MaxDaw Live and nothing of a host (section 12). |
 | `maxdaw.exe` | console | Thin client. CLI front-end and `maxdaw mcp` stdio MCP server. Links only `maxdaw_core`. Starts fast. Auto-starts the host when none is running. |
 | `maxdaw-open.exe` | GUI | The launcher: every save copies it into the project folder as `Open in MaxDaw.exe`, so it must sit next to `maxdaw-host.exe`. Plain Win32, about 240 KB, links nothing of MaxDaw or JUCE. |
 
@@ -68,7 +68,8 @@ such an app and a host started from a normal shell would never find each other.
 `MAXDAW_DATA_DIR` replaces the data root (tests use it to stay away from the user's hosts
 and data); a host and its clients must use the same one. A relative value is relative to
 the current directory, and is made absolute in the environment before a client starts a
-host (`exportAbsoluteDataDirectory`), since the host runs in another directory.
+host (`exportAbsoluteDirectories`), since the host runs in another directory. The live folder
+`<home>/.maxdaw/live` does not follow it: hosts with data roots of their own meet there (section 12).
 
 The CLI starts the host detached with the data root as its working directory: the host
 outlives the client and must not sit in (and on Windows lock) the caller's directory.
@@ -156,6 +157,14 @@ MCP server turns them into `notifications/progress` when the `tools/call` carrie
 `_meta.progressToken`. The window does not depend on them: it polls
 `RenderService::exportStatus`, so it shows every export, whoever started it (section 8).
 
+**What the human says.** The other notification, sent the same way right before a response or an
+error: `{"jsonrpc":"2.0","method":"human","params":{"id":<request id>,"messages":[{"id":"m3",
+"text":"...","about"?,"stop"?,"hold"?,"comment"?,"instance"?,"by"?,"readElsewhere"?}],"hint":"..."}}`.
+`instance` comes with `comment`, `by` only with the words of another agent. It has nothing to do with
+the command it comes with (section 12). A command's host side sends one with `notifyRpcCaller`;
+`RpcClient::onHumanMessage` receives it. The CLI prints `{"human":{"messages","hint"}}` as one line on
+stderr, the MCP server adds a text item to the tool result.
+
 ## 3. Source layout
 
 ```
@@ -166,8 +175,8 @@ scripts/test.ps1          run the tests through CTest
 scripts/gen-docs.ps1      regenerate docs/COMMANDS.md from the built host
 scripts/package.ps1, release-notes.ps1   release zip and notes (see CONTRIBUTING.md)
 src/core/                 lib maxdaw_core   (juce_core, juce_audio_basics, juce_events, nlohmann_json)
-  util/                   text, files, app data paths and settings, drives, Git, child processes,
-                          verified file moves
+  util/                   text, files, app data paths and settings, drives, Git, child and detached
+                          processes, verified file moves
   model/                  Project structs, JSON (de)serialisation, validation
   notation/               compact note notation parser/printer
   music/                  music theory and the clip/note operations shared by commands
@@ -177,6 +186,8 @@ src/core/                 lib maxdaw_core   (juce_core, juce_audio_basics, juce_
     services/             one header per engine-facing interface (PluginService.h, ...)
   midi/                   Standard MIDI File import/export
   rpc/                    protocol, RpcServer, RpcClient, instance discovery, RunningHost
+  live/                   MaxDaw Live (section 12): the live folder, HostLink (a host's side of it),
+                          activity in words, messages, copies of recordings, LiveReader
 src/engine/               lib maxdaw_engine (juce_audio_processors, _devices, _formats, _utils, _dsp)
   Engine.h, EngineModules.h   the frame: owns one object per module, built by its factory
   plugins/                PluginHost: scan, cache, instantiate, state, params, editors,
@@ -190,11 +201,12 @@ src/engine/               lib maxdaw_engine (juce_audio_processors, _devices, _f
 src/ui/                   lib maxdaw_ui     (juce_gui_basics, juce_gui_extra)
   arrange/, pianoroll/, mixer/, transport/, comments/, dialogs/   the window's parts
   ExportOverlay           the card that covers the window while an export runs
+  live/                   the window of MaxDaw Live: a process of its own, no Shell and no engine
   util/                   Shell, CommandRunner, EngineMonitor, UiState, TaskbarProgress, look and feel
   commands/               ui.* commands (registerUiCommands, called by the host)
 src/host/                 exe maxdaw-host (OpenRequest: which host shows a project; Splash)
 src/launcher/             exe maxdaw-open ("Open in MaxDaw.exe")
-src/cli/                  exe maxdaw (CLI; mcp/ is the MCP server)
+src/cli/                  exe maxdaw (CLI; mcp/ is the MCP server; LiveClient runs live.* without a host)
 tests/                    Catch2 tests: tests/core, tests/engine, tests/ui, tests/e2e
 docs/                     ARCHITECTURE.md (this contract), COMMANDS.md (generated), AGENT-GUIDE.md,
                           COLLABORATION.md, MCP.md, DEVELOPING.md
@@ -237,7 +249,7 @@ linked through `maxdaw_engine`). An executable links exactly one of them (`maxda
   spec says `thread = Worker`. The RPC server reads on its own threads and marshals.
 * **Worker commands** (`render`, `analyze`, `plugin.scan`, `plugin.screenshot`,
   `selftest.plugins`, `comment.wait`, `media.*`, `version.*`, `project.prepare`,
-  `ui.showDialog`): over RPC they run on the connection's thread so the UI stays live, and may report progress
+  `project.snapshot`, `live.*`, `ui.showDialog`): over RPC they run on the connection's thread so the UI stays live, and may report progress
   (`CommandContext::progress`, section 2) from any thread. Rules, enforced where possible:
   * they read the model only through `Session::snapshotOnMainThread()` (a consistent copy);
   * they can never be `mutates` (`CommandRegistry::add` throws). To change the project, a
@@ -252,6 +264,9 @@ linked through `maxdaw_engine`). An executable links exactly one of them (`maxda
   and `render.cancel` answer while a render runs. A host that ends calls `RenderService::shutDown`
   first: exports and analyses, running or waiting, then stop within moments with `E_CANCELLED`, since
   joining the RPC threads they run on would wait for them.
+* **MaxDaw Live** in a host (section 12) has a thread that writes the live folder and one that writes
+  copies of recordings. Neither ever waits for the message thread, which a loading plugin can hold for
+  half a minute; what they need from it is copied there twice a second and at a change of project.
 * **Audio thread**: reads only a `PlaybackGraph` snapshot, swapped in atomically by
   the main thread after each edit. It never locks, allocates or touches the model.
   Plugin instances outlive snapshots; they are owned by `PluginHost`.
@@ -409,7 +424,11 @@ project state changed through commands; the transport has no setters for them.
 `RenderService` describes exports (`ExportStatus`: `id`, `active`, `fraction`, `message`,
 `file`, who asked, `ref`, `outcome`, `result`): `exportStatus()` is the one that runs, else
 the last; `waitingExports()` those queued; `endedExports(afterId)` the last few that ended, so
-a poller misses none; `cancelExport(id)` stops one, running or waiting.
+a poller misses none; `cancelExport(id)` stops one, running or waiting. `startBeat`, `endBeat` and
+`beat` say what the running one renders and where it is. A `RenderMonitor` (`setMonitor`) gets the mix
+of every export block by block as it leaves the master, before `normalize`, on the rendering thread:
+it must be quick and never throw. `isBusy()` is true while an export or an analysis uses the plugins,
+and `PluginService::settlingSec()` above 0 while a sample player is still loading.
 
 ## 6. Project model
 
@@ -771,13 +790,15 @@ maxdaw host start [--gui] [--project dir]              start the host; on a runn
 maxdaw host stop [--save [--overwrite]|--discard]      a modified project needs one of the two
 maxdaw host status
 maxdaw host list                                       every running host and its project
+maxdaw live                                            the window of MaxDaw Live (= live.show)
 ```
 
 Flags are derived from the JSON schema (`--volumeDb -6`, booleans as `--mute` /
 `--no-mute`, arrays/objects as JSON). Relative `format: path` values are resolved against
 the CLI's working directory. stdout is the JSON result only (compact; `--pretty` to
 indent; `--text` for commands that have a human rendering). Errors go to stderr as
-`{"error":{"code","message","hint"}}` with exit code 1 (2 = usage, 3 = host unreachable).
+`{"error":{"code","message","hint"}}` with exit code 1 (2 = usage, 3 = host unreachable), and so
+does what the human said meanwhile, as `{"human":{...}}` (section 2), whatever the exit code.
 `--timeout <sec>` (0.001 to 86400) makes the CLI stop waiting: `E_TIMEOUT`, exit 1; the
 command may still complete in the host. `host start --gui` waits up to 60 s for the window.
 `--help` (or `-h`) where a flag is expected shows the command's help (`maxdaw track.add
@@ -789,8 +810,9 @@ one a second, plus the first and the last).
 `maxdaw <group> <verb>` is accepted when the next argument is not a flag; where `<group>` is
 a command too, the longer name wins when it exists (`maxdaw render status`). `help <command>
 --text` prints the compact text form (`help --format text`: one line per param, `--name*
-type = default (min..max): description`). Every command except `host status`, `host list`
-and `host stop` starts a headless host when none runs; `--no-autostart` (or `--noAutostart`)
+type = default (min..max): description`). Every command except `host status`, `host list`,
+`host stop` and `live.*` (which the CLI and the MCP server run themselves, `cli/LiveClient.h`; their
+`--help` is the host's) starts a headless host when none runs; `--no-autostart` (or `--noAutostart`)
 fails with exit 3 instead. `maxdaw open` waits until the window is up (`--timeout`, default
 180 s) and prints `{instance, pid, project, window, started}`.
 The client's own flags (`--json --pretty --text --instance --timeout --help
@@ -834,7 +856,8 @@ To keep an agent's context small the server exposes a handful of tools by defaul
 is attached to the tool result. `MAXDAW_MCP_TOOLS=all` additionally exposes every command
 as its own tool (`track_add`, ...; this needs the host at `tools/list`). Tool results are
 the same JSON the CLI prints, as one text content item; a failed command is a result with
-`isError: true` and `{"error":{"code","message","hint"}}`. Protocol: newline-delimited
+`isError: true` and `{"error":{"code","message","hint"}}`. What the client should know besides (the
+human's words, section 12; a changed `instance`) is a second text item. Protocol: newline-delimited
 JSON-RPC 2.0 on stdin/stdout (`initialize`, `ping`, `tools/list`, `tools/call`). A JSON-RPC
 batch (an array) is accepted under protocol 2025-03-26 and 2024-11-05 and answered with an
 array (no entries for notifications); 2025-06-18, which dropped batches, and a client that
@@ -864,7 +887,8 @@ defaults to `status: open, assignee: agent`; `wait` to `timeoutSec: 45`, under t
 client tool-call timeout). The MCP server identifies itself to the host with the client's
 `clientInfo.name` from `initialize` (`MAXDAW_AUTHOR` / `MAXDAW_AUTHOR_KIND` override it).
 The `initialize` instructions (`kInstructions`) are all that many agents ever read: the comment
-workflow, the media folder, versions in Git, how a human opens a project, and the export lock.
+workflow, the media folder, the human who follows (section 12), versions in Git, how a human opens
+a project, and the export lock.
 Keep them under 2,048 characters: clients cut longer ones (Claude Code at 4,096, at 2,048
 before 2.1.296).
 
@@ -892,6 +916,8 @@ window title (`Exporting 42% - Song`) and the taskbar button show the progress t
 * `tests/ui` — the real window over a session and an engine of its own, on a private Windows
   desktop: dialogs, menus, the export card, the questions before work is lost.
 * `tests/e2e` — start a headless host, drive it through `maxdaw.exe` and through MCP.
+* Every suite runs with `MAXDAW_LIVE=off` and a live folder of its own: no test shows up in the
+  human's MaxDaw Live. The tests of section 12 switch it on for a folder of theirs.
 * Tests never require third-party plugins or an audio device. Checks against the real
   plugins on a machine are run with `maxdaw selftest plugins`.
 
@@ -978,3 +1004,140 @@ within 4 bars (`windowWidenedFor`) and are listed in `mentionedElsewhere` otherw
 header, orphaned ones at the end) after a `comments: 3 open (2 for agent, 1 for human)`
 line; `clip.get`/`clip.show` add the open comments at a time inside the clip;
 `project.info` counts them.
+
+## 12. MaxDaw Live
+
+The human follows the agents while they compose and record, listens to what there is, and talks to
+them, without costing an agent anything. Agents work in many short headless hosts, often one per
+instrument, several at once and with data roots of their own, and between two hosts they go on
+working. So nothing here depends on a host that runs, on its message thread or on `instances/`:
+**everything goes through files** in the live folder (`core/live/LiveFolder.h`),
+`<home>/.maxdaw/live` or `MAXDAW_LIVE_DIR`. `MAXDAW_LIVE=off` keeps a process out of all of it.
+
+| In the live folder | Written by | Holds |
+|---|---|---|
+| `hosts/<pid>.json` | a host, from the first work of an agent in it on; stays after its end (`ended`) | whose song it is, which of its projects this is (`number`), the `agents` that work in it and since when they do on this song, what runs (with an export's position), the last 80 things that happened in this project (of an export `file`, `what`, `mix`, `alone`, `silent`), from when to when agents `worked` on it, and the projects worked on `before` |
+| `projects/<pid>.json` | the same, at most once a second | its project, for the picture |
+| `said/<id>.json`, `audio/` | whoever runs `live.say` | a sentence, a step, a finished part or mix, and a copy of its audio; the `instance` it was said in, and the project that was open `beside` it |
+| `recordings/<id>.json`, `.wav` | a host, while the window runs | a copy of each export of a host in which something sounds, `what` it is and the `part` its host is about |
+| `messages/m12.json`, `last` | sender, and the hosts and clients that deliver, read or answer | what the human said, `delivered` and `told` (to whom), `readers`, `replies`, `hold`, when it was `released` and whether that was a mere *Go on* (`goOn`); `resumes` is the word that released one. A comment also says where it is: `comment`, `instance`, `project`, `folder`. Ids are never reused |
+| `requests/<id>.json` | `live.show`, `live.listen` | what the window is asked to do; it deletes them |
+| `viewer.json` | the window | its process: `live::viewerRuns()` |
+| `settings.json` | the window, `live.set`, `live.show` | sound, volume, automatic, on top, position, when the human closed it |
+| `app/`, `listen/` | whoever starts the window; the window | a copy of the program; what the version of now needs |
+
+Every `.json` is replaced as a whole, those that several processes change under an inter-process
+lock. What cannot be written is written the next time: nothing of this ever fails or delays a
+command. The window cleans up when it starts and every half hour, a host and `live.say` when nobody
+has for a day: what is a week old, recordings above 2 GB, handed-over audio above 4 GB, and with less
+than 5 GB free on the drive all audio but the newest mixes. Only files with names of these kinds are
+deleted. No recording is copied when that would leave less than 3 GB free.
+
+**Whose song.** Hosts, sentences, recordings and messages carry `keys`, and what shares a key is about
+the same song (`live::Identity`): the name an agent gives it (`MAXDAW_SONG`, `live.say --song`), else
+the folder of the project together with the instance, else the instance alone, without what follows its
+last dash: `ni-samuel-violinos` is the part "Violinos" of "Samuel". Two kinds of names are not taken for
+a family: one that ends in the number of a folder, as the hosts of a project's own window have it
+(`Demo-63474b`), and one that says nothing about the project: `opus-neblina` with a project "Refrão" in
+a folder "Refrão" is who works, not what on. Where it does say so (`ni-samuel-violinos` in
+`Samuel/cordas`), it goes on being that part. An instance whose name says nothing of a part (`default`)
+has a new song with each project that has no folder yet. A client asks the host file of its instance,
+also of a host that has ended, so `live.say` means the same song. What was said to or by an agent in the
+quarter of an hour before its project got a folder moves to the new name with it. A name that is lost
+that way stays in `awaited` as long as something the human said under it holds the agents or was not read:
+they still hear it, and it ties no songs together. A project
+that is saved to another folder is another song from then on. When an agent names the song of a sentence
+(`live.say --song`) while a project of another name is open, that is this song or the one before it ("Vou
+começar a Neblina"). The sentence keeps the open project apart from its `keys`, as `beside`, and
+`LiveReader::meantBy` finds out which: the first project of that name that the instance worked on
+afterwards is meant, else the last one of that name before, else the open one if work on it went on
+before that on another began, or nothing else did. What is handed over belongs to one that there was work
+on before. So that nothing the human answers meanwhile is lost, a host also hears what is said to a song
+that is called like its own (`Identity::heardAs`).
+Edits, sounds and recordings count as work, saving does not (`worked`, and `before` for the projects a
+host has had open). A message belongs to every song it was sent to and never makes one of two.
+
+**What a host tells.** `HostLink` (created in `host/Main.cpp`) wraps every command that comes over RPC
+and listens to the `Session`. `ActivityWords` puts edits and results into words for somebody who makes
+music, "Violas: 48 notes in bars 1-8", in Portuguese where Windows is, else in English (`MAXDAW_LANG`);
+`ActivityLog` keeps them and what runs right now.
+
+**Messages.** An agent cannot be called, only answered. `live.tell`, the window's message box, and a
+comment or reply that a human writes for the agent in a host in which an agent works, all make a message.
+
+1. A host sends an agent those of its song that it has not read as the notification `human` (section 2)
+   with its next response: a new one at once, all of them again at most every 30 s. That makes it
+   `delivered`. A `comment.wait` ends for it as if its time were over. Nothing is told with `help`, which
+   the clients ask for themselves, nor to a client whose connection has ended meanwhile.
+2. It is **read** when an agent runs `live.messages` or answers with `live.reply`. One that is a comment
+   is read as well when the result of a comment command has shown its whole text, or when an agent that
+   had been told of it answers or resolves it. The text counts only as a whole and in that very comment:
+   "no" is in "piano" too. Every project has an `n2`: only the comments of the very
+   project that is open count (`Message::project`, `folder`). **Each agent reads for itself**: agents are
+   told apart by name (`MAXDAW_AUTHOR`). One that joins later is not told what others had read before,
+   unless that was in the last ten minutes, and nobody is told after an hour what somebody else has read.
+   An agent that goes from host to host has joined when it began in the first of them (`agents`).
+   An agent is never told what it wrote itself.
+3. A message with `stop` makes `HostLink::run` refuse an agent that has not read it, with `E_STATE` and
+   the human's words, whatever `mutates`, is `lockedByExport`, or is `render`, `analyze` or `batch`. An
+   export of that agent is cancelled within a second and ends with that same error, also when it reads the
+   message beside the export before that. Reading, saving, comments and `host.quit` stay possible.
+4. With `hold` it is not enough to read it: all agents wait until the human writes again, presses *Go on*,
+   or has told an agent elsewhere to go on (`live.reply --goOn`). They wait with `live.messages --wait`.
+   When the human writes, those words (`resumes`) still have to be read before the work goes on, as with a
+   stop; *Go on* (`goOn`) settles the message, and there is nothing left in it to be told.
+5. Several scripts of one name in several hosts are one agent to this. What one of them read while another
+   worked elsewhere is told to that one too (`readElsewhere`), and a stop refuses it once.
+6. When an agent has had a message for two minutes and works on, the window offers to make it a stop.
+
+**The window** is `maxdaw-host --live`, one for each live folder (an inter-process lock), without
+session, engine or RPC server. `live::startWindow` starts it from a copy, `app/<version>-<hash>/MaxDaw
+Live.exe`, since a running program can be neither rebuilt nor deleted, and without the agent's
+`MAXDAW_AUDIO`, data root, instance and names. `LiveModel` reads the folder five times a second on a
+thread of its own; `LiveReader` turns it into songs. A host starts the window once in its life, 1.5 s
+after the first edit or export of an agent in it, unless its own window is visible, `automatic` is off,
+the human closed MaxDaw Live in the last 12 hours, or the process is on another Windows desktop (with
+`MAXDAW_LIVE_DIR` set it does so there too). Started that way (`--automatic`) it does not take the
+keyboard, and while a game or a presentation fills the screen it comes up minimised, plays nothing by
+itself and ignores an agent's `live.show`.
+
+It shows the song agents work on. When they turn to another one it follows, but not while the human
+selects, writes, listens or waits for an answer (ten minutes), and a song they chose themselves stays for
+half an hour. `LiveModel` joins the hosts of a song into its parts: the newest project with music of each
+instance, so one host per instrument is one picture. What is selected is a part, a track and its bars, not
+a row and seconds: it stays when lanes come and go, when the tempo changes and when the project gets a
+folder. One line above the message box says what wants an answer: first the answer to what the human did
+last, then that the work waits for them (with the version of now, if one is being made), else that version
+or a message nobody has read. `live.listen` for another song does not change songs while they write or
+select: it is offered.
+
+**Listening** never touches an agent's host: `TakePlayer` plays finished files with a device of its own,
+opened with the first sound and closed 20 s after the last. `RecordingWriter`, the `RenderMonitor` of a
+host, writes the copies as 32-bit float WAV of the mix before `normalize`. An export of the whole song
+is a mix when two tracks sound in it, or when it is a named project of a host that is about no single
+part (named like the song, when the song was given a name); every other one is a recording, and one in
+which nothing sounds is neither. Recordings play by themselves only when that is switched on (`sound`;
+off at first) and they are at most five minutes old: one after the other, of those that wait only the
+newest. *Hear the song* (`live.listen`) plays the newest mix, else all finished parts together, else the
+last recording. When a running host has the whole song open and there is no mix, or it was edited since,
+it renders the version of now first if all its instruments and effects are built in, and else offers to. For a song that was not shown before, that
+waits until its projects have been read (`Snapshot::followed`). The parts are those that were handed over,
+and of every other instrument the newest recording from the beginning that is not a mere try
+(`Song::together()`). A recording is of a part that was handed over when its track or its host has that
+name, or when the part was made of the same file. When one of them is newer than the mix, the window offers to play them instead.
+
+**The version of now** (`NowRenderer`). The window asks the agent's host for `project.snapshot`: a copy
+of the project as it sounds, saved or not, with the states of the live plugins, audio by its full path
+and no media id (`Session::copyToListen`). That takes the host a moment; `E_STATE` while an export or
+analysis runs, or a sample player still loads, and the window tries again. A second host of the window's
+own (`--headless --instance live-listen`, data root `listen/data`, `MAXDAW_LIVE=off`, no audio device,
+priority below normal, ended with the window at the latest) opens the copy and renders it to a file, which
+is played again as long as the project is the same. One at a time; when the human listens to something
+else or is at another song by the time it is ready, the window says so instead of playing it. With
+third-party plugins this is refused when less memory is free than the agent's host uses, plus 4 GB.
+
+**What it does not do.** The window does not edit: *Open in MaxDaw* shows a saved project in the
+agent's own host. Recordings are heard once they are made, not while; without the window none is
+copied, and only the agent's own files, as long as they are unchanged, can be played. An agent that runs
+no command hears nothing until it asks with `live.messages`. Messages are not part of the project: they
+do not go into Git, and not to another computer.

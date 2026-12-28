@@ -1,12 +1,9 @@
 #include "core/util/ChildProcess.h"
 
 #include <algorithm>
-#include <map>
 #include <memory>
 #include <system_error>
 #include <thread>
-
-#include <juce_core/juce_core.h>
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -20,10 +17,7 @@
 #include "core/commands/CommandError.h"
 #include "core/util/AppPaths.h"
 #include "core/util/Files.h"
-
-#if !defined(_WIN32)
-extern char** environ;
-#endif
+#include "core/util/ProcessStart.h"
 
 namespace maxdaw {
 
@@ -38,8 +32,6 @@ namespace {
 #if defined(_WIN32)
 
 namespace {
-
-std::wstring toWide(const std::string& utf8) { return juce::String::fromUTF8(utf8.c_str()).toWideCharPointer(); }
 
 // Closes a handle once, at the latest when it goes out of scope.
 class Handle {
@@ -59,61 +51,6 @@ class Handle {
  private:
   HANDLE handle_ = nullptr;
 };
-
-// Quotes one argument the way CommandLineToArgvW and the C runtime take it apart again.
-void appendArgument(std::wstring& line, const std::wstring& arg) {
-  if (!line.empty()) line += L' ';
-  if (!arg.empty() && arg.find_first_of(L" \t\n\v\"") == std::wstring::npos) {
-    line += arg;
-    return;
-  }
-  line += L'"';
-  std::size_t backslashes = 0;
-  for (const wchar_t c : arg) {
-    if (c == L'\\') {
-      ++backslashes;
-      continue;
-    }
-    line.append(c == L'"' ? backslashes * 2 + 1 : backslashes, L'\\');
-    backslashes = 0;
-    line += c;
-  }
-  line.append(backslashes * 2, L'\\');
-  line += L'"';
-}
-
-// "NAME=value\0NAME=value\0\0", sorted by name without regard to case, as Windows wants it.
-std::vector<wchar_t> environmentBlock(const ChildProcessOptions& options) {
-  struct NoCase {
-    bool operator()(const std::wstring& a, const std::wstring& b) const {
-      return CompareStringOrdinal(a.c_str(), -1, b.c_str(), -1, TRUE) == CSTR_LESS_THAN;
-    }
-  };
-  std::map<std::wstring, std::wstring, NoCase> variables;
-  wchar_t* const all = GetEnvironmentStringsW();
-  for (const wchar_t* entry = all; entry != nullptr && *entry != 0; entry += wcslen(entry) + 1) {
-    const std::wstring text = entry;
-    // From the second character: "=C:=C:\dir" is how the directory of a drive is kept.
-    const auto equals = text.find(L'=', 1);
-    if (equals != std::wstring::npos) variables[text.substr(0, equals)] = text.substr(equals + 1);
-  }
-  if (all != nullptr) FreeEnvironmentStringsW(all);
-  for (const auto& [name, value] : options.environment) {
-    if (value)
-      variables[toWide(name)] = toWide(*value);
-    else
-      variables.erase(toWide(name));
-  }
-  std::vector<wchar_t> block;
-  for (const auto& [name, value] : variables) {
-    const std::wstring entry = name + L"=" + value;
-    block.insert(block.end(), entry.begin(), entry.end());
-    block.push_back(0);
-  }
-  if (block.empty()) block.push_back(0);
-  block.push_back(0);
-  return block;
-}
 
 void readAll(HANDLE pipe, std::string& into) {
   char buffer[16384];
@@ -167,7 +104,7 @@ ChildProcessResult runChildProcess(const std::filesystem::path& executable, cons
   std::wstring commandLine;
   appendArgument(commandLine, executable.wstring());
   for (const auto& arg : args) appendArgument(commandLine, toWide(arg));
-  std::vector<wchar_t> environment = environmentBlock(options);
+  std::vector<wchar_t> environment = environmentBlock(options.environment);
 
   // A job, so that a timeout also ends what the program has started. Suspended until it
   // is in the job.
@@ -246,20 +183,7 @@ ChildProcessResult runChildProcess(const std::filesystem::path& executable, cons
   if (in.ends[0] < 0 || out.ends[0] < 0 || err.ends[0] < 0) failToStart(executable, "no pipes left");
 
   // Everything that allocates happens before fork().
-  std::map<std::string, std::string> variables;
-  for (char** entry = environ; entry != nullptr && *entry != nullptr; ++entry) {
-    const std::string text = *entry;
-    const auto equals = text.find('=');
-    if (equals != std::string::npos) variables[text.substr(0, equals)] = text.substr(equals + 1);
-  }
-  for (const auto& [name, value] : options.environment) {
-    if (value)
-      variables[name] = *value;
-    else
-      variables.erase(name);
-  }
-  std::vector<std::string> environment, arguments = {executable.string()};
-  for (const auto& [name, value] : variables) environment.push_back(name + "=" + value);
+  std::vector<std::string> environment = environmentList(options.environment), arguments = {executable.string()};
   arguments.insert(arguments.end(), args.begin(), args.end());
   std::vector<char*> envp, argv;
   for (auto& entry : environment) envp.push_back(entry.data());

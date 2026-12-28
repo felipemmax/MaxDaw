@@ -4,8 +4,9 @@
 #include <filesystem>
 #include <optional>
 #include <string>
-#include <utility>
 #include <vector>
+
+#include "core/util/ProcessStart.h"
 
 namespace maxdaw {
 
@@ -14,8 +15,7 @@ namespace maxdaw {
 // environment and no timeout, and does not escape quotes in arguments.)
 struct ChildProcessOptions {
   std::filesystem::path workingDirectory;  // empty: this process's
-  // Changes to this process's environment; nullopt removes the variable.
-  std::vector<std::pair<std::string, std::optional<std::string>>> environment;
+  EnvironmentChanges environment;
   std::string input;  // its stdin
   std::chrono::milliseconds timeout{60000};
 };

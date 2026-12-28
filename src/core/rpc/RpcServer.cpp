@@ -41,6 +41,11 @@ class Channel {
     const std::lock_guard<std::mutex> lock(mutex_);
     return socket_ != nullptr && rpc::sendAll(*socket_, line, stallTimeoutMs);
   }
+  // Connection thread only: nobody else may look at what comes in.
+  bool peerListens() {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    return socket_ != nullptr && !rpc::peerClosed(*socket_);
+  }
   // Called before the socket goes away; later sends do nothing.
   void close() {
     const std::lock_guard<std::mutex> lock(mutex_);
@@ -70,6 +75,16 @@ class RequestProgress {
     sentAny_ = true;
     lastSent_ = now;
     lastFraction_ = fraction;
+  }
+
+  bool notify(const std::string& method, json params) {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    return !finished_ && channel_->peerListens() && channel_->send(rpc::encode(rpc::makeNotice(id_, method, std::move(params))), kProgressStallMs);
+  }
+
+  bool clientListens() {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    return !finished_ && channel_->peerListens();
   }
 
   // The response is about to be sent: nothing may follow it.
@@ -404,6 +419,16 @@ ProgressSink currentRpcProgress() {
   std::shared_ptr<RequestProgress> request = currentRequest;
   if (!request) return {};
   return [request](double fraction, const std::string& message) { request->report(fraction, message); };
+}
+
+bool notifyRpcCaller(const std::string& method, json params) {
+  const std::shared_ptr<RequestProgress> request = currentRequest;
+  return request != nullptr && request->notify(method, std::move(params));
+}
+
+bool rpcCallerListens() {
+  const std::shared_ptr<RequestProgress> request = currentRequest;
+  return request != nullptr && request->clientListens();
 }
 
 CallerInfo callerFromJson(const json& client) {

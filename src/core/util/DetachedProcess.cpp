@@ -1,8 +1,4 @@
-#include "cli/Process.h"
-
-#include <juce_core/juce_core.h>
-
-#include "core/util/Files.h"
+#include "core/util/DetachedProcess.h"
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -15,33 +11,6 @@
 namespace maxdaw {
 
 #if defined(_WIN32)
-
-namespace {
-
-// Quotes one argument the way CommandLineToArgvW / the MSVC runtime will unquote it.
-std::wstring quoteArgument(const std::wstring& arg) {
-  if (!arg.empty() && arg.find_first_of(L" \t\n\v\"") == std::wstring::npos) return arg;
-  std::wstring out = L"\"";
-  std::size_t backslashes = 0;
-  for (const wchar_t c : arg) {
-    if (c == L'\\') {
-      ++backslashes;
-      continue;
-    }
-    if (c == L'"') {
-      out.append(backslashes * 2 + 1, L'\\');
-    } else {
-      out.append(backslashes, L'\\');
-    }
-    backslashes = 0;
-    out += c;
-  }
-  out.append(backslashes * 2, L'\\');
-  out += L'"';
-  return out;
-}
-
-}  // namespace
 
 struct SpawnedProcess::State {
   HANDLE process = nullptr;
@@ -57,9 +26,11 @@ std::optional<int> SpawnedProcess::exitCode() const {
 }
 
 SpawnedProcess spawnDetached(const std::filesystem::path& executable, const std::vector<std::string>& args,
-                             const std::filesystem::path& workingDirectory) {
-  std::wstring commandLine = quoteArgument(executable.wstring());
-  for (const auto& arg : args) commandLine += L" " + quoteArgument(juce::String::fromUTF8(arg.c_str()).toWideCharPointer());
+                             const std::filesystem::path& workingDirectory, const EnvironmentChanges& environment) {
+  std::wstring commandLine;
+  appendArgument(commandLine, executable.wstring());
+  for (const auto& arg : args) appendArgument(commandLine, toWide(arg));
+  std::vector<wchar_t> variables = environmentBlock(environment);
 
   STARTUPINFOW startup{};
   startup.cb = sizeof(startup);
@@ -67,7 +38,7 @@ SpawnedProcess spawnDetached(const std::filesystem::path& executable, const std:
   const DWORD flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_UNICODE_ENVIRONMENT;
   SpawnedProcess spawned;
   if (!CreateProcessW(executable.c_str(), commandLine.data(), nullptr, nullptr, /*bInheritHandles=*/FALSE, flags,
-                      nullptr, workingDirectory.empty() ? nullptr : workingDirectory.c_str(), &startup, &process))
+                      variables.data(), workingDirectory.empty() ? nullptr : workingDirectory.c_str(), &startup, &process))
     return spawned;
   CloseHandle(process.hThread);
   spawned.pid_ = static_cast<long long>(process.dwProcessId);
@@ -94,7 +65,16 @@ std::optional<int> SpawnedProcess::exitCode() const {
 }
 
 SpawnedProcess spawnDetached(const std::filesystem::path& executable, const std::vector<std::string>& args,
-                             const std::filesystem::path& workingDirectory) {
+                             const std::filesystem::path& workingDirectory, const EnvironmentChanges& environment) {
+  // Everything that allocates happens before fork().
+  std::vector<std::string> variables = environmentList(environment), storage = {executable.string()};
+  storage.insert(storage.end(), args.begin(), args.end());
+  std::vector<char*> envp, argv;
+  for (auto& variable : variables) envp.push_back(variable.data());
+  for (auto& item : storage) argv.push_back(item.data());
+  envp.push_back(nullptr);
+  argv.push_back(nullptr);
+
   SpawnedProcess spawned;
   const pid_t pid = fork();
   if (pid < 0) return spawned;
@@ -115,13 +95,7 @@ SpawnedProcess spawnDetached(const std::filesystem::path& executable, const std:
   }
   for (int fd = 3; fd < 1024; ++fd) close(fd);
 
-  std::vector<std::string> storage;
-  storage.push_back(executable.string());
-  storage.insert(storage.end(), args.begin(), args.end());
-  std::vector<char*> argv;
-  for (auto& item : storage) argv.push_back(item.data());
-  argv.push_back(nullptr);
-  execv(storage.front().c_str(), argv.data());
+  execve(argv.front(), argv.data(), envp.data());
   _exit(127);
 }
 

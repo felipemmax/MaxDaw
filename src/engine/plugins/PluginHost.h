@@ -57,6 +57,7 @@ class PluginHost final : public PluginService,
   std::vector<std::string> knownPluginIds() const override;
   json describePlugin(std::string_view pluginId) const override;
   std::string programName(std::string_view slotId) const override;
+  double settlingSec() const override;
 
   // --- PluginInstances -------------------------------------------------------------
   std::vector<std::string> sync(const Project& project) override;

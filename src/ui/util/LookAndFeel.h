@@ -1,5 +1,7 @@
 #pragma once
 
+#include <memory>
+
 #include <juce_gui_basics/juce_gui_basics.h>
 
 namespace maxdaw::ui {
@@ -24,6 +26,8 @@ class MaxDawLookAndFeel final : public juce::LookAndFeel_V4 {
                         float maxPosition, juce::Slider::SliderStyle, juce::Slider&) override;
   void drawComboBox(juce::Graphics&, int width, int height, bool down, int buttonX, int buttonY, int buttonW,
                     int buttonH, juce::ComboBox&) override;
+  // Around a button that the keyboard has reached (Component::setHasFocusOutline).
+  std::unique_ptr<juce::FocusOutline> createFocusOutlineForComponent(juce::Component&) override;
   void drawMenuBarBackground(juce::Graphics&, int width, int height, bool mouseOver, juce::MenuBarComponent&) override;
 };
 

@@ -28,6 +28,12 @@ class PrivateData : public Catch::EventListenerBase {
     maxdaw::files::writeTextAtomic(folder_->path() / "gitconfig", "");
     setVariable("MAXDAW_DATA_DIR", folder_->utf8() + "/data");
     setVariable("MAXDAW_MEDIA_DIR", "");
+    // Nothing a test does shows up in the window in which the human follows the agents. The
+    // tests of that window switch it on for a folder of their own.
+    setVariable("MAXDAW_LIVE", "off");
+    setVariable("MAXDAW_LIVE_DIR", folder_->utf8() + "/live");
+    setVariable("MAXDAW_SONG", "");
+    setVariable("MAXDAW_LANG", "en");
     setVariable("GIT_CONFIG_GLOBAL", folder_->utf8() + "/gitconfig");
     setVariable("GIT_CONFIG_NOSYSTEM", "1");
     // A repository around the temporary directory is not the one of a test's project.

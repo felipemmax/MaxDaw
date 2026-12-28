@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "core/Json.h"
+#include "core/commands/CallerInfo.h"
 
 namespace maxdaw {
 
@@ -22,12 +23,38 @@ struct ExportStatus {
   std::string byKind = "agent";  // who asked: CallerInfo
   std::string byName;
   std::string ref;          // the caller's own name for it (`render --ref`), empty without one
+  // What it renders, in project beats, and how far into it it is; all 0 before the audio starts.
+  double startBeat = 0;
+  double endBeat = 0;
+  double beat = 0;
   double elapsedSec = 0;    // since it started (waiting: since it was asked for); once it ended, how long it took
   // How it ended: "" before, then "done", "cancelled" or "failed" (`error` says why).
   std::string outcome;
   std::string error;
   // What `render` returned (the measurements, the files); null until the outcome is "done".
   std::shared_ptr<const json> result;
+};
+
+// Hears an export while it is made: the mix as it leaves the master, before `normalize`. All
+// calls come from the thread that renders, one export at a time, and must be quick and not throw.
+class RenderMonitor {
+ public:
+  struct Recording {
+    std::uint64_t exportId = 0;  // ExportStatus::id
+    CallerInfo by;
+    double sampleRate = 48000;
+    double startBeat = 0;
+    double endBeat = 0;
+    double seconds = 0;  // of the range; a tail follows
+    bool wholeSong = false;  // all tracks that are not muted, from the start to (nearly) the last clip's end
+    std::string project;     // its name
+    std::vector<std::string> sounding;  // names of the tracks with something to play in the range
+  };
+  virtual ~RenderMonitor() = default;
+  virtual void recordingBegins(const Recording& recording) = 0;
+  virtual void recordingAudio(const float* left, const float* right, int numSamples) = 0;
+  // `file`: what the export wrote; empty when it failed or was cancelled.
+  virtual void recordingEnds(const std::string& file) = 0;
 };
 
 // Offline rendering and measurement.
@@ -64,6 +91,10 @@ class RenderService {
     (void)id;
     return false;
   }
+  // `monitor` (nullptr = none) hears the exports that start from now on. It must outlive them.
+  virtual void setMonitor(RenderMonitor* monitor) { (void)monitor; }
+  // An export or an analysis is using the plugins right now.
+  virtual bool isBusy() const { return false; }
   // The host is ending: exports and analyses that run or wait stop within moments, with
   // E_CANCELLED, and none begins any more.
   virtual void shutDown() {}

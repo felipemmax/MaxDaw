@@ -23,6 +23,8 @@ struct RpcClient::Impl {
   long long nextId = 1;
   std::string identityName;
   std::string identityKind = "agent";
+  std::function<void(const json&)> humanMessage;
+  std::function<bool()> unwanted;
   bool refused = false;
 
   void reset() {
@@ -57,6 +59,7 @@ struct RpcClient::Impl {
         return line;
       }
       scanned = buffer.size();
+      if (unwanted && unwanted()) drop("The answer is not wanted any more");
 
       int wait = kPollMs;
       if (timeoutMs > 0) {
@@ -114,6 +117,10 @@ void RpcClient::setIdentity(std::string name, std::string kind) {
   impl_->identityKind = std::move(kind);
 }
 
+void RpcClient::onHumanMessage(std::function<void(const json&)> handler) { impl_->humanMessage = std::move(handler); }
+
+void RpcClient::giveUpWhen(std::function<bool()> unwanted) { impl_->unwanted = std::move(unwanted); }
+
 json RpcClient::call(const std::string& method, const json& params, int timeoutMs, const ProgressHandler& onProgress) {
   if (!impl_->socket.isConnected())
     throw CommandError(errc::connection, "Not connected to a MaxDaw host", "Start one with 'maxdaw host start'.");
@@ -128,8 +135,15 @@ json RpcClient::call(const std::string& method, const json& params, int timeoutM
     const json response = json::parse(line, nullptr, /*allow_exceptions=*/false);
     if (response.is_discarded() || !response.is_object()) impl_->drop("The host sent a malformed response");
     if (!response.contains("id") && response.contains("method")) {
-      // A notification from the host. Only progress exists; anything else is skipped.
+      // A notification from the host. One of a kind this client does not know is skipped.
       const auto progress = response.find("params");
+      if (impl_->humanMessage && response["method"] == rpc::kHumanMethod && progress != response.end() && progress->is_object()) {
+        try {
+          impl_->humanMessage(*progress);
+        } catch (const std::exception&) {
+          // It comes again with a later command; the result must not be lost.
+        }
+      }
       if (onProgress && response["method"] == rpc::kProgressMethod && progress != response.end() &&
           progress->is_object() && progress->contains("id") && (*progress)["id"] == json(id)) {
         const auto fraction = progress->find("fraction");

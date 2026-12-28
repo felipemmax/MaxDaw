@@ -2,6 +2,12 @@
 
 #include <algorithm>
 
+#if defined(_WIN32)
+#include <winsock2.h>
+#else
+#include <sys/socket.h>
+#endif
+
 #include <juce_core/juce_core.h>
 
 namespace maxdaw::rpc {
@@ -25,6 +31,17 @@ bool sendAll(juce::StreamingSocket& socket, std::string_view data, int stallTime
     sent += static_cast<std::size_t>(written);
   }
   return true;
+}
+
+bool peerClosed(juce::StreamingSocket& socket) {
+  const int ready = socket.waitUntilReady(true, 0);
+  if (ready <= 0) return ready < 0;
+  char next = 0;
+#if defined(_WIN32)
+  return ::recv(static_cast<SOCKET>(socket.getRawSocketHandle()), &next, 1, MSG_PEEK) == 0;
+#else
+  return ::recv(socket.getRawSocketHandle(), &next, 1, MSG_PEEK) == 0;
+#endif
 }
 
 }  // namespace maxdaw::rpc

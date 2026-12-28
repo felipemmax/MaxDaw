@@ -42,15 +42,24 @@ CommentFeed::WaitResult CommentFeed::since(std::uint64_t since, const Filter& fi
 CommentFeed::WaitResult CommentFeed::wait(std::uint64_t since, const Filter& filter, std::chrono::milliseconds timeout) {
   const auto deadline = std::chrono::steady_clock::now() + timeout;
   std::unique_lock<std::mutex> lock(mutex_);
+  const std::uint64_t interrupts = interrupts_;
   for (;;) {
     WaitResult result = collectLocked(since, filter);
     if (!result.events.empty() || result.reset || shutdown_) return result;
-    if (changed_.wait_until(lock, deadline) == std::cv_status::timeout) {
+    if (interrupts_ != interrupts || changed_.wait_until(lock, deadline) == std::cv_status::timeout) {
       result = collectLocked(since, filter);
       result.timedOut = result.events.empty() && !result.reset && !shutdown_;
       return result;
     }
   }
+}
+
+void CommentFeed::interrupt() {
+  {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    ++interrupts_;
+  }
+  changed_.notify_all();
 }
 
 void CommentFeed::projectReplaced() {

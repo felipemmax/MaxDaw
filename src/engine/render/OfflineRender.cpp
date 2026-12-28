@@ -107,6 +107,15 @@ OfflineRenderOutput renderOffline(const OfflineRenderInput& input) {
   const auto checkpoint = [&input] {
     if (input.checkpoint) input.checkpoint();
   };
+  // The graph's output lags the timeline: its first `latency` samples are not heard.
+  std::int64_t early = latency;
+  const auto collect = [&](int numSamples) {
+    mixLeft.insert(mixLeft.end(), blockLeft.begin(), blockLeft.begin() + numSamples);
+    mixRight.insert(mixRight.end(), blockRight.begin(), blockRight.begin() + numSamples);
+    const int skip = static_cast<int>(std::min<std::int64_t>(early, numSamples));
+    early -= skip;
+    if (input.heard && skip < numSamples) input.heard(blockLeft.data() + skip, blockRight.data() + skip, numSamples - skip);
+  };
 
   // Shares of the progress bar: waiting dominates a render that has to wait.
   ProgressReporter progress(input.progress);
@@ -163,8 +172,7 @@ OfflineRenderOutput renderOffline(const OfflineRenderInput& input) {
     args.jumped = first;
     graph.process(args);
     first = false;
-    mixLeft.insert(mixLeft.end(), blockLeft.begin(), blockLeft.begin() + args.numSamples);
-    mixRight.insert(mixRight.end(), blockRight.begin(), blockRight.begin() + args.numSamples);
+    collect(args.numSamples);
     position += args.numSamples;
     const double done = static_cast<double>(position - input.start) / sampleRate;
     progress(settleShare + rangeShare * done / std::max(rangeSeconds, 1e-9),
@@ -192,8 +200,7 @@ OfflineRenderOutput renderOffline(const OfflineRenderInput& input) {
     graph.process(args);
     args.releaseNotes = false;
     progress(0.9 + 0.1 * static_cast<double>(rendered) / static_cast<double>(tailLimit + latency), "rendering the tail");
-    mixLeft.insert(mixLeft.end(), blockLeft.begin(), blockLeft.begin() + args.numSamples);
-    mixRight.insert(mixRight.end(), blockRight.begin(), blockRight.begin() + args.numSamples);
+    collect(args.numSamples);
     rendered += args.numSamples;
     if (input.tailSec) continue;
 

@@ -139,17 +139,32 @@ void flushToDisk(const std::filesystem::path& file) {
   if (!flushed) throw CommandError(errc::io, "Cannot finish writing " + toUtf8(file));
 }
 
+#if defined(_WIN32)
+namespace {
+std::wstring lowerCase(std::wstring name) {
+  if (name.empty()) return name;
+  const int size = static_cast<int>(name.size());
+  std::wstring lower(name.size(), L'\0');
+  return LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_LOWERCASE, name.data(), size, lower.data(), size, nullptr, nullptr, 0) == size ? lower : name;
+}
+}  // namespace
+#endif
+
+std::string lowerCase(std::string_view utf8) {
+#if defined(_WIN32)
+  return toUtf8(std::filesystem::path(lowerCase(fromUtf8(utf8).wstring())));
+#else
+  std::string lower(utf8);  // only ASCII here
+  for (char& c : lower)
+    if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+  return lower;
+#endif
+}
+
 std::string nameKey(const std::filesystem::path& path) {
   std::filesystem::path normal = path.lexically_normal();
 #if defined(_WIN32)
-  std::wstring name = normal.generic_wstring();
-  if (!name.empty()) {
-    const int size = static_cast<int>(name.size());
-    std::wstring lower(name.size(), L'\0');
-    if (LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_LOWERCASE, name.data(), size, lower.data(), size, nullptr, nullptr, 0) == size)
-      name = std::move(lower);
-  }
-  return toUtf8(std::filesystem::path(name));
+  return toUtf8(std::filesystem::path(lowerCase(normal.generic_wstring())));
 #else
   return toUtf8(normal);
 #endif

@@ -636,7 +636,7 @@ maxdaw comment.set --id n12 --clear '["range"]'
 
 Wait until someone else adds, replies to or resolves a comment. *(long-running, not allowed in batch)*
 
-Long poll. Without 'since': returns at once {cursor, changes: [], open: [rows of open comments for you]}. With since=<cursor>: returns as soon as a comment was added/updated/replied/resolved/answered/reopened/removed by someone OTHER than you after that cursor: {cursor, changes: [{id, action, by, byKind, text?}], comments: [rows]} ('text' is the reply, the resolution, the answer or the reopen note); or {cursor, changes: [], timedOut: true} after timeoutSec. Pass the returned cursor to the next call. 'assignee' limits it to comments for that party. {cursor, changes: [], open: [rows], reset: true} means the cursor is from an earlier host, or another project was opened, created or reloaded with other comments since: work from 'open' and wait with the new cursor. "You" is your name (MAXDAW_AUTHOR / --author / the MCP client's name); under a default name (cli, mcp) your own changes wake you too and the result has a 'hint'. Runs off the main thread; does not block the window.
+Long poll. Without 'since': returns at once {cursor, changes: [], open: [rows of open comments for you]}. With since=<cursor>: returns as soon as a comment was added/updated/replied/resolved/answered/reopened/removed by someone OTHER than you after that cursor: {cursor, changes: [{id, action, by, byKind, text?}], comments: [rows]} ('text' is the reply, the resolution, the answer or the reopen note); or {cursor, changes: [], timedOut: true} after timeoutSec, or at once when the human writes to you in MaxDaw Live (their words come with the result). Pass the returned cursor to the next call. 'assignee' limits it to comments for that party. {cursor, changes: [], open: [rows], reset: true} means the cursor is from an earlier host, or another project was opened, created or reloaded with other comments since: work from 'open' and wait with the new cursor. "You" is your name (MAXDAW_AUTHOR / --author / the MCP client's name); under a default name (cli, mcp) your own changes wake you too and the result has a 'hint'. Runs off the main thread; does not block the window.
 
 | Param | Type | Default | Description |
 |---|---|---|---|
@@ -949,6 +949,132 @@ Sample players (Kontakt, Komplete Kontrol, BBC Symphony Orchestra) cannot be tol
 
 ```
 maxdaw instrument.save --slot p1 --name "Phoenix Rhodes" --category keys --tags '["rhodes","electric piano"]'
+```
+
+## live
+
+### live.listen
+
+Play the song as it is now in MaxDaw Live, without touching any host. *(long-running, not allowed in batch)*
+
+what=song: the newest mix, else all finished parts together, else the last recording; but when a running host has the whole song open with built-in sounds only, and there is no mix or the song has changed since, what is there now. recording: the last recording. now: a copy of the open project is rendered by a MaxDaw of its own, then played. For the human: do it when they ask for it. While they write to the agents of another song it is offered.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `song` | string |  | Name of the song, when the instance's name does not say it (or set MAXDAW_SONG once) |
+| `stop` | boolean | `false` | Stop playing |
+| `what` | song \| recording \| now | `"song"` | What to play |
+
+```
+maxdaw live.listen
+maxdaw live.listen --stop
+```
+
+### live.messages
+
+What the human told you while you work; reading marks it as read. *(long-running, not allowed in batch)*
+
+The human can write to you at any moment. You get it with the result of your next command (CLI: a line {"human": ...} on stderr; MCP: a second text), again now and then until you have read it here or answered it with live.reply. One with stop=true ends the recording that runs, and every edit, render and analysis is E_STATE until then. One with hold=true wants you to wait: work stays E_STATE until the human writes again; wait for it here with wait=45, again and again (MCP clients often give up on a call after 60 s). Between commands, while you write or calculate, ask here: it works without a host. At most 20 at a time, the oldest first. One with a comment (n7) is that comment in the project of the MaxDaw it names as instance. With `by` it is from another agent, not the human.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `all` | boolean | `false` | Also those read already (the last 20) |
+| `song` | string |  | Name of the song, when the instance's name does not say it (or set MAXDAW_SONG once) |
+| `wait` | number | `0` | When there is none, wait up to so many seconds for one; min 0; max 600 |
+
+```
+maxdaw live.messages
+maxdaw live.messages --wait 45
+maxdaw live.messages --song Samuel --all --text
+```
+
+### live.reply
+
+Answer a message of the human: what you will do about it. *(long-running, not allowed in batch)*
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `message` | string | required | One or two sentences, in the human's language |
+| `goOn` | boolean | `false` | The human had you wait (hold) and has told you elsewhere, in the chat, to go on |
+| `id` | string |  | Message id (m12); without it the last one you were told or have read |
+| `song` | string |  | Name of the song, when the instance's name does not say it (or set MAXDAW_SONG once) |
+
+```
+maxdaw live.reply --id m12 --message "Certo: violinos mais suaves, regravo a partir do compasso 5"
+```
+
+### live.say
+
+Tell the human who follows you what you do, or hand over a part or mix. *(long-running, not allowed in batch)*
+
+Shown at once in MaxDaw Live, the window in which the human follows the agents. MaxDaw tells them by itself of edits and recordings; say what it cannot know: the step you are at (step, of), a decision, that you write or put recordings together outside MaxDaw. Hand over every finished part (part + file) and every mix (mix + file): the human's 'Hear the song' plays the newest mix, else all the parts together, each from the start of the song. The file is copied, so you may change or delete yours. Works without a host, and never starts one. `unread` in the result: messages of the human that you have not read (live.messages).
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `file` | path |  | Finished audio file (wav, flac, mp3, ...) |
+| `message` | string |  | One or two sentences, in the human's language |
+| `mix` | boolean | `false` | The file is a mix of the whole song |
+| `of` | integer |  | How many steps there are; min 1 |
+| `part` | string |  | The file is this finished part, from the start of the song: name it like its track. Given again it replaces the one before |
+| `song` | string |  | Name of the song, when the instance's name does not say it (or set MAXDAW_SONG once) |
+| `step` | integer |  | Number of the step you begin; min 1 |
+
+```
+maxdaw live.say --message "Vou gravar as cordas agora" --step 3 --of 8
+maxdaw live.say --song Samuel --part Violas --file D:/take/violas.wav
+maxdaw live.say --song Samuel --mix --file D:/take/mix.wav
+```
+
+### live.set
+
+Settings of MaxDaw Live: sound of the recordings, volume, automatic. *(long-running, not allowed in batch)*
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `automatic` | boolean |  | The window comes up when an agent begins to work |
+| `onTop` | boolean |  | Keep the window above the others |
+| `sound` | boolean |  | Play every recording of the agents when it is made |
+| `volume` | number |  | 0 to 1; min 0; max 1 |
+
+```
+maxdaw live.set --sound false
+maxdaw live.set --automatic false
+```
+
+### live.show
+
+Open MaxDaw Live, the window that shows the agents at work. *(long-running, not allowed in batch)*
+
+It comes up by itself when an agent begins to work without a MaxDaw window on screen (live.set --automatic false: not any more). When the human has closed it, it stays closed for 12 hours or until this.
+
+```
+maxdaw live
+```
+
+### live.status
+
+What the agents of this computer are doing, song by song. *(long-running, not allowed in batch)*
+
+```
+maxdaw live.status --text
+```
+
+### live.tell
+
+Write to the agents at work, as the message box of MaxDaw Live does. *(long-running, not allowed in batch)*
+
+They get it with their next command (live.messages). With stop they cannot go on before they have read it; with hold not before the human has written again, whatever that is ("Pode continuar").
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `message` | string | required | What they should know or do |
+| `about` | string |  | What it points at: "Violas, bars 5-8" |
+| `hold` | boolean | `false` | Stop, and refuse work until the human's next message |
+| `song` | string |  | Name of the song, when the instance's name does not say it (or set MAXDAW_SONG once) |
+| `stop` | boolean | `false` | End the recording that runs, and refuse work until the message is read |
+
+```
+maxdaw --as human live.tell --song Samuel --message "Os violinos estão agressivos demais" --stop
 ```
 
 ## loop
@@ -1686,6 +1812,20 @@ Writes project.json and plugin state, and once .gitignore, .gitattributes and 'O
 ```
 maxdaw project.save
 maxdaw project.save --dir C:/Music/Demo
+```
+
+### project.snapshot
+
+Write a copy of the project as it sounds now, to open it in another MaxDaw. *(long-running, not allowed in batch)*
+
+The open project stays as it is, saved or not. The copy has the live plugins' sounds, and audio by its full path: it is for listening on this computer (MaxDaw Live does it for the human), not a way to save: that is project.save. Returns {dir, tracks, missing?}. E_STATE while an export or analysis runs, or a sample player is still loading.
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `dir` | path | required | New folder, or one with an earlier copy, which it replaces |
+
+```
+maxdaw project.snapshot --dir C:/Temp/listen
 ```
 
 ### project.undo

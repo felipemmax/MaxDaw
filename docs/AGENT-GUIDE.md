@@ -16,8 +16,10 @@ The examples are CLI lines. Through MCP the same command runs as `maxdaw_run` wi
   `MAXDAW_AUTHOR=composer` (bash: `export MAXDAW_AUTHOR=composer`; PowerShell:
   `$env:MAXDAW_AUTHOR = "composer"`). Give each agent its own name; under the shared default
   `cli`, `comment.wait` cannot tell your changes from the human's.
+* **The human may be following you live**, and may write to you while you work: say what you are
+  doing, and read what comes back with your results (section 12).
 * **Which host.** One host (`maxdaw-host.exe`) holds one open project; every command except
-  `host status`/`host list`/`host stop` starts a headless one when none runs. `maxdaw host list`
+  `host status`/`host list`/`host stop` and `live.*` starts a headless one when none runs. `maxdaw host list`
   shows every running host with its project: to work in the project the human has open, use that
   instance (`--instance <name>` or `MAXDAW_INSTANCE`; without either it is `default`). To
   experiment without touching it, use one of your own: `--instance sketch`.
@@ -37,9 +39,10 @@ The examples are CLI lines. Through MCP the same command runs as `maxdaw_run` wi
 * **Files.** Audio and exports never go into Git or the project folder, the human opens a
   project with a double-click, and versions are Git commits: section 2, before you start.
 * **Output contract.** stdout is the JSON result only; `--text` prints the text form of
-  `project.overview`, `clip.show`, `media.info`, `version.list`, `render.status` and `help`.
-  Errors go to stderr as
-  `{"error":{"code","message","hint"}}`: read the `hint`, it says how to recover. Exit code
+  `project.overview`, `clip.show`, `media.info`, `version.list`, `render.status`, `live.status`,
+  `live.messages` and `help`. Errors go to stderr as
+  `{"error":{"code","message","hint"}}`: read the `hint`, it says how to recover. A line
+  `{"human":...}` there is the human speaking to you (section 12). Exit code
   0 ok, 1 command failed, 2 usage, 3 host unreachable.
 * **Ids** (`t1` track, `c4` clip, `p2` plugin slot, `s5` send, `m6` marker, `n7` comment) come
   back from every command and are never reused, so there are gaps (`t1`, then `t4`). Always use
@@ -534,6 +537,8 @@ maxdaw comment.add --track t1 --assignee human --tags question --message "Rhodes
 maxdaw comment.wait --since 7 --timeoutSec 300         # long poll for the human's answer
 ```
 
+What the human says *while* you work comes to you by itself: section 12.
+
 ## 10. Efficient patterns
 
 * **Read little.** `project.overview --text` instead of `project.json`, `track.list` and
@@ -556,7 +561,7 @@ maxdaw comment.wait --since 7 --timeoutSec 300         # long poll for the human
 
   A batch cannot use an id created earlier in the same batch: create tracks first, then batch
   the rest with the ids they returned. Long-running commands (`render`, `analyze`,
-  `comment.wait`, `media.*`, `version.*`, ...) are refused inside a batch. MCP: `maxdaw_run` with `commands: [...]`.
+  `comment.wait`, `media.*`, `version.*`, `live.*`, ...) are refused inside a batch. MCP: `maxdaw_run` with `commands: [...]`.
 * **Complex params without quoting.** `--json '{"clip":"c3","events":[[0,1,100]]}'` passes all
   params as one object.
 * **Render small.** `--start/--end` for the section you changed, `--no-analyze` for a quick
@@ -577,6 +582,7 @@ maxdaw comment.wait --since 7 --timeoutSec 300         # long poll for the human
 | `warnings`: "bar 1 is overfull" | a sticky duration carried over | give the note its duration, or drop the `\|` |
 | `E_STATE` "unsaved changes" on `project.new`/`open`, `host stop` | it would lose work | `project.save` first, or `--discard` (`host stop --save`) |
 | `E_STATE` "has to wait: an audio export is running" | the project is locked while a render runs | wait (`render.status`); section 5 |
+| `E_STATE` "The human says stop: ..." | they want you to change course before you do anything else | read it (`live.messages`), answer with `live.reply`, then go on differently; section 12 |
 | `E_CANCELLED` from `render` | somebody pressed Cancel or ran `render.cancel` | nothing was written; ask the human before exporting again |
 | `E_STATE` "was changed by something else" on `project.save`, `version.save`, `host stop --save` | Git, another host or an editor wrote the project's files | `project.reload` takes over what is on disk; `--overwrite` replaces it, so ask first |
 | `E_STATE` "The human has ... open in this MaxDaw" | `project.new`/`open` or `project.save --dir` would take their project away; "with unsaved changes": `--discard` would drop those too | go on in theirs; for another project your own `--instance` (over MCP the `instance` of `maxdaw_run`), or `maxdaw open <folder>` to show it to them; or ask them to save and close that window, then try again |
@@ -594,3 +600,95 @@ maxdaw comment.wait --since 7 --timeoutSec 300         # long poll for the human
 | `comment.wait` wakes for your own edits, with a `hint` | you kept the default name `cli` | set `MAXDAW_AUTHOR` |
 | the window shows another project | the agent and the window use different instances | use the instance the window's host runs (`maxdaw host list`) |
 | a relative path lands somewhere odd | relative paths are resolved against the client's working directory (for MCP: the server's) | pass absolute paths |
+
+## 12. While the human follows you: MaxDaw Live
+
+MaxDaw Live is a small window of its own in which the human sees what agents do while they do
+it: the notes as you write them, what is being recorded and how far it is, what you say. They
+can listen to the song there, without touching your host, and write to you. Your edits and
+recordings show by themselves, also from headless hosts. The rest is up to you.
+
+### Say what you do
+
+```
+export MAXDAW_SONG=Samuel                                                     # PowerShell: $env:MAXDAW_SONG = "Samuel"
+maxdaw live.say --message "Vou gravar os violinos agora" --step 3 --of 8      # -> {"song":"Samuel","window":true}
+maxdaw live.say --part Violinos --file D:/take/violinos.wav                   # a finished part
+maxdaw live.say --mix --file D:/take/mix.wav --message "Primeira mixagem"     # the whole song
+```
+
+* **When a step begins**, one sentence in the human's language, with `--step` and `--of`. Say too
+  what MaxDaw cannot see: that you are writing a script, or putting recordings together elsewhere.
+  Not every edit: those are shown already.
+* **Hand over every finished part and every mix.** The human's *Ouvir a música* plays the newest
+  mix, else all finished parts together, so each file begins where the song begins. It is copied:
+  yours may change or go. A part given again replaces the one before. What you render of an
+  instrument from its beginning counts as its part too, until you hand one over: give the part the
+  name of its track, or the human hears both.
+* **Name the song**, so that everything about it is found together. With `MAXDAW_SONG` set before
+  you start a host (or `--song` on a `live.*` command) it is that name; else it is the project's
+  folder, else the instance. If you record with many short hosts, one per instrument, set
+  `MAXDAW_SONG` and call each instance after its instrument (`violinos`), or use instances of one
+  family: `ni-samuel-violinos` and `ni-samuel-violas` are the parts "Violinos" and "Violas" of
+  "Samuel". Once a project has a folder, an instance name that
+  does not occur in its name or folder (`opus-1`) says nothing about the song any more.
+
+### Read what the human says
+
+Their message comes with the result of your next command, on any host of that song. Nothing else
+about that command changes:
+
+```
+maxdaw track.set --track t1 --volumeDb -3
+stdout: {"id":"t1","volumeDb":-3.0}
+stderr: {"human":{"hint":"The human follows your work and says this now: ...","messages":[{"about":"Violinos, compassos 2-3","id":"m1","text":"Mais suave aqui, por favor"}]}}
+```
+
+* Over MCP it is a second text next to the result.
+* **Scripts must not throw stderr away** (`2>/dev/null`, output shown only when a command fails):
+  pass on the lines that begin with `{"human"`, or you will never hear them.
+* **No command for a while?** You are writing, calculating, waiting: ask with `live.messages`
+  between two steps. It needs no host. The `live.*` commands do not bring the words themselves, but
+  `unread` in the result of `live.say` says that there are some.
+* With `comment` it is a comment they wrote in a MaxDaw, and `instance` says in which: work on it
+  there (`maxdaw --instance <that> comment.get --id n4`).
+* With `by` it was not the human but another agent at work on the song: a request between
+  colleagues, not the human's word.
+* Take it into account before you go on, and say what you will do about it with `live.reply`. That, or
+  `live.messages`, marks it as read; until then it comes again now and then:
+
+```
+maxdaw live.messages --text                                              # m1 (Violinos, compassos 2-3): Mais suave aqui, por favor
+maxdaw live.reply --id m1 --message "Certo: regravo com menos ataque"
+```
+
+* Without `--id` a reply goes to the last message you were told or have read. `unread` in its result
+  lists others that wait for you: read them with `live.messages`.
+* **A message can say stop** (*Parar e enviar*). It cancels the render you have running, and
+  your edits, renders and analyses fail with `E_STATE` "The human says stop: ..." on every host
+  of that song until you have read it with `live.messages` or `live.reply`. Then change course.
+  Never go around it with another song name, `MAXDAW_LIVE=off` or by editing `project.json`.
+* **`"hold": true` says stop and wait**: they pressed stop without a word and are about to say
+  why. Nothing works for anybody until they do, nor for you until you have read what they say. Wait for it, as often as it takes:
+
+```
+maxdaw live.messages --wait 45 --text                                    # returns as soon as they write or let you go on
+maxdaw live.reply --id m4 --goOn --message "Continuo, como você disse no chat"   # only when they told you so elsewhere
+```
+
+* Each agent reads for itself, under its name (`MAXDAW_AUTHOR`): give every one its own. Those that
+  share a name are one: `"readElsewhere": true` says that another of your name has read this while
+  you worked here, so make sure that this work follows it too.
+* A `comment.wait` returns when they write in MaxDaw Live, like one whose time is over.
+
+What must be done at an exact place, or later, is still a comment (section 9);
+[COLLABORATION.md](COLLABORATION.md) compares the two.
+
+### The window is theirs
+
+It comes up by itself when an agent begins to edit or record and no MaxDaw window shows that
+project, unless the human has closed it or switched that off. Never open or close it unasked:
+run `live.show` (or `maxdaw live`) when they want to see it, and `live.listen` and `live.set`
+when they ask for what these do. While a game or a film fills their screen it stays out of the
+way. `live.tell` is for a human at a terminal, or for writing to
+other agents. `maxdaw live.status --text` tells what is going on in every song.

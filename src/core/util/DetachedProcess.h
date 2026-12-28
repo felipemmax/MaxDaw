@@ -6,6 +6,8 @@
 #include <string>
 #include <vector>
 
+#include "core/util/ProcessStart.h"
+
 namespace maxdaw {
 
 // A child started with spawnDetached. Copyable; the OS handle is released with the
@@ -19,7 +21,7 @@ class SpawnedProcess {
 
  private:
   friend SpawnedProcess spawnDetached(const std::filesystem::path&, const std::vector<std::string>&,
-                                      const std::filesystem::path&);
+                                      const std::filesystem::path&, const EnvironmentChanges&);
   struct State;
   long long pid_ = 0;
   std::shared_ptr<State> state_;
@@ -34,6 +36,6 @@ class SpawnedProcess {
 // captured through a pipe, and a long-lived child holding that pipe open would
 // make the caller wait forever for end-of-file after the CLI itself has exited.
 SpawnedProcess spawnDetached(const std::filesystem::path& executable, const std::vector<std::string>& args,
-                             const std::filesystem::path& workingDirectory);
+                             const std::filesystem::path& workingDirectory, const EnvironmentChanges& environment = {});
 
 }  // namespace maxdaw

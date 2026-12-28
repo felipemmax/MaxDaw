@@ -19,6 +19,9 @@ flagged `orphaned` instead of vanishing.
 The reference for the data model and every command is `docs/ARCHITECTURE.md`, section 11
 ("Comments"), and `docs/COMMANDS.md`.
 
+What should reach the agent *now*, while it is in the middle of its work, is a **live message**:
+see [Talking while the agent works](#talking-while-the-agent-works-maxdaw-live).
+
 ## The human, in the window
 
 * Set your name once: **Options > Your name**. Agents see it on every comment and reply.
@@ -207,6 +210,50 @@ A loop for an agent that works through the human's requests as they come:
 4. `shutdown: true` means the host is quitting; `reset: true` (with `open`) means the
    cursor came from an earlier host run, or another project was opened, created or
    reloaded with other comments since: work through `open` and wait with the new cursor.
+
+## Talking while the agent works: MaxDaw Live
+
+An agent that composes and records for an hour, often in MaxDaws without a window, does not look
+at its comments meanwhile. For that time there is **MaxDaw Live**, a window of its own
+(*View > Follow the agents (MaxDaw Live)*, or `maxdaw live`; it also comes up by itself when an
+agent begins to work out of sight). The human sees there what is being written and recorded,
+listens, and writes to the agent:
+
+* **Send** (*Enviar*, or Enter): the agent gets the message with its next command and goes on
+  working. Under the message stands what has become of it: sent, delivered, read by whom, answered.
+* **Stop and send** (*Parar e enviar*): the recording that runs is cancelled, and no agent can edit
+  or record for that song before it has read the message.
+* **Stop and send with nothing written**: stop and wait. Nobody goes on until the human writes, or
+  presses *Go on* (*Pode continuar*).
+* Drag over the lanes of the picture first to say what you mean: "Violas, bars 5-8" goes along.
+* When the agent has a message for two minutes and works on without reading it, the window offers
+  to stop it.
+
+The keyboard is enough: Enter sends, Ctrl+Space plays and stops the song, Ctrl+M mutes and unmutes
+the recordings, Esc forgets what was selected.
+
+| | Comment | Live message |
+|---|---|---|
+| Says | what to do at an exact place | what to know or change now |
+| Is kept | in `project.json`, until it is resolved | in the live folder, about a week |
+| Needs | the project, open in a MaxDaw | nothing: it finds whichever MaxDaw works on the song next |
+| The agent gets it | from its queue: `comment.list`, `comment.wait` | with the result of its next command |
+| It ends with | `comment.resolve` and a sentence | `live.messages` (read), `live.reply` (answered) |
+
+The two meet in one place. A comment for the agent, or a reply, that the human writes in the window
+of a MaxDaw in which an agent works also goes to it at once as a live message, which names the
+comment:
+
+```json
+{"human":{"messages":[{"id":"m8","comment":"n4","instance":"default","about":"Bateria (t1) · bars 3-4","text":"virada mais agressiva"}],"hint":"..."}}
+```
+
+Work on that one as on any comment, in the MaxDaw that `instance` names: `comment.get --id n4` gives
+the music there and marks the message as read, and `comment.resolve` tells the human that it is done.
+
+An agent's side of it, with every command, is in [AGENT-GUIDE.md](AGENT-GUIDE.md) section 12. In
+short: say what you do with `live.say`, never swallow stderr, answer with `live.reply`, and do not
+wait for an answer there: a question is still a comment (step 5), or one in the chat you were asked in.
 
 ## Sharing the project
 

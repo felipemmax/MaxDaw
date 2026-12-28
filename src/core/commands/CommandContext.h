@@ -6,6 +6,7 @@
 #include <string>
 #include <utility>
 
+#include "core/commands/CallerInfo.h"
 #include "core/commands/CommandError.h"
 #include "core/commands/Services.h"
 #include "core/session/Session.h"
@@ -19,17 +20,6 @@ class CommandRegistry;
 // notification on the caller's connection (RpcServer.h); the GUI moves a progress bar.
 // Must be callable from any thread.
 using ProgressSink = std::function<void(double fraction, const std::string& message)>;
-
-// Who issued a command. The GUI's context is the human at the keyboard; every RPC
-// connection (CLI, MCP) carries the identity its client sent with "auth". Comments
-// record it as their author, undo steps as "by", and comment.wait uses it to wake
-// only on other people's changes.
-struct CallerInfo {
-  std::string kind = "agent";  // "human" | "agent"
-  std::string name = "agent";  // display name: "Felipe", "claude-code", "cli"
-  bool isHuman() const { return kind == "human"; }
-  bool operator==(const CallerInfo&) const = default;
-};
 
 // What a handler can reach: the session, the registry it was called through, the
 // engine when the process has one, the caller and where progress goes. Cheap to
@@ -79,12 +69,18 @@ class CommandContext {
   void setProgressSink(ProgressSink sink) { progress_ = std::move(sink); }
   const ProgressSink& progressSink() const { return progress_; }
 
+  // False when whoever called has taken the call back: one that waits for something ends then,
+  // and what it has found counts as not seen. Asked on the thread that runs the command.
+  bool isWanted() const { return !wanted_ || wanted_(); }
+  void setWanted(std::function<bool()> wanted) { wanted_ = std::move(wanted); }
+
  private:
   Session& session_;
   const CommandRegistry& registry_;
   EngineServices* engine_;
   CallerInfo caller_;
   ProgressSink progress_;
+  std::function<bool()> wanted_;
 };
 
 }  // namespace maxdaw

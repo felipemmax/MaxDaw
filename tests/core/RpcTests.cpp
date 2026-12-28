@@ -13,6 +13,7 @@
 #include <catch2/matchers/catch_matchers_string.hpp>
 #include <juce_core/juce_core.h>
 
+#include "LiveTestSupport.h"
 #include "TestSupport.h"
 #include "core/Version.h"
 #include "core/commands/Schema.h"
@@ -411,6 +412,30 @@ TEST_CASE("long-running commands report progress on the caller's connection", "[
   }
 }
 
+TEST_CASE("a client can give up while it waits for an answer", "[rpc]") {
+  RpcFixture f;
+  RpcClient client;
+  std::atomic<bool> unwanted = false;
+  client.giveUpWhen([&] { return unwanted.load(); });
+  client.connect(f.server->port(), kToken);
+  CHECK(client.call("track.list").contains("tracks"));
+
+  std::thread later([&] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    unwanted = true;
+  });
+  const auto began = std::chrono::steady_clock::now();
+  const auto error = expectError([&] { client.call("test.progress", {{"steps", 2}, {"pauseMs", 1500}}); });
+  later.join();
+  CHECK(error.code == errc::connection);
+  CHECK(std::chrono::steady_clock::now() - began < std::chrono::seconds(2));
+  CHECK_FALSE(client.isConnected());
+  // The next connection is as good as new.
+  unwanted = false;
+  client.connect(f.server->port(), kToken);
+  CHECK(client.call("track.list").contains("tracks"));
+}
+
 TEST_CASE("progress notifications on the wire", "[rpc][progress]") {
   RpcFixture f;
   juce::StreamingSocket socket;
@@ -512,9 +537,14 @@ TEST_CASE("a relative MAXDAW_DATA_DIR is pinned to an absolute path for child pr
   const auto expected = (std::filesystem::current_path() / "relative-dados").lexically_normal();
   CHECK(appDataDirectory() == expected);
   CHECK(instancesDirectory() == expected / "instances");
-  exportAbsoluteDataDirectory();
+  exportAbsoluteDirectories();
   CHECK(files::fromUtf8(environmentVariable("MAXDAW_DATA_DIR")) == expected);
   setData(before);
+
+  // The live folder too: a host works in its data directory, not where its client was.
+  const ScopedVariable live("MAXDAW_LIVE_DIR", "ao-vivo");
+  exportAbsoluteDirectories();
+  CHECK(files::fromUtf8(environmentVariable("MAXDAW_LIVE_DIR")) == (std::filesystem::current_path() / "ao-vivo").lexically_normal());
 }
 
 TEST_CASE("instance discovery files", "[rpc][discovery]") {

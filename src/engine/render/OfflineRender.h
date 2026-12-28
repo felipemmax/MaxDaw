@@ -55,6 +55,9 @@ struct OfflineRenderInput {
   RenderProgress progress;
   // Optional; called for every block and while waiting. What it throws ends the render.
   std::function<void()> checkpoint;
+  // Optional; gets the mix block by block as it is made, from sample 0 of the result on (range,
+  // then tail). A little more silence than the result keeps, and not its fade, comes at the end.
+  std::function<void(const float* left, const float* right, int numSamples)> heard;
 };
 
 struct OfflineRenderOutput {

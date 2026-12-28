@@ -90,6 +90,14 @@ CallerInfo currentRpcCaller();
 // a client that does not read, and does nothing once the response has been sent.
 ProgressSink currentRpcProgress();
 
+// Sends another notification with the request the calling connection thread is handling, before
+// its response (Protocol.h); `params` is an object and gets the request's "id". False when
+// there is nobody to tell.
+bool notifyRpcCaller(const std::string& method, json params);
+// Whether the client of that request is still there to get its response. Calling connection
+// thread only; false outside of a request with an id.
+bool rpcCallerListens();
+
 // Reads {"name", "kind"} as sent with "auth" (invalid or missing parts fall back to
 // the defaults; names are trimmed and cut to 64 bytes).
 CallerInfo callerFromJson(const json& client);

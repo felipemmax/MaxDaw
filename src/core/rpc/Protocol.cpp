@@ -30,6 +30,11 @@ json makeProgress(const json& id, double fraction, const std::string& message) {
               {"params", {{"id", id}, {"fraction", rounded}, {"message", message}}}};
 }
 
+json makeNotice(const json& id, const std::string& method, json params) {
+  params["id"] = id;
+  return json{{"jsonrpc", "2.0"}, {"method", method}, {"params", std::move(params)}};
+}
+
 CommandError errorFromJson(const json& errorObject) {
   if (!errorObject.is_object()) return CommandError(errc::internal, "Malformed error response from host");
   std::string code = errc::internal;

@@ -27,6 +27,7 @@ $consoleEncoding = [Console]::OutputEncoding
 
 $dataDir = Join-Path ([System.IO.Path]::GetTempPath()) "maxdaw-gen-docs-$PID"
 $env:MAXDAW_DATA_DIR = $dataDir
+$env:MAXDAW_LIVE = 'off'  # nothing for the human to follow
 $instance = "gen-docs-$PID"
 try {
     $markdown = & $maxdaw --instance $instance help --markdown --text
@@ -38,7 +39,7 @@ try {
 finally {
     & $maxdaw --instance $instance --no-autostart host stop --discard 2>$null | Out-Null
     Remove-Item -Recurse -Force $dataDir -ErrorAction SilentlyContinue
-    Remove-Item Env:MAXDAW_DATA_DIR -ErrorAction SilentlyContinue
+    Remove-Item Env:MAXDAW_DATA_DIR, Env:MAXDAW_LIVE -ErrorAction SilentlyContinue
     [Console]::OutputEncoding = $consoleEncoding
 }
 exit 0

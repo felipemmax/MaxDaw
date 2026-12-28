@@ -43,6 +43,24 @@ notified of new versions, click **Watch → Custom → Releases** on the
 - `render.status` and `render.cancel`; the new error code `E_CANCELLED`.
 - `render --keepPrevious` (*Keep the previous version*) moves the export it replaces to the media
   folder's `history`, named with the time it was written.
+- **MaxDaw Live: follow the agents while they compose and record.** One window for everything they do,
+  also in many MaxDaws without a window at once: the notes as they are written, what is being recorded
+  and how far it is, the step the agent says it is at, and every recording to play again. It opens by
+  itself when an agent begins to work out of sight, or with *View > Follow the agents (MaxDaw Live)*,
+  `maxdaw live`, `live.show`. In Portuguese on a Portuguese Windows.
+- *Hear the song* plays the newest mix, or all finished parts together, without touching the agent's
+  MaxDaw. A song that was changed since can be rendered as it is now, by a second MaxDaw. *Recordings*
+  mutes and unmutes hearing each recording when it is made. Ctrl+Space and Ctrl+M do the same.
+- **Talk to the agent while it works.** What you send arrives with its next command: the CLI prints
+  `{"human":...}` on stderr, the MCP server adds a second text. *Stop and send* cancels the recording that
+  runs, and edits, renders and analyses are `E_STATE` until the agent has read you; with nothing written
+  it waits until you write or press *Go on*. A comment written in
+  the window of a MaxDaw an agent works in reaches it the same way.
+- For agents: `live.say` (what they do, finished parts, mixes), `live.messages`, `live.reply`,
+  `live.status`, `live.tell`, `live.listen`, `live.set`. They need no host and start none. `MAXDAW_SONG`
+  names the song, `MAXDAW_LANG` the language, `MAXDAW_LIVE=off` stays out of it.
+- `project.snapshot` writes a copy of the open project as it sounds now, unsaved changes and plugin
+  states included, to open it in another MaxDaw.
 - `ui.showDialog` opens a dialog of the window for the human or for a screenshot.
 - *File > Show project folder* and *Show exports folder*.
 

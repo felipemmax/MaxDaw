@@ -81,6 +81,8 @@ class Renderer final : public RenderService {
   bool cancelExport() override;
   bool cancelExport(std::uint64_t id) override;
   void shutDown() override { shuttingDown_.store(true); }
+  void setMonitor(RenderMonitor* monitor) override { monitor_.store(monitor); }
+  bool isBusy() const override { return !std::unique_lock<std::timed_mutex>(turn_, std::try_to_lock).owns_lock(); }
 
   // The `analyze` command: {"file"} or {"track", "start"?, "end"?}, plus optional
   // "spectrogram" / "waveform" image paths. An export that has to wait for it names `caller`.
@@ -95,6 +97,8 @@ class Renderer final : public RenderService {
     std::optional<double> settleSec;
     std::vector<std::string> stemTracks;  // ids; "*" = all
     std::shared_ptr<const Project> project;  // what to render; nullptr = the session's, when it starts
+    // Optional: the mix as it is made (OfflineRenderInput::heard); `beat` is where its last sample is.
+    std::function<void(double beat, const float* left, const float* right, int numSamples)> heard;
   };
   // What a setup means for a project. Throws E_STATE (nothing to render), E_NOT_FOUND (a
   // track), E_INVALID (longer than three hours).
@@ -137,7 +141,7 @@ class Renderer final : public RenderService {
   // Used only when there is no transport module to share them with.
   AudioFilePool ownFiles_;
   ProcessorPreparer ownPreparer_;
-  std::timed_mutex turn_;  // one render or track analysis at a time
+  mutable std::timed_mutex turn_;  // one render or track analysis at a time
 
   struct Waiting {
     ExportStatus status;
@@ -153,6 +157,7 @@ class Renderer final : public RenderService {
   std::string turnHolder_;  // who has the turn: "composer's export", "another analysis of t1"
   std::atomic<bool> cancelRequested_{false};  // the running export
   std::atomic<bool> shuttingDown_{false};     // and everything else, for good
+  std::atomic<RenderMonitor*> monitor_{nullptr};
 };
 
 // The render module of an engine. Throws CommandError E_UNSUPPORTED when it has none.

@@ -37,6 +37,15 @@ class RpcClient {
   // on the calling thread, in order, before call() returns.
   using ProgressHandler = std::function<void(double fraction, const std::string& message)>;
 
+  // Receives what the human told the agent (rpc::kHumanMethod in Protocol.h: its params), on
+  // the calling thread, before call() returns or throws. For all calls from now on.
+  void onHumanMessage(std::function<void(const json& notice)> handler);
+
+  // Asked about ten times a second while an answer is waited for, on the calling thread. True:
+  // the caller does not want it any more, call() closes the connection and throws E_CONNECTION
+  // (the host may still finish the command). For all calls from now on, that of connect() too.
+  void giveUpWhen(std::function<bool()> unwanted);
+
   // Sends one request and waits for its response; `timeoutMs <= 0` waits as long
   // as the connection lives (progress notifications do not extend a timeout). A
   // failed command rethrows the host's CommandError unchanged (code, message,

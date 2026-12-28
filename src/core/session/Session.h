@@ -286,6 +286,17 @@ class Session {
   // every track with audio as changed and look its files up again. No undo step.
   // `emptied` is a media folder that is about to go: it is not used any more.
   void mediaMoved(const std::filesystem::path& emptied = {});
+  // The project as it sounds now, to be opened somewhere else while this one is worked on:
+  // plugin states as the live plugins say them, audio by its full path. Nothing here changes,
+  // on disk neither. `write` may run on any thread; it replaces a copy written there before
+  // and throws E_STATE when the directory holds anything else, E_IO.
+  struct Copy {
+    Project project;
+    std::map<std::string, std::vector<std::uint8_t>> states;  // PluginSlot::state -> contents
+    std::vector<std::string> missing;                         // audio files that are not there
+    void write(const std::filesystem::path& directory) const;
+  };
+  Copy copyToListen() const;
   // Writes the id of the media folder to project.json when the file has none yet, and
   // nothing else: edits not saved stay so. From then on copies made with Git find the
   // audio too. Throws like readProjectFile.

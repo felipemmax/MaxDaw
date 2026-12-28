@@ -587,6 +587,14 @@ std::optional<PluginInstances::Readiness> PluginHost::readiness(std::string_view
   return result;
 }
 
+double PluginHost::settlingSec() const {
+  double longest = 0;
+  for (const auto& track : session_.project().tracks)
+    if (track.instrument)
+      if (const auto ready = readiness(track.instrument->id)) longest = std::max(longest, ready->settleSec - ready->loadedSec);
+  return longest;
+}
+
 double PluginHost::settleSecOf(const PluginSlot& slot) const {
   if (slot.plugin.rfind(kBuiltinPrefix, 0) == 0) return 0.0;
   try {

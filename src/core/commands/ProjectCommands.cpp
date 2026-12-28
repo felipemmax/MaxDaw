@@ -527,6 +527,28 @@ json projectHistory(CommandContext& context, const json& params) {
   return json{{"undo", head(session.undoHistory())}, {"redo", head(session.redoHistory())}, {"dirty", session.isDirty()}};
 }
 
+json projectSnapshot(CommandContext& context, const json& params) {
+  Session& session = context.session();
+  Session::Copy copy;
+  session.callOnMainThread([&] {
+    // An export that is asked for now copies the project on this thread, so it waits for this.
+    if (EngineServices* engine = context.engine(); engine != nullptr) {
+      if (engine->renderer() != nullptr && engine->renderer()->isBusy())
+        throw CommandError(errc::state, "The plugins are busy: an export or analysis runs", "Try again when it has ended (render.status).");
+      const double settling = engine->plugins() != nullptr ? engine->plugins()->settlingSec() : 0.0;
+      if (settling > 0)
+        throw CommandError(errc::state, "A sample player is still loading, for about " + std::to_string(static_cast<int>(std::ceil(settling))) + " s",
+                           "Try again then: a copy made now would be silent.");
+    }
+    copy = session.copyToListen();
+  });
+  const std::filesystem::path directory = files::fromUtf8(params.at("dir").get<std::string>());
+  copy.write(directory);
+  json result = {{"dir", files::toUtf8(directory)}, {"tracks", copy.project.tracks.size()}};
+  if (!copy.missing.empty()) result["missing"] = copy.missing;
+  return result;
+}
+
 }  // namespace
 
 void registerProjectCommands(CommandRegistry& registry) {
@@ -678,6 +700,19 @@ void registerProjectCommands(CommandRegistry& registry) {
     redo.allowInBatch = false;
     redo.lockedByExport = true;
     registry.add(std::move(redo), [](CommandContext& context, const json& params) { return stepHistory(context, params, false); });
+  }
+  {
+    CommandSpec spec;
+    spec.name = "project.snapshot";
+    spec.summary = "Write a copy of the project as it sounds now, to open it in another MaxDaw";
+    spec.details =
+        "The open project stays as it is, saved or not. The copy has the live plugins' sounds, and audio by its full path: it "
+        "is for listening on this computer (MaxDaw Live does it for the human), not a way to save: that is project.save. "
+        "Returns {dir, tracks, missing?}. E_STATE while an export or analysis runs, or a sample player is still loading.";
+    spec.params = schema::object({schema::path("dir", "New folder, or one with an earlier copy, which it replaces").required().nonEmpty()});
+    spec.examples = {"maxdaw project.snapshot --dir C:/Temp/listen"};
+    spec.thread = CommandThread::Worker;
+    registry.add(std::move(spec), projectSnapshot);
   }
   {
     CommandSpec spec;

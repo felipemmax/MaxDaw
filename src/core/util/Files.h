@@ -39,6 +39,8 @@ void flushToDisk(const std::filesystem::path& file);
 // Two names of one file on Windows, which does not tell "REFRÃO.wav" from "refrão.wav", have
 // the same key. The file system has the last word.
 std::string nameKey(const std::filesystem::path& path);
+// All letters small, accented ones too: "CANÇÃO" -> "canção".
+std::string lowerCase(std::string_view utf8);
 
 // True when `relative`, a path read from a project, leads to something below the folder it
 // is relative to: not empty, not absolute, no drive, no "..". Asked when a project is read

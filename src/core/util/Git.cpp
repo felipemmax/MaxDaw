@@ -212,6 +212,7 @@ std::string Git::requireRaw(const std::vector<std::string>& args, const std::str
   if (result.ok()) return std::move(result.out);
   // `commit` explains itself on stdout too.
   std::string said = trimmed(result.err.empty() ? result.out : result.err);
+  if (said.empty()) said = "it ended with code " + std::to_string(result.exitCode) + " and no words";
   if (said.size() > kMaxMessage) {
     std::size_t end = kMaxMessage;
     while (end > 0 && (static_cast<unsigned char>(said[end]) & 0xC0) == 0x80) --end;  // not inside a character

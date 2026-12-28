@@ -22,6 +22,7 @@
 #include <juce_core/juce_core.h>
 
 #include "cli/HostConnection.h"
+#include "cli/LiveClient.h"
 #include "cli/mcp/McpServer.h"
 #include "core/Version.h"
 #include "core/commands/ArgParser.h"
@@ -63,14 +64,15 @@ constexpr const char* kUsage = R"(maxdaw - agent-first DAW, command-line client
   maxdaw host stop [--save|--discard]                      stop it; unsaved changes need one of the two
   maxdaw host status                                       is it running, which project is open
   maxdaw host list                                         every running host and its project
+  maxdaw live                                              the window in which the human follows the agents
   maxdaw mcp                                               stdio MCP server (tools: maxdaw_run, maxdaw_help, ...)
 
 Commands are group.verb (track.add); 'maxdaw track add' means the same. Params come from
 each command's schema: --volumeDb -6, booleans as --mute / --no-mute, arrays and objects
 as JSON. Relative paths are resolved against the current directory.
 A headless host is started automatically when none is running, by every command (help
-too: the host owns the command list) except 'host status', 'host list' and 'host stop',
-which never start one; 'maxdaw host start --gui' opens the window on it so a human can watch
+too: the host owns the command list) except 'host status', 'host list', 'host stop' and
+live.*, which never start one; 'maxdaw host start --gui' opens the window on it so a human can watch
 and edit the same project. The human needs none of this: every saved project folder has an
 "Open in MaxDaw.exe" to double-click.
 
@@ -92,8 +94,9 @@ Options (anywhere on the line):
 Batch lines are either JSON ({"cmd":"track.add","params":{"name":"Bass"}}) or CLI style
 (track.add --name Bass); blank lines and lines starting with # are skipped.
 
-Output: stdout = JSON result. stderr = {"error":{"code","message","hint"}}, and progress
-(a line rewritten in place on a terminal; JSON lines {"progress","message"} with --progress).
+Output: stdout = JSON result. stderr = {"error":{"code","message","hint"}}, progress
+(a line rewritten in place on a terminal; JSON lines {"progress","message"} with --progress),
+and {"human":{"messages","hint"}} when the human told you something meanwhile: read it.
 Exit codes: 0 ok, 1 command failed (or --timeout expired), 2 usage error, 3 host unreachable.
 Any command with --help shows its params and examples ('maxdaw help <command>').
 )";
@@ -162,6 +165,14 @@ struct GlobalOptions {
 // The identity this CLI call carries to the host.
 void identify(RpcClient& client, const GlobalOptions& options) {
   client.setIdentity(options.host.clientName.empty() ? "cli" : options.host.clientName, options.host.clientKind);
+  // What the human says in MaxDaw Live: one JSON line on stderr, for stdout is the result.
+  client.onHumanMessage([](const json& notice) {
+    json said = notice;
+    said.erase("id");  // the request's
+    const std::string line = json{{"human", std::move(said)}}.dump(-1, ' ', false, json::error_handler_t::replace) + "\n";
+    std::fwrite(line.data(), 1, line.size(), stderr);
+    std::fflush(stderr);
+  });
 }
 
 void writeStdout(const std::string& text) {
@@ -435,6 +446,24 @@ int runCommand(std::string command, std::vector<std::string> args, const GlobalO
   return kExitOk;
 }
 
+// `maxdaw live` opens the window; `maxdaw live say ...` is `maxdaw live.say ...`. False when
+// it is none of the live commands, or their help is asked for: the host has that.
+bool runLive(std::string command, std::vector<std::string> args, const GlobalOptions& options) {
+  if (command == "live") {
+    if (args.empty()) {
+      command = "live.show";
+    } else {
+      command += "." + args.front();
+      args.erase(args.begin());
+    }
+  }
+  if (!isLiveCommand(command)) return false;
+  const json paramsSchema = liveCommandSchema(command);
+  if (requestsHelp(paramsSchema, args)) return false;
+  printResult(runLiveCommand(command, args.empty() ? json::object() : parseFlagArgs(paramsSchema, args, command), options.host), options);
+  return true;
+}
+
 int runBatch(const std::vector<std::string>& args, const GlobalOptions& options) {
   std::string file;
   bool atomic = true;
@@ -664,6 +693,7 @@ int run(const std::vector<std::string>& rawArgs) {
   if (command == "host") return runHost(args, options);
   if (command == "open") return runOpen(args, options);
   if (command == "batch") return runBatch(args, options);
+  if (runLive(command, args, options)) return kExitOk;
   return runCommand(command, std::move(args), options);
 }
 

@@ -122,7 +122,11 @@ class Sandbox {
     // Inherited by maxdaw.exe and, through it, by the host it starts. Nothing the developer
     // set for their own work reaches either: no media folder, instance or name.
     setEnvironment("MAXDAW_DATA_DIR", files::toUtf8(root_ / "data"));
-    for (const char* name : {"MAXDAW_MEDIA_DIR", "MAXDAW_INSTANCE", "MAXDAW_AUTHOR", "MAXDAW_AUTHOR_KIND"}) setEnvironment(name, "");
+    for (const char* name : {"MAXDAW_MEDIA_DIR", "MAXDAW_INSTANCE", "MAXDAW_AUTHOR", "MAXDAW_AUTHOR_KIND", "MAXDAW_SONG"}) setEnvironment(name, "");
+    // No window opens on the developer's desktop, and none shows what a test does.
+    setEnvironment("MAXDAW_LIVE", "off");
+    setEnvironment("MAXDAW_LIVE_DIR", files::toUtf8(root_ / "live"));
+    setEnvironment("MAXDAW_LANG", "en");
   }
 
   ~Sandbox() {

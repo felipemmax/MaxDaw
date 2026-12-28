@@ -3,9 +3,9 @@
 #include <chrono>
 #include <thread>
 
-#include "cli/Process.h"
 #include "core/commands/CommandError.h"
 #include "core/util/AppPaths.h"
+#include "core/util/DetachedProcess.h"
 #include "core/util/Files.h"
 
 namespace maxdaw {
@@ -36,7 +36,7 @@ std::filesystem::path hostExecutable() {
 // The host outlives this client: give it a neutral working directory, not ours, and so a
 // MAXDAW_DATA_DIR relative to ours must reach it as an absolute path.
 SpawnedProcess spawnHost(const std::filesystem::path& executable, const std::vector<std::string>& args) {
-  exportAbsoluteDataDirectory();
+  exportAbsoluteDirectories();
   const std::filesystem::path dataDirectory = appDataDirectory();
   files::createDirectories(dataDirectory);
   SpawnedProcess child = spawnDetached(executable, args, dataDirectory);

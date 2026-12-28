@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdio>
 #include <deque>
@@ -12,9 +13,11 @@
 #include <mutex>
 #include <optional>
 #include <thread>
+#include <utility>
 
 #include <juce_core/juce_core.h>
 
+#include "cli/LiveClient.h"
 #include "core/Version.h"
 #include "core/commands/CommandError.h"
 #include "core/commands/Schema.h"
@@ -45,6 +48,7 @@ constexpr const char* kRenderCommand = "render";
 constexpr const char* kRenderStatusCommand = "render.status";
 constexpr const char* kRenderCancelCommand = "render.cancel";
 constexpr int kControlTimeoutMs = 30000;
+constexpr auto kSentAtOnce = std::chrono::seconds(2);
 
 constexpr std::uintmax_t kMaxImageBytes = 4u * 1024u * 1024u;
 
@@ -61,22 +65,21 @@ constexpr const char* kInstructions =
     "COMMENTS: the human's requests, anchored to exact places. Start every session with maxdaw_comments; "
     "'get' one before acting on it, then 'resolve' it with one sentence. Do not guess subjective choices: "
     "'add' a question (assignee 'human', tags ['question']) and 'wait'.\n\n"
-    "AUDIO, exports and older exports never go into Git or the project folder, but into the media folder, "
-    "best on a separate SSD with free space. When you start on a project run media.info, tell the human "
-    "what it recommends and let them choose the drive; then media.set {root}, and media.move if the "
-    "project has audio.\n\n"
-    "VERSIONS: after each meaningful step run version.save {message}, in the human's language. It commits "
-    "the project's files, never audio, to its own Git repository or the one around it. version.list shows them, version.restore goes back. Never push unless asked.\n\n"
-    "SHOWING a project: tell the human to double-click 'Open in MaxDaw.exe' in its folder. Saving puts it "
-    "there; project.prepare {dir, recursive: true} gives it to existing projects. Never write .cmd, .bat "
-    "or .ps1 launchers. To open the window yourself: 'maxdaw open <folder>' in a shell, or "
-    "host.showWindow. What the human opens, edits or plays there is theirs: project.open of it joins them "
-    "(alreadyOpen). For another project pass `instance` to maxdaw_run: all later calls work in that MaxDaw "
-    "(host.list shows the running ones; a new name starts your own). Or ask them to save and close "
-    "that window, then retry.\n\n"
-    "EXPORTS: while a render runs everything is locked (E_STATE). Wait; render.status "
-    "tells how far it is; render.cancel only your own. keepPrevious: true keeps the mix it replaces in "
-    "the media folder's history.";
+    "AUDIO, exports too, never goes into Git or the project folder, but into the media folder, best on a "
+    "separate SSD. When you start on a project run media.info, tell the human what it recommends and let them "
+    "choose the drive; then media.set {root}, and media.move if the project has audio.\n\n"
+    "THE HUMAN FOLLOWS YOU in MaxDaw Live and may write while you work: a second text with a result, or E_STATE "
+    "when they say stop. Act on it and answer with live.reply {id, message}. Say what you do with live.say "
+    "{message, step, of}; hand over finished parts and mixes with {file, part | mix}.\n\n"
+    "VERSIONS: after each meaningful step run version.save {message}, in the human's language; "
+    "version.restore goes back. Never push unless asked.\n\n"
+    "SHOWING a project: the human double-clicks 'Open in MaxDaw.exe' in its folder. Saving puts it there; "
+    "project.prepare {dir, recursive: true} gives it to existing projects. Never write .cmd, .bat or .ps1 "
+    "launchers. To open the window yourself: host.showWindow, or 'maxdaw open <folder>' in a shell. What the "
+    "human opens or edits there is theirs: project.open of it joins them (alreadyOpen); for another project "
+    "pass a new `instance` to maxdaw_run.\n\n"
+    "EXPORTS: while a render runs everything is locked (E_STATE): wait; render.status tells how far it is; "
+    "render.cancel only your own.";
 
 constexpr const char* kCommentsToolDescription =
     "Comments anchored to exact places in the project: the work queue between the human and you. "
@@ -190,6 +193,9 @@ class McpServer {
   explicit McpServer(HostOptions options)
       : options_(std::move(options)), allTools_(environmentVariable("MAXDAW_MCP_TOOLS") == "all") {
     identify("mcp");
+    client_.onHumanMessage([this](const json& notice) { addNotice(humanMessageText(notice)); });
+    client_.giveUpWhen([this] { return waits_ && isAbandoned(); });
+    control_.onHumanMessage([this](const json& notice) { controlNotice_ += (controlNotice_.empty() ? "" : "\n\n") + humanMessageText(notice); });
   }
 
   // Until stdin ends and everything that came has been answered.
@@ -198,6 +204,7 @@ class McpServer {
       readMessages();
       const std::lock_guard<std::mutex> lock(inboxMutex_);
       inputEnded_ = true;
+      inputEndedAt_ = std::chrono::steady_clock::now();
       arrived_.notify_one();
     });
     while (const auto message = nextMessage()) process(*message);
@@ -214,6 +221,7 @@ class McpServer {
     std::string instance;        // the MaxDaw it switches to; empty when it names none
     bool renderStopped = false;  // the client has taken the render back
     std::string failedChoice;    // the project.new or project.open before it that failed
+    std::chrono::steady_clock::time_point arrivedAt = std::chrono::steady_clock::now();
   };
   // How far the render of the request being handled is.
   enum class RenderPhase { NotAsked, Asked, Known, Over };  // Known: the host has reported progress
@@ -234,7 +242,11 @@ class McpServer {
       std::string renderRef = renderRefOf(message);
       std::string instance = instanceOf(message);
       const std::lock_guard<std::mutex> lock(inboxMutex_);
-      inbox_.push_back(Request{std::move(message), std::move(renderRef), std::move(instance)});
+      Request request;
+      request.message = std::move(message);
+      request.renderRef = std::move(renderRef);
+      request.instance = std::move(instance);
+      inbox_.push_back(std::move(request));
       arrived_.notify_one();
     }
   }
@@ -272,6 +284,9 @@ class McpServer {
         if (e.code == errc::connection) return false;
         result = errorResult(e);
       }
+      const std::lock_guard<std::mutex> lock(controlMutex_);
+      appendText(result, controlNotice_);
+      controlNotice_.clear();
     } else if (method != "ping") {
       return false;
     }
@@ -418,6 +433,11 @@ class McpServer {
     }
   }
 
+  // A text of its own: the first one stays the command's result.
+  static void appendText(json& result, const std::string& text) {
+    if (!text.empty()) result["content"].push_back(json{{"type", "text"}, {"text", text}});
+  }
+
   // One command on a connection of its own, while client_ waits for a long one. Never starts
   // a host. Throws E_CONNECTION when there is none.
   json callControl(const std::string& command, const json& params) {
@@ -453,6 +473,7 @@ class McpServer {
     Request request = std::move(inbox_.front());
     inbox_.pop_front();
     busy_ = true;
+    arrivedAt_ = request.arrivedAt;
     if (request.message.is_object() && request.message.contains("id")) currentId_ = request.message["id"];
     renderRef_ = std::move(request.renderRef);
     currentInstance_ = std::move(request.instance);
@@ -468,7 +489,12 @@ class McpServer {
       return;
     }
     if (!message.is_array()) {
-      if (const auto response = handleSafely(message); response && !currentCancelled_) writeLine(*response);
+      saidNow_.clear();
+      const auto response = handleSafely(message);
+      if (response && !currentCancelled_)
+        writeLine(*response);
+      else if (!saidNow_.empty())
+        addNotice(saidNow_);  // the next call says it
       return;
     }
     // JSON-RPC batches (an array of messages) exist in protocol 2025-03-26 (and plain
@@ -549,7 +575,8 @@ class McpServer {
   void identify(const std::string& clientName) {
     const std::string name = !options_.clientName.empty() ? options_.clientName : clientName;
     // A connection made before initialize keeps the old identity: reconnect.
-    client_.setIdentity(name.empty() ? "mcp" : name, options_.clientKind);
+    clientName_ = name.empty() ? "mcp" : name;
+    client_.setIdentity(clientName_, options_.clientKind);
     client_.close();
     const std::lock_guard<std::mutex> lock(controlMutex_);
     control_.setIdentity(name.empty() ? "mcp" : name, options_.clientKind);
@@ -606,10 +633,9 @@ class McpServer {
   }
 
   json callTool(const json& params) {
-    notice_.clear();
     json result = runNamedTool(params);
-    // A text of its own: the first one stays the command's result.
-    if (!notice_.empty()) result["content"].push_back(json{{"type", "text"}, {"text", notice_}});
+    saidNow_ = std::exchange(notice_, {});
+    appendText(result, saidNow_);
     return result;
   }
 
@@ -640,7 +666,7 @@ class McpServer {
         std::string command = name;
         for (auto& c : command)
           if (c == '_') c = '.';
-        if (commandExists(command)) return textResult(dump(runCommand(command, arguments)));
+        if (isLiveCommand(command) || commandExists(command)) return textResult(dump(runCommand(command, arguments)));
       }
     } catch (const CommandError& e) {
       return errorResult(e);
@@ -681,7 +707,7 @@ class McpServer {
     }
     // A text of its own: the first one stays the command's JSON. A command that failed has
     // switched all the same.
-    if (!switched.empty()) result["content"].push_back(json{{"type", "text"}, {"text", switched}});
+    appendText(result, switched);
     return result;
   }
 
@@ -770,7 +796,14 @@ class McpServer {
     return out;
   }
 
+  void addNotice(const std::string& text) { notice_ += (notice_.empty() ? "" : "\n\n") + text; }
+
   json runCommand(const std::string& command, const json& params) {
+    if (isLiveCommand(command)) {
+      HostOptions me = options_;
+      if (me.clientName.empty()) me.clientName = clientName_;
+      return runLiveCommand(command, params, me, [this] { return !isAbandoned(); });
+    }
     return callHost(command, withAbsolutePaths(command, params));
   }
 
@@ -846,6 +879,14 @@ class McpServer {
     };
   }
 
+  // Nobody waits for the answer to the present message. A client that ends closes stdin; one that
+  // has written all its calls at once has closed it too, right after them, and still wants the
+  // answers.
+  bool isAbandoned() {
+    const std::lock_guard<std::mutex> lock(inboxMutex_);
+    return currentCancelled_ || (inputEnded_ && inputEndedAt_ > arrivedAt_ + kSentAtOnce);
+  }
+
   // The host is asked for the render now, under the name the reading thread gave it. Throws
   // E_CANCELLED when the client has taken it back.
   void askForRender(json& params) {
@@ -871,6 +912,8 @@ class McpServer {
     ensureConnected();
     requireSameProject(method);  // of a MaxDaw that was still starting, or that this has started
     if (worksInProject(method)) projects_.try_emplace(options_.instance, openProject());
+    waits_ = method == "comment.wait";
+    const juce::ScopeGuard answered{[&] { waits_ = false; }};
     try {
       json result = client_.call(method, params, 0, progressHandler());
       followProject(method);
@@ -959,7 +1002,7 @@ class McpServer {
       return;
     }
     if (method == "project.overview")
-      if (const auto gone = projectGone()) notice_ = gone->what + ". This is what is open now, and later calls work in it.";
+      if (const auto gone = projectGone()) addNotice(gone->what + ". This is what is open now, and later calls work in it.");
     const InstanceProject now = openProject();
     const auto mine = projects_.find(options_.instance);
     // What the human opened while the call ran (comment.wait) is not taken over. A restored
@@ -979,12 +1022,15 @@ class McpServer {
 
   HostOptions options_;
   bool allTools_;
+  std::string clientName_ = "mcp";
   std::string negotiated_;  // protocol version agreed in initialize; empty before
   RpcClient client_;
+  bool waits_ = false;  // the call that runs does nothing else: it can be left at any moment
   InstanceInfo host_;
   std::map<std::string, InstanceProject> projects_;  // what the client works in, by instance
   std::string failedChoice_;  // see Request; of the one being handled
-  std::string notice_;  // for the client, next to the result of the call that runs
+  std::string notice_;   // for the client, next to the result of the call that runs, or of the next one
+  std::string saidNow_;  // the one that goes with the present answer
   std::map<std::string, json> schemas_;
   json progressToken_;  // of the tools/call in progress; null: the client wants none
   double progressSent_ = -1.0;
@@ -993,7 +1039,9 @@ class McpServer {
   std::condition_variable arrived_;
   std::deque<Request> inbox_;
   bool inputEnded_ = false;
+  std::chrono::steady_clock::time_point inputEndedAt_;
   bool busy_ = false;  // a message taken from the inbox is being handled
+  std::chrono::steady_clock::time_point arrivedAt_;  // when it came, maybe long before
   json currentId_;     // its id, null without one
   std::string renderRef_;        // see Request, for this message
   std::string currentInstance_;  // the same
@@ -1001,10 +1049,11 @@ class McpServer {
   RenderPhase renderPhase_ = RenderPhase::NotAsked;
   std::atomic<bool> currentCancelled_{false};  // the client does not want its answer any more
 
-  // Guards the two below (callControl), and options_.instance, which the handling thread changes.
+  // Guards the ones below (callControl), and options_.instance, which the handling thread changes.
   std::mutex controlMutex_;
   RpcClient control_;
   InstanceInfo controlHost_;
+  std::string controlNotice_;  // what the human said with the answers of control_
 };
 
 // Responses and progress come from both threads: one line at a time.

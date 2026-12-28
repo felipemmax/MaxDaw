@@ -51,6 +51,7 @@ hear. MaxDaw is designed around that:
 | **Render & analysis** | Offline bounce to WAV/FLAC with stems; loudness, true peak, spectrum, stereo and per-track levels; waits for sample players to finish loading before it plays (render settle) and warns about instruments or notes that made no sound; a card shows the progress while MaxDaw is locked, whoever started the export, so the file is exactly the project you see |
 | **Projects** | A double-click on `Open in MaxDaw.exe` in the project folder opens it; versions with a message, kept in Git, and back to any of them; audio, exports and older exports in a media folder, best on a separate SSD |
 | **Collaboration** | Comments anchored to the project, a bar range, a track, a clip, a few notes or a plugin parameter, with replies, questions and resolutions; agents work through them as a queue and the human sees every agent edit live |
+| **MaxDaw Live** | A window in which you follow the agents while they compose and record: progress, notes and recordings as they are made; listen to the song so far without disturbing them, and tell them what to change while they work |
 | **GUI** | Arrange view, piano roll with velocity lane, mixer, comments panel — all driving the same commands |
 | **Agents** | CLI with JSON I/O and meaningful exit codes, stdio MCP server, atomic `batch`, undo/redo, project overview in one call, progress reports for long commands, screenshots of the window |
 
@@ -201,9 +202,26 @@ sentence saying what it changed; when it needs a decision from you, it asks with
 comment. See [`docs/COLLABORATION.md`](docs/COLLABORATION.md).
 
 Agents that prefer a shell can use the CLI directly: stdout is the JSON result, errors go to
-stderr as `{"error":{"code","message","hint"}}`, and the exit code is 0 ok, 1 command failed,
-2 usage, 3 host unreachable. `maxdaw batch` runs many commands as one atomic undo step. Every
-agent, whatever its tool, starts at [`AGENTS.md`](AGENTS.md).
+stderr as `{"error":{"code","message","hint"}}` (and what you say in MaxDaw Live as
+`{"human":...}`), and the exit code is 0 ok, 1 command failed, 2 usage, 3 host unreachable.
+`maxdaw batch` runs many commands as one atomic undo step. Every agent, whatever its tool, starts
+at [`AGENTS.md`](AGENTS.md).
+
+### Follow the agent while it works: MaxDaw Live
+
+Agents often work out of sight, in several MaxDaws without a window at once. **MaxDaw Live** shows
+all of it in one place, and nothing you do in it holds them up:
+
+- **See** what is being written and recorded, how far it is, and what the agent says it is doing.
+- **Hear the song** plays the newest mix, or the finished parts together. *Recordings* switches on
+  hearing each recording as soon as it is made; it starts muted.
+- **Talk to the agent**: write in the box at the bottom and press *Send*. It gets the message with its
+  next command and can answer. *Stop and send* also ends the recording that runs, and the agent cannot
+  go on before it has read you; with nothing written it waits for your next word. Drag over the notes first to say which bars you mean.
+
+It opens by itself when an agent begins to work without a window on screen (*Options* switches that
+off; once you close it, it stays closed for 12 hours). To open it yourself: *View > Follow the agents
+(MaxDaw Live)*, or `maxdaw live`. It speaks Portuguese on a Portuguese Windows, and English otherwise.
 
 ## Host and data
 
@@ -213,7 +231,9 @@ agent, whatever its tool, starts at [`AGENTS.md`](AGENTS.md).
   in its window.
 - Data (settings, plugin cache, instrument library, running instances) lives in
   `%USERPROFILE%\.maxdaw`; set `MAXDAW_DATA_DIR` to use another folder. `MAXDAW_MEDIA_DIR` sets the
-  media folder instead of the window.
+  media folder instead of the window. What MaxDaw Live shows is in `%USERPROFILE%\.maxdaw\live`, with
+  copies of the recordings; it cleans up after itself (about a week, at most 2 GB of
+  recordings and 4 GB of parts and mixes that agents hand over).
 - Several hosts can run side by side with `--instance <name>`; `maxdaw host list` shows them and
   their projects.
 - `examples/demo` is a small project you can open with
@@ -224,8 +244,8 @@ agent, whatever its tool, starts at [`AGENTS.md`](AGENTS.md).
 | Document | For |
 |---|---|
 | [`AGENTS.md`](AGENTS.md) | The entry point for every agent (and a quick start for humans): using MaxDaw or developing it |
-| [`docs/AGENT-GUIDE.md`](docs/AGENT-GUIDE.md) | Composing with MaxDaw as an agent: workflow, media folder and versions, notation, instruments, mixing by measurement |
-| [`docs/COLLABORATION.md`](docs/COLLABORATION.md) | Comments between the human and agents, step by step |
+| [`docs/AGENT-GUIDE.md`](docs/AGENT-GUIDE.md) | Composing with MaxDaw as an agent: workflow, media folder and versions, notation, instruments, mixing by measurement, working while the human follows |
+| [`docs/COLLABORATION.md`](docs/COLLABORATION.md) | Comments between the human and agents, step by step; talking while the agent works |
 | [`docs/MCP.md`](docs/MCP.md) | Connecting MCP clients, the tools, a sample session |
 | [`docs/COMMANDS.md`](docs/COMMANDS.md) | Every command, its parameters and examples (generated) |
 | [`docs/DEVELOPING.md`](docs/DEVELOPING.md) | Changing MaxDaw: commands, devices, UI, tests, threads, releases |

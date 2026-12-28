@@ -51,6 +51,7 @@ escutam. O MaxDaw foi desenhado em torno disso:
 | **Render e análise** | Exportação offline para WAV/FLAC com stems; loudness, true peak, espectro, estéreo e nível de cada faixa; espera os samplers terminarem de carregar antes de tocar e avisa quando um instrumento ou uma nota não soou; um cartão mostra o progresso enquanto o MaxDaw fica bloqueado, seja quem for que começou a exportação, então o arquivo é exatamente o projeto que você está vendo |
 | **Projetos** | Dois cliques em `Open in MaxDaw.exe`, na pasta do projeto, abrem o projeto; versões com mensagem, guardadas no Git, e volta para qualquer uma delas; áudio, exportações e exportações antigas numa pasta de mídia, de preferência num SSD separado |
 | **Colaboração** | Comentários presos a um ponto exato — o projeto, um trecho de compassos, uma faixa, um clipe, algumas notas ou um parâmetro de plugin —, com respostas, perguntas e resoluções; o agente trata os comentários como uma fila de tarefas e você vê cada edição dele na hora |
+| **MaxDaw Live** | Uma janela para acompanhar os agentes enquanto eles compõem e gravam: o andamento, as notas e as gravações na hora em que são feitas; dá para ouvir como a música está ficando sem atrapalhar ninguém e dizer o que mudar durante o trabalho |
 | **Interface** | Arranjo, piano roll com velocity, mixer, painel de comentários — todos usando os mesmos comandos |
 | **Agentes** | CLI com entrada/saída JSON e códigos de saída claros, servidor MCP, `batch` atômico, desfazer/refazer, visão geral do projeto numa chamada, progresso de comandos longos, capturas da janela |
 
@@ -202,10 +203,28 @@ pergunta com um comentário marcado como pergunta. Veja o
 [`docs/COLLABORATION.md`](docs/COLLABORATION.md).
 
 Agentes que preferem o terminal podem usar a CLI direto: o stdout é o resultado JSON, erros
-vão para o stderr como `{"error":{"code","message","hint"}}` e o código de saída é 0 ok,
-1 comando falhou, 2 uso incorreto, 3 host inacessível. `maxdaw batch` roda vários comandos
-como um único passo de desfazer. Todo agente, seja qual for a ferramenta, começa pelo
-[`AGENTS.md`](AGENTS.md).
+vão para o stderr como `{"error":{"code","message","hint"}}` (e o que você diz no MaxDaw Live,
+como `{"human":...}`), e o código de saída é 0 ok, 1 comando falhou, 2 uso incorreto,
+3 host inacessível. `maxdaw batch` roda vários comandos como um único passo de desfazer. Todo
+agente, seja qual for a ferramenta, começa pelo [`AGENTS.md`](AGENTS.md).
+
+### Acompanhe o agente enquanto ele trabalha: MaxDaw Live
+
+Muitas vezes os agentes trabalham fora da sua vista, em vários MaxDaws sem janela ao mesmo tempo. O
+**MaxDaw Live** mostra tudo num lugar só, e nada do que você faz nele atrasa o trabalho:
+
+- **Veja** o que está sendo escrito e gravado, em que ponto está e o que o agente diz que está fazendo.
+- **Ouvir a música** toca a mixagem mais nova ou as partes prontas juntas. O botão *Gravações* liga e
+  desliga o som de cada gravação assim que ela fica pronta; ele começa mudo.
+- **Fale com o agente**: escreva no campo de baixo e clique em *Enviar*. Ele recebe a mensagem no
+  próximo comando e pode responder. *Parar e enviar* também interrompe a gravação em andamento, e o
+  agente só continua depois de ler o que você escreveu; sem nada escrito, ele para e espera você falar.
+  Para dizer de quais compassos está falando, arraste o mouse sobre as notas antes.
+
+A janela abre sozinha quando um agente começa a trabalhar sem nenhuma janela na tela (dá para desligar
+isso em *Opções*; se você fechar, ela fica fechada por 12 horas). Para abrir quando quiser: *View >
+Follow the agents (MaxDaw Live)* ou `maxdaw live`. Ela fala português num Windows em português e inglês
+nos outros.
 
 ## Host e dados
 
@@ -215,7 +234,9 @@ como um único passo de desfazer. Todo agente, seja qual for a ferramenta, come�
   pessoa trabalha na janela dele.
 - Os dados (configurações, cache de plugins, biblioteca de instrumentos, instâncias) ficam em
   `%USERPROFILE%\.maxdaw`; defina `MAXDAW_DATA_DIR` para usar outra pasta. `MAXDAW_MEDIA_DIR` define
-  a pasta de mídia no lugar da janela.
+  a pasta de mídia no lugar da janela. O que o MaxDaw Live mostra fica em `%USERPROFILE%\.maxdaw\live`,
+  com cópias das gravações; ele mesmo faz a limpeza (cerca de uma semana, no máximo 2 GB
+  de gravações e 4 GB de partes e mixagens que os agentes entregam).
 - Vários hosts podem rodar lado a lado com `--instance <nome>`; `maxdaw host list` mostra quais são
   e os projetos deles.
 - `examples/demo` é um projeto pequeno: `maxdaw project.open --dir examples/demo`.
@@ -225,8 +246,8 @@ como um único passo de desfazer. Todo agente, seja qual for a ferramenta, come�
 | Documento | Para quê |
 |---|---|
 | [`AGENTS.md`](AGENTS.md) | Ponto de partida de todo agente (e um começo rápido para pessoas): usar o MaxDaw ou desenvolvê-lo |
-| [`docs/AGENT-GUIDE.md`](docs/AGENT-GUIDE.md) | Compor com o MaxDaw como agente: fluxo de trabalho, pasta de mídia e versões, notação, instrumentos, mixagem por medição |
-| [`docs/COLLABORATION.md`](docs/COLLABORATION.md) | Comentários entre a pessoa e os agentes, passo a passo |
+| [`docs/AGENT-GUIDE.md`](docs/AGENT-GUIDE.md) | Compor com o MaxDaw como agente: fluxo de trabalho, pasta de mídia e versões, notação, instrumentos, mixagem por medição, trabalhar enquanto a pessoa acompanha |
+| [`docs/COLLABORATION.md`](docs/COLLABORATION.md) | Comentários entre a pessoa e os agentes, passo a passo; como conversar durante o trabalho |
 | [`docs/MCP.md`](docs/MCP.md) | Como conectar clientes MCP, as ferramentas, uma sessão de exemplo |
 | [`docs/COMMANDS.md`](docs/COMMANDS.md) | Todos os comandos, parâmetros e exemplos (gerado) |
 | [`docs/DEVELOPING.md`](docs/DEVELOPING.md) | Mexer no MaxDaw: comandos, dispositivos, interface, testes, threads, versões |

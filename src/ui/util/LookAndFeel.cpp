@@ -111,6 +111,17 @@ void MaxDawLookAndFeel::drawButtonBackground(juce::Graphics& g, juce::Button& bu
   g.drawRoundedRectangle(bounds, 3.0f, 1.0f);
 }
 
+std::unique_ptr<juce::FocusOutline> MaxDawLookAndFeel::createFocusOutlineForComponent(juce::Component&) {
+  struct Line final : juce::FocusOutline::OutlineWindowProperties {
+    juce::Rectangle<int> getOutlineBounds(juce::Component& component) override { return component.getScreenBounds(); }
+    void drawOutline(juce::Graphics& g, int width, int height) override {
+      g.setColour(theme::text);
+      g.drawRoundedRectangle(juce::Rectangle<int>(width, height).toFloat().reduced(1.0f), 3.0f, 1.5f);
+    }
+  };
+  return std::make_unique<juce::FocusOutline>(std::make_unique<Line>());
+}
+
 void MaxDawLookAndFeel::drawRotarySlider(juce::Graphics& g, int x, int y, int width, int height, float position,
                                          float startAngle, float endAngle, juce::Slider& slider) {
   const auto area = juce::Rectangle<int>(x, y, width, height).toFloat().reduced(2.0f);

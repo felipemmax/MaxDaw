@@ -9,6 +9,9 @@
 //       a human opens MaxDaw ("Open in MaxDaw.exe", MaxDaw-App.exe, a folder dropped on
 //       it): the project comes up in the right window, maybe another host's
 //       (OpenRequest.h), and a failure is shown in a message box
+//   maxdaw-host --live
+//       MaxDaw Live, the window in which the human follows the agents (ui/live/LiveWindow.h).
+//       Nothing of a host is started
 //   ... --report <file>
 //       with a project path: started by `maxdaw open`. No message box; the outcome is
 //       written to <file> as JSON (HostConnection.h, openForHuman)
@@ -31,6 +34,7 @@
 #include "core/commands/CoreCommands.h"
 #include "core/commands/HumansProject.h"
 #include "core/commands/Schema.h"
+#include "core/live/HostLink.h"
 #include "core/rpc/InstanceDiscovery.h"
 #include "core/rpc/MessageThreadDispatcher.h"
 #include "core/rpc/RpcServer.h"
@@ -43,6 +47,7 @@
 #include "host/Splash.h"
 #include "ui/MainWindow.h"
 #include "ui/commands/UiCommands.h"
+#include "ui/live/LiveWindow.h"
 #include "ui/pianoroll/PianoRollDebug.h"
 
 namespace maxdaw {
@@ -142,8 +147,12 @@ class HostApplication final : public juce::JUCEApplication, private Session::Lis
     // Plugin scanner child (maxdaw-host --scan-plugin <file> ...): scans one plugin file and
     // ends the process right there; nothing of the host is started. See PluginScanner.h.
     if (runPluginScanChildIfRequested(getCommandLineParameterArray())) return;
+    if (getCommandLineParameterArray().contains("--live")) {
+      showLive();
+      return;
+    }
     // Plugin scanner children start in other directories: they must find the same data.
-    exportAbsoluteDataDirectory();
+    exportAbsoluteDirectories();
     options_ = parseOptions(getCommandLineParameterArray());
     const juce::File program = juce::File::getSpecialLocation(juce::File::currentExecutableFile);
     rememberApp(files::fromUtf8(program.getFullPathName().toStdString()), options_.byHuman && options_.reportFile.empty());
@@ -172,6 +181,7 @@ class HostApplication final : public juce::JUCEApplication, private Session::Lis
     // too, or joining them would wait for them.
     if (engine_ && engine_->renderer() != nullptr) engine_->renderer()->shutDown();
     if (session_) session_->commentFeed().shutdown();
+    if (live_) live_->shutDown();
     dispatcher_.shutdown();
     if (server_) server_->stop();
     projectTimer_.stopTimer();
@@ -182,7 +192,9 @@ class HostApplication final : public juce::JUCEApplication, private Session::Lis
       removeInstanceFile(options_.instance, instancesDirectory());
     }
     window_.reset();
+    liveWindow_.reset();
     server_.reset();
+    live_.reset();
     windowContext_.reset();
     context_.reset();
     registry_.reset();
@@ -202,6 +214,16 @@ class HostApplication final : public juce::JUCEApplication, private Session::Lis
   }
 
  private:
+  void showLive() {
+    try {
+      const juce::File program = juce::File::getSpecialLocation(juce::File::currentExecutableFile);
+      liveWindow_ = createLiveWindow(program, getCommandLineParameterArray().contains("--automatic"), [this] { quit(); });
+    } catch (const CommandError&) {
+      setApplicationReturnValue(1);  // the live folder cannot be written: there is nothing to show either
+    }
+    if (liveWindow_ == nullptr) quit();
+  }
+
   // A human opened MaxDaw or a project: finds the window for it. False when another host
   // shows it; true when this process goes on to be a host, with options_.instance taken.
   bool becomesHost() {
@@ -272,9 +294,15 @@ class HostApplication final : public juce::JUCEApplication, private Session::Lis
 
     if (!options_.projectDir.empty()) session_->load(files::fromUtf8(options_.projectDir));
 
+    live::HostLink::Hooks hooks;
+    hooks.editor = [this] { return remoteDepth_ > 0 ? remoteCaller_ : CallerInfo{"human", windowContext_->caller().name}; };
+    hooks.windowVisible = [this] { return isWindowVisible(); };
+    hooks.hasSound = [] { return environmentVariable("MAXDAW_AUDIO") != "off"; };
+    live_ = std::make_unique<live::HostLink>(*session_, *registry_, engine_->renderer(), options_.instance, std::move(hooks));
+
     server_ = std::make_unique<RpcServer>(
         token_, [this, run = makeCommandHandler(*registry_, *context_, remoteDispatcher())](const std::string& method, const json& params) {
-          json result = run(method, params);
+          json result = live_->run(method, params, run);
           if (isFileCommand(method) || isListening(method)) afterRemoteUse(method, result);
           return result;
         });
@@ -636,6 +664,8 @@ class HostApplication final : public juce::JUCEApplication, private Session::Lis
   std::unique_ptr<CommandRegistry> registry_;
   std::unique_ptr<CommandContext> context_;
   std::unique_ptr<CommandContext> windowContext_;  // message thread only
+  std::unique_ptr<live::HostLink> live_;  // tells MaxDaw Live what goes on here
+  std::unique_ptr<juce::DocumentWindow> liveWindow_;  // --live: this process is that window
   std::unique_ptr<RpcServer> server_;
   std::unique_ptr<juce::DocumentWindow> window_;
   std::chrono::steady_clock::time_point startedAt_ = std::chrono::steady_clock::now();

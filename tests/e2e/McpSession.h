@@ -10,6 +10,7 @@
 #include <condition_variable>
 #include <mutex>
 #include <optional>
+#include <utility>
 
 namespace maxdaw::test {
 
@@ -43,7 +44,7 @@ class McpSession {
   }
 
   ~McpSession() {
-    CloseHandle(toServer_);
+    if (toServer_ != nullptr) CloseHandle(toServer_);
     if (WaitForSingleObject(process_.hProcess, 20000) != WAIT_OBJECT_0)
       TerminateProcess(process_.hProcess, 1);
     reader_.join();
@@ -72,6 +73,11 @@ class McpSession {
   void runIn(int id, const std::string& instance, const std::string& command,
              const json& params = json::object()) const {
     call(id, "maxdaw_run", {{"instance", instance}, {"command", command}, {"params", params}});
+  }
+  // The client ends. Whether the server does so too, in time.
+  bool leave(double seconds) {
+    CloseHandle(std::exchange(toServer_, nullptr));
+    return WaitForSingleObject(process_.hProcess, static_cast<DWORD>(seconds * 1000)) == WAIT_OBJECT_0;
   }
   void cancel(int id) const {
     send({{"method", "notifications/cancelled"}, {"params", {{"requestId", id}}}});

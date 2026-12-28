@@ -38,6 +38,7 @@ $env:MAXDAW_INSTANCE = 'me'                    # your own host; "default" is the
 $env:MAXDAW_AUTHOR   = 'dev-me'                # who your edits are signed by
 $env:MAXDAW_DATA_DIR = "$PWD\.scratch-data"    # private settings (media folder!), plugin cache, instrument library
 $env:MAXDAW_AUDIO    = 'off'                   # optional: no audio device for hosts you start
+$env:MAXDAW_LIVE     = 'off'                   # your tries do not show up in the human's MaxDaw Live, nor open it
 build-me/bin/maxdaw project.new --name Test
 build-me/bin/maxdaw host stop --discard        # always stop the hosts you started
 ```
@@ -45,6 +46,26 @@ build-me/bin/maxdaw host stop --discard        # always stop the hosts you start
 Set `MAXDAW_DATA_DIR` in every shell before you try `media.set` or `maxdaw open`: the media folder
 is one setting for all projects, and the human's is in the default data directory.
 `maxdaw open` and `host start --gui` put a real window on the human's screen.
+
+**Trying MaxDaw Live** (ARCHITECTURE.md section 12): its live folder does not follow
+`MAXDAW_DATA_DIR`, so give it one of its own instead of `MAXDAW_LIVE=off`:
+
+```powershell
+Remove-Item Env:MAXDAW_LIVE -ErrorAction SilentlyContinue
+$env:MAXDAW_LIVE_DIR = "$PWD\.scratch-live"    # an absolute path: the host runs in another directory
+$env:MAXDAW_SONG     = 'Teste'                 # name of the song; set it before the host starts
+$env:MAXDAW_LANG     = 'en'                    # or pt; without it the language of Windows
+build-me/bin/maxdaw live.set --automatic false # no window comes up by itself
+build-me/bin/maxdaw track.add --name Violas    # what an agent does ...
+build-me/bin/maxdaw live.say --message "Recording the violas" --step 1 --of 3
+build-me/bin/maxdaw --as human live.tell --message "Softer, please"   # ... and what the human says
+build-me/bin/maxdaw track.set --track t1 --volumeDb -3                # {"human":...} on stderr
+build-me/bin/maxdaw-host.exe --live            # the window, on the screen; silent with MAXDAW_AUDIO=off
+```
+
+`maxdaw live` and a window that comes up by itself do have sound: they start without the
+`MAXDAW_AUDIO` of whoever asked. No command closes the window; end the one you opened. Delete the
+folder afterwards, with the copy of the program in it.
 
 A host started by an older build keeps running the old code: `host stop` it after a rebuild.
 If several people share the machine, each uses their own build directory and instance, stops
@@ -69,6 +90,9 @@ sources, so a new file needs no CMake edit.
 | Built-in instruments and effects | `src/engine/devices/` | `Devices.cpp` catalogue (section 4) |
 | An interface core or UI needs from the engine | `src/core/commands/services/<X>Service.h` | implemented in the engine module |
 | GUI | `src/ui/` | `createMainWindow` in `ui/MainWindow.cpp` |
+| MaxDaw Live: files, messages, a host's side | `src/core/live/` | `HostLink`, created in `host/Main.cpp`; `LiveFolder.h` has the layout |
+| MaxDaw Live: the window | `src/ui/live/` | `LiveWindow.h`; its own process, no `Session`, no engine |
+| MaxDaw Live: `live.*` without a host | `src/cli/LiveClient.*` | shared by the CLI and the MCP server |
 | Which host shows a project a human opens | `src/host/OpenRequest.*` | `openForHuman` |
 | `Open in MaxDaw.exe` | `src/launcher/` | plain Win32: no JUCE, no `maxdaw_core`, never trusts the project folder |
 | MCP | `src/cli/mcp/` | `runMcpServer` |
@@ -213,7 +237,7 @@ accessor (`pluginHost(engine)`, `transportOf(engine)`, `rendererOf(engine)`).
 * **Git** runs through `core/util/Git.h` only, which keeps a repository from running programs.
 * **Long-running commands** (`thread = Worker`: render, analyze, plugin.scan,
   plugin.screenshot, selftest.plugins, comment.wait, media.*, version.*, project.prepare,
-  ui.showDialog; anything that walks a disk or starts a program belongs here) read the model
+  project.snapshot, live.*, ui.showDialog; anything that walks a disk or starts a program belongs here) read the model
   only through `context.session().snapshotOnMainThread()`, report
   `context.progress(fraction, message)`, and apply changes by running a separate Main command:
   `session.callOnMainThread([&] { result = registry.run(context, "clip.addAudio", params); });`.
@@ -304,6 +328,9 @@ third-party plugin or an audio device.
 * **MSVC gotcha:** never put a raw string literal (`R"(...)"`) inside `CHECK`/`REQUIRE`; put it
   in a variable first.
 * Text with accents in tests is how UTF-8 stays correct: use it (`"Baixo elétrico"`).
+* `TestEnvironment.cpp` and `Sandbox.h` set `MAXDAW_LIVE=off`, a live folder of their own and
+  English, so no test reaches the human's MaxDaw Live. A core test about it takes a `LiveScope`
+  (`tests/core/LiveTestSupport.h`): live is on, in an empty folder, until the scope ends.
 * An engine test that needs the whole engine builds `Session session; Engine engine(session);`
   and registers the commands (`EngineTests.cpp`).
 
@@ -312,6 +339,8 @@ third-party plugin or an audio device.
 * **Message thread** owns the `Session`; every command runs there unless it is a Worker.
   The RPC server reads on its own threads and marshals.
 * **Worker commands** run on the RPC connection's thread (section 3 for their rules).
+* **MaxDaw Live** writes its files on threads of its own and never waits for the message thread. A
+  `RenderMonitor` is called on the rendering thread: copy the block and return.
 * **Audio thread** reads only an immutable `PlaybackGraph` snapshot, swapped in atomically
   after each edit; it never locks, allocates or touches the model.
 * **Plugin instances** (VST3 COM objects, editor windows) are created, used and destroyed on
@@ -383,7 +412,7 @@ your tree.
 
 * **CI** (`.github/workflows/ci.yml`, every push to `main` and every pull request): Windows
   2022, `scripts/build.ps1 -Config Release`, `scripts/test.ps1` with a temporary
-  `MAXDAW_DATA_DIR`; pushes to `main` upload `maxdaw.exe`, `maxdaw-host.exe` and
+  `MAXDAW_DATA_DIR` and `MAXDAW_LIVE=off`; pushes to `main` upload `maxdaw.exe`, `maxdaw-host.exe` and
   `maxdaw-open.exe` as artifacts.
 * **Release** (`.github/workflows/release.yml`, on a pushed tag `v<x.y.z>`): checks that the
   tag, `project(MaxDaw VERSION ...)` in `CMakeLists.txt` and the `CHANGELOG.md` section agree,

@@ -1230,6 +1230,45 @@ std::optional<std::vector<std::uint8_t>> Session::readPluginState(const PluginSl
   }
 }
 
+Session::Copy Session::copyToListen() const {
+  Copy copy;
+  copy.project = project_;
+  copy.project.media.clear();  // that folder is this project's
+  for (Track& track : copy.project.tracks)
+    for (Clip& clip : track.clips) {
+      if (clip.type != ClipType::Audio) continue;
+      std::error_code ec;
+      const std::filesystem::path file = directory_.empty() ? files::fromUtf8(clip.file) : resolvePath(clip.file);
+      if (!std::filesystem::is_regular_file(file, ec)) copy.missing.push_back(clip.file);
+      if (file.is_absolute()) clip.file = files::toUtf8(file);
+    }
+  const auto copySlot = [&](PluginSlot& slot) {
+    std::optional<std::vector<std::uint8_t>> state = stateStore_ != nullptr ? stateStore_->captureState(slot) : std::nullopt;
+    if (!state) state = readPluginState(slot);
+    slot.state.clear();
+    if (!state) return;
+    slot.state = std::string(kPluginStateDir) + "/" + slot.id + ".bin";
+    copy.states[slot.state] = std::move(*state);
+  };
+  for (Track& track : copy.project.tracks) {
+    if (track.instrument) copySlot(*track.instrument);
+    for (PluginSlot& slot : track.fx) copySlot(slot);
+  }
+  for (PluginSlot& slot : copy.project.master.fx) copySlot(slot);
+  return copy;
+}
+
+void Session::Copy::write(const std::filesystem::path& directory) const {
+  constexpr const char* kMark = "maxdaw-copy.txt";
+  std::error_code ec;
+  if (std::filesystem::exists(directory, ec) && !std::filesystem::is_empty(directory, ec) && !std::filesystem::is_regular_file(directory / kMark, ec))
+    throw CommandError(errc::state, files::toUtf8(directory) + " is not empty", "Pass a new folder, or one that holds an earlier copy.");
+  files::createDirectories(directory / kPluginStateDir);
+  files::writeTextAtomic(directory / kMark, "A copy of a MaxDaw project to listen to. It can be deleted.\n");
+  for (const auto& [name, bytes] : states) files::writeBytesAtomic(directory / files::fromUtf8(name), bytes);
+  files::writeTextAtomic(directory / kProjectFileName, projectToJson(project).dump(2) + "\n");
+}
+
 void Session::addListener(Listener* listener) {
   if (listener != nullptr && std::find(listeners_.begin(), listeners_.end(), listener) == listeners_.end())
     listeners_.push_back(listener);

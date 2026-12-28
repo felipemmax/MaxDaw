@@ -66,6 +66,7 @@ enum CommandIds : juce::CommandID {
   cmdCommentSelection,
   cmdToggleComments,
   cmdShowResolved,
+  cmdLive,
   cmdClearTimeSelection,
   cmdYourName,
   cmdSaveVersion,
@@ -81,7 +82,7 @@ const juce::CommandID kAllCommands[] = {
     cmdDelete,      cmdDuplicate,  cmdSelectAll,      cmdSplit,         cmdAddTrack,        cmdRemoveTrack, cmdDuplicateTrack,
     cmdMuteTrack,   cmdToggleMixer, cmdTogglePianoRoll, cmdZoomIn,       cmdZoomOut,         cmdZoomFit,    cmdTracksTaller,
     cmdTracksShorter, cmdPlayStop, cmdRecord,         cmdHome,          cmdLoop,            cmdMetronome,  cmdDeviceSettings,
-    cmdPluginBrowser, cmdAbout,    cmdCommandLog,     cmdCommentSelection, cmdToggleComments, cmdShowResolved,
+    cmdPluginBrowser, cmdAbout,    cmdCommandLog,     cmdCommentSelection, cmdToggleComments, cmdShowResolved, cmdLive,
     cmdClearTimeSelection, cmdYourName, cmdSaveVersion, cmdVersions, cmdMediaFolder, cmdShowProjectFolder, cmdShowExportsFolder,
 };
 
@@ -653,6 +654,9 @@ void MainComponent::getCommandInfo(juce::CommandID id, juce::ApplicationCommandI
       info.addDefaultKeypress('e', ctrl);
       info.setTicked(state_.lowerPane() == Pane::PianoRoll);
       break;
+    case cmdLive:
+      info.setInfo("Follow the agents (MaxDaw Live)", "Open the window that shows what the agents do, plays it and lets you talk to them", "View", 0);
+      break;
     case cmdZoomIn:
       info.setInfo("Zoom in", "Zoom the timeline in", "View", 0);
       info.addDefaultKeypress('=', none);
@@ -826,6 +830,7 @@ bool MainComponent::perform(const InvocationInfo& info) {
     case cmdToggleComments:
       state_.setLowerPane(state_.lowerPane() == Pane::Comments ? Pane::None : Pane::Comments);
       break;
+    case cmdLive: runner_.run("live.show"); break;
     case cmdShowResolved: state_.setShowResolvedComments(!state_.showResolvedComments()); break;
     case cmdYourName: askUserName(); break;
     default: return false;
@@ -871,7 +876,7 @@ juce::PopupMenu MainComponent::getMenuForIndex(int, const juce::String& name) {
   } else if (name == "Track") {
     add({cmdAddTrack, cmdDuplicateTrack, cmdRemoveTrack, 0, cmdMuteTrack});
   } else if (name == "View") {
-    add({cmdToggleMixer, cmdTogglePianoRoll, cmdToggleComments, 0, cmdShowResolved, 0, cmdZoomIn, cmdZoomOut, cmdZoomFit, 0,
+    add({cmdToggleMixer, cmdTogglePianoRoll, cmdToggleComments, 0, cmdShowResolved, 0, cmdLive, 0, cmdZoomIn, cmdZoomOut, cmdZoomFit, 0,
          cmdTracksTaller, cmdTracksShorter});
   } else if (name == "Transport") {
     add({cmdPlayStop, cmdRecord, cmdHome, 0, cmdLoop, cmdMetronome});

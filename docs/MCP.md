@@ -14,8 +14,9 @@ all work on the same project when they use the same instance; `maxdaw host start
 agent passes `instance` to `maxdaw_run` (see [Tools](#tools)).
 
 At `initialize` the server tells the agent the essentials: read the comments first, keep audio
-in the media folder, save versions in Git, have the human open projects with a double-click, and
-wait while an export runs. The details are in [AGENT-GUIDE.md](AGENT-GUIDE.md) sections 2 and 5.
+in the media folder, listen to the human who follows the work, save versions in Git, have the human
+open projects with a double-click, and wait while an export runs. The details are in
+[AGENT-GUIDE.md](AGENT-GUIDE.md) sections 2, 5 and 12.
 
 ## Register it
 
@@ -148,8 +149,10 @@ A local-model agent without MCP support can run the same commands through the CL
 | `MAXDAW_INSTANCE` | which host to talk to at first (default `default`, the one the MaxDaw window normally runs). The agent can change it later with `instance` of `maxdaw_run` |
 | `MAXDAW_DATA_DIR` | data root (settings, plugin cache, instrument library, running instances); host and clients must agree |
 | `MAXDAW_MEDIA_DIR` | read by a host the server starts: the media folder, instead of the one chosen with `media.set` (the folder must exist) |
-| `MAXDAW_MCP_TOOLS=all` | also expose every command as its own tool (`track_add`, `clip_write`, ... about 140); needs the host at `tools/list` |
+| `MAXDAW_MCP_TOOLS=all` | also expose every command as its own tool (`track_add`, `clip_write`, ... about 150); needs the host at `tools/list` |
 | `MAXDAW_AUDIO=off` | read by a host the server starts: no audio device (offline render still works) |
+| `MAXDAW_SONG` | name of the song in MaxDaw Live, for the server and the hosts it starts; in the client's configuration it is the same for every session, so `song` of the `live.*` commands is often the better way |
+| `MAXDAW_LIVE=off` | no part in MaxDaw Live: the human sees nothing of the work and cannot write to the agent |
 
 ## Tools
 
@@ -173,6 +176,24 @@ render, analysis or plugin scan runs.
 for (the answer then has no `id`); when it has none, it does what `maxdaw help render.cancel` says.
 Cancelling the tool call in the client (`notifications/cancelled`) stops the render too: nothing is
 written, and the older file stays as it was.
+
+**The human speaks while you work.** What they write in MaxDaw Live comes as a second text of the
+next result that comes from a MaxDaw (not that of `help`, `render.cancel` or a `live.*` command); the
+first text stays the command's own result. `live.say` and `live.reply` list what waits as `unread`: read
+it with `live.messages`, also now and then while you use no other command. Words that came with a call you cancelled come again with the next one:
+
+```
+{"content":[{"type":"text","text":"{\"clip\":\"c2\",\"created\":true,...}"},
+            {"type":"text","text":"The human says (m5, about Violas, compassos 1-2): Violas mais suaves, por favor\nThe human follows your work and says this now: ..."}],"isError":false}
+```
+
+Answer with `maxdaw_run {"command": "live.reply", "params": {"id": "m5", "message": "..."}}`. When
+they say stop, edits, renders and analyses are tool errors with `E_STATE` "The human says stop: ..."
+until `live.messages` or `live.reply` has run, and a render that was running ends like that too; while
+it runs, `render.status` brings their words. With "stop and wait" (`hold`) they stay so until the next
+word or *Go on*: `{"command": "live.messages", "params": {"wait": 45}}`, again and again. Say what you
+do with `live.say` (`{"message": "...", "step": 2, "of": 5}`). The `live.*` commands run in the server
+itself: they start no MaxDaw, take their turn like other calls, and are not allowed in a batch.
 
 **Another MaxDaw.** `host.list` shows the running ones and their projects. `{"command":
 "project.open", "params": {"dir": "C:/Music/Demo"}, "instance": "Demo-63474b"}` goes to the one the
@@ -255,6 +276,7 @@ The same session as an agent would plan it: read `maxdaw_overview`, take the que
 | the window shows another project than the agent edits | they are two instances: `host.list` shows them, and `maxdaw_run` with the window's as `instance` goes there. When it is not in the list, `MAXDAW_DATA_DIR` differs |
 | the client gives up during a long render | raise the client's tool timeout (see above), or render a shorter range. If the client cancels the call, the render stops |
 | `E_STATE` "has to wait: an audio export is running" | another agent or the human is exporting: `render.status` says who and how far, wait for it |
+| `E_STATE` "The human says stop: ..." | they want something else: `live.reply` with what you will do, then do that |
 | `E_STATE` "The human has ... open in this MaxDaw" | `project.new`, `project.open` or `project.save {dir}` would replace what they work on, or `host.quit` and `host.hideWindow` close their window: work in it and leave it running, pass a new name as `instance` to `maxdaw_run` for another project, or ask them to save and close that window and try again |
 | `E_STATE` "... is open in the MaxDaw Demo-63474b" on `project.open` | work there: `maxdaw_run` with that `instance`. `discard: true` opens it a second time, and of the two the second one to save is refused |
 | comments are signed `mcp` | the client sent no name: set `MAXDAW_AUTHOR` |

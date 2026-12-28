@@ -16,4 +16,7 @@ namespace maxdaw::rpc {
 // fails as soon as the kernel buffer is full.
 bool sendAll(juce::StreamingSocket& socket, std::string_view data, int stallTimeoutMs = 30000);
 
+// The peer has closed the connection, as far as this side can know. Reads nothing.
+bool peerClosed(juce::StreamingSocket& socket);
+
 }  // namespace maxdaw::rpc

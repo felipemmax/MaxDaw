@@ -27,6 +27,7 @@ constexpr double kMaxSettleWaitSec = 60.0;
 constexpr double kMaxRenderSeconds = 3.0 * 3600.0;
 constexpr std::size_t kRememberedExports = 8;  // RenderService::endedExports
 constexpr auto kTurnPoll = std::chrono::milliseconds(50);
+constexpr double kWholeSong = 0.9;  // an export up to here is of the song: the last clip often ends in silence
 constexpr const char* kBuiltinPrefix = "builtin:";
 
 double round1(double value) { return std::round(value * 10.0) / 10.0; }
@@ -311,6 +312,50 @@ class Renderer::ExportScope {
     renderer_.status_.file = files::toUtf8(file);
   }
 
+  // What is about to be rendered, for exportStatus and the monitor.
+  void beginAudio(const Range& range, const Project& project) {
+    {
+      const std::lock_guard<std::mutex> lock(renderer_.statusMutex_);
+      renderer_.status_.startBeat = renderer_.status_.beat = range.startBeat;
+      renderer_.status_.endBeat = range.endBeat;
+    }
+    monitor_ = renderer_.monitor_.load();
+    if (monitor_ == nullptr) return;
+    RenderMonitor::Recording recording;
+    recording.exportId = request_.status.id;
+    recording.by = {request_.status.byKind, request_.status.byName};
+    recording.sampleRate = range.sampleRate;
+    recording.startBeat = range.startBeat;
+    recording.endBeat = range.endBeat;
+    recording.seconds = range.seconds;
+    recording.project = project.name;
+    double endOfClips = 0;
+    bool solo = false;
+    for (const auto& track : project.tracks) {
+      // A muted track is one that was left out of the song, a soloed one is what is being tried.
+      if (track.mute) continue;
+      const auto inRange = [&](const Clip& clip) { return clip.start < range.endBeat && clip.end() > range.startBeat; };
+      for (const auto& clip : track.clips) endOfClips = std::max(endOfClips, clip.end());
+      if (std::none_of(track.clips.begin(), track.clips.end(), inRange)) continue;
+      if (soloExcluded(project, track))
+        solo = true;
+      else
+        recording.sounding.push_back(track.name);
+    }
+    recording.wholeSong = !solo && range.startBeat <= 0 && range.endBeat >= endOfClips * kWholeSong;
+    monitor_->recordingBegins(recording);
+  }
+
+  void audio(double beat, const float* left, const float* right, int numSamples) {
+    if (monitor_ != nullptr) monitor_->recordingAudio(left, right, numSamples);
+    // The position is for a picture: often enough, without a lock for every block.
+    const auto now = std::chrono::steady_clock::now();
+    if (now - positionAt_ < std::chrono::milliseconds(30)) return;
+    positionAt_ = now;
+    const std::lock_guard<std::mutex> lock(renderer_.statusMutex_);
+    renderer_.status_.beat = std::min(beat, renderer_.status_.endBeat);
+  }
+
   // Message thread: open plugin windows stop taking input.
   void lockEditors() {
     if (renderer_.instances_ == nullptr) return;
@@ -328,6 +373,7 @@ class Renderer::ExportScope {
   void end(const std::string& outcome, const std::string& error, std::shared_ptr<const json> result = nullptr) {
     if (ended_) return;
     ended_ = true;
+    if (monitor_ != nullptr) monitor_->recordingEnds(result != nullptr ? result->value("file", std::string()) : std::string());
     if (editorsLocked_) {
       try {
         renderer_.session_.callOnMainThread([&] { renderer_.instances_->setEditorsEnabled(true); });
@@ -371,6 +417,8 @@ class Renderer::ExportScope {
   bool started_ = false;
   bool editorsLocked_ = false;
   bool ended_ = false;
+  RenderMonitor* monitor_ = nullptr;  // set while it hears this export
+  std::chrono::steady_clock::time_point positionAt_{};
 };
 
 ExportStatus Renderer::exportStatus() const {
@@ -556,6 +604,11 @@ Renderer::Product Renderer::run(const Setup& setup, const RenderProgress& progre
   input.tailSec = setup.tailSec;
   input.stemTracks = range.stems;
   input.checkpoint = checkpoint;
+  if (setup.heard)
+    input.heard = [&, heardSamples = std::int64_t{0}](const float* left, const float* right, int numSamples) mutable {
+      heardSamples += numSamples;
+      setup.heard(timebase.sampleToBeat(input.start + heardSamples), left, right, numSamples);
+    };
   // Envelopes for the tracks whose notes are checked (reportTracks).
   for (int i = 0; i < graph->trackCount(); ++i)
     if (const Track* track = product.project->findTrack(graph->trackId(i)); track != nullptr && track->instrument)
@@ -670,6 +723,10 @@ json Renderer::exportFiles(const json& options, const Setup& given, const std::s
                    "media.set (media.info lists the drives).");
 
   // --- the audio ----------------------------------------------------------------------------------
+  scope.beginAudio(range, *setup.project);
+  setup.heard = [&scope](double beat, const float* left, const float* right, int numSamples) {
+    scope.audio(beat, left, right, numSamples);
+  };
   Product product = run(setup, progress, checkpoint);
   juce::AudioBuffer<float>& mix = product.audio.mix;
   const double sampleRate = product.audio.sampleRate;

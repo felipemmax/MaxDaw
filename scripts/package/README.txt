@@ -31,9 +31,17 @@ Use it with an AI agent (MCP)
   Claude Desktop / Cursor config:
     { "mcpServers": { "maxdaw": { "command": "C:/path/to/this/folder/maxdaw.exe", "args": ["mcp"] } } }
 
+Follow your agent while it works: MaxDaw Live
+  This window opens by itself when an agent begins to work without a window on screen;
+  or open it with View -> Follow the agents (MaxDaw Live). It shows what is being written
+  and recorded. "Hear the song" plays it so far, "Recordings" mutes or unmutes each new
+  recording, "Send" tells the agent something while it works, and "Stop and send" makes it
+  stop and read. None of it disturbs the agent's MaxDaw.
+
 Command line
   maxdaw help                 list the commands (docs\COMMANDS.md has all of them)
   maxdaw open <folder>        show a project in a window, as a double-click does
+  maxdaw live                 open MaxDaw Live
   maxdaw host list            which MaxDaws are running, and with which projects
   maxdaw project.prepare --dir <folder> --recursive
                               give older projects their "Open in MaxDaw.exe"
@@ -83,6 +91,13 @@ Experimente o demo
 Usar com um agente de IA (MCP)
   Configure o cliente MCP para rodar maxdaw.exe com o argumento "mcp", por exemplo:
     claude mcp add maxdaw -- "C:\caminho\desta\pasta\maxdaw.exe" mcp
+
+Acompanhar o agente enquanto ele trabalha: MaxDaw Live
+  Esta janela abre sozinha quando um agente comeca a trabalhar sem janela na tela; ou abra
+  em View -> Follow the agents (MaxDaw Live). Ela mostra o que esta sendo escrito e gravado.
+  "Ouvir a musica" toca como esta ficando, "Gravacoes" liga ou desliga o som de cada nova
+  gravacao, "Enviar" fala com o agente durante o trabalho, e "Parar e enviar" faz o agente
+  parar e ler. Nada disso atrapalha o MaxDaw do agente.
 
 Atualizacoes
   Novas versoes: https://github.com/felipemmax/MaxDaw/releases

@@ -44,6 +44,7 @@ jobs:
         shell: pwsh
         env:
           MAXDAW_DATA_DIR: ${{ runner.temp }}\maxdaw-data
+          MAXDAW_LIVE: 'off'
         run: scripts/test.ps1 -BuildDir build-release
 
       - name: Package
